@@ -1,12 +1,13 @@
 //! Routing, request parsing and response helpers.
 //!
 //! Errors are a bare status with an empty body, as the native axum server sends them.
+use aegis_sync_core::auth::RequestBinding;
 use aegis_sync_core::wire::MAX_BODY_BYTES;
 use serde_json::Value;
 use wstd::http::{Body, Request, Response, StatusCode};
 
 use crate::meshnode::kv::local;
-use crate::{devices, keys, records};
+use crate::{auth, devices, keys, records};
 
 pub type Resp = Response<Body>;
 
@@ -24,22 +25,22 @@ pub async fn serve(mut req: Request<Body>) -> Resp {
     match (path.as_str(), method.as_str()) {
         // Unauthenticated liveness probe; returns no account data.
         ("/healthz", "GET") => json(&serde_json::json!({ "ok": true })),
-        ("/v1/records", "GET") => records::get(&query, authz.as_deref()),
+        ("/v1/records", "GET") => records::get(&query, &bind(&authz, &method, &path, &query, &[])),
         ("/v1/records", "POST") => match read_body(&mut req).await {
-            Ok(body) => records::post(&body, authz.as_deref()),
+            Ok(body) => records::post(&body, &bind(&authz, &method, &path, &query, &body)),
             Err(code) => status(code),
         },
-        ("/v1/devices", "GET") => devices::get(authz.as_deref()),
+        ("/v1/devices", "GET") => devices::get(&bind(&authz, &method, &path, &query, &[])),
         ("/v1/devices", "POST") => match read_body(&mut req).await {
-            Ok(body) => devices::post(&body, authz.as_deref()),
+            Ok(body) => devices::post(&body, &bind(&authz, &method, &path, &query, &body)),
             Err(code) => status(code),
         },
         ("/v1/devices/remove", "POST") => match read_body(&mut req).await {
-            Ok(body) => devices::remove(&body, authz.as_deref()),
+            Ok(body) => devices::remove(&body, &bind(&authz, &method, &path, &query, &body)),
             Err(code) => status(code),
         },
         ("/v1/devices/approve", "POST") => match read_body(&mut req).await {
-            Ok(body) => devices::approve(&body, authz.as_deref()),
+            Ok(body) => devices::approve(&body, &bind(&authz, &method, &path, &query, &body)),
             Err(code) => status(code),
         },
         (
@@ -51,6 +52,26 @@ pub async fn serve(mut req: Request<Body>) -> Resp {
             _,
         ) => status(405),
         _ => status(404),
+    }
+}
+
+/// The credentials a request presents: its `Authorization` header, bound to the request itself
+/// (method, route path, raw query, exact body bytes) as a v2 token must have signed it.
+fn bind<'a>(
+    authz: &'a Option<String>,
+    method: &'a str,
+    path: &'a str,
+    query: &'a str,
+    body: &'a [u8],
+) -> auth::Credentials<'a> {
+    auth::Credentials {
+        header: authz.as_deref(),
+        request: RequestBinding {
+            method,
+            path,
+            query,
+            body,
+        },
     }
 }
 

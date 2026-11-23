@@ -13,7 +13,8 @@
 //!   write elsewhere can leave a stale key behind, so every candidate's current record is
 //!   re-checked (`store::tied_below`).
 //! - `devices/<acct>`: grow-only set of `devices::DeviceFacts` JSON.
-//! - `pending/<acct>`, `revoked/<acct>`: grow-only sets of device ids.
+//! - `pending/<acct>`, `revoked/<acct>`: grow-only sets of device ids. `pending` is LEGACY and
+//!   read-only: joiners are now flagged inside their `devices` entry (`DeviceFacts::joined`).
 //! - `approved/<acct>`: grow-only set of `devices::ApprovedFact` JSON (device id and the
 //!   approving node's `now_ms`); the earliest approval of a device is the one that counts.
 //! - `labels/<acct>`: grow-only set of `devices::LabelFact` JSON.

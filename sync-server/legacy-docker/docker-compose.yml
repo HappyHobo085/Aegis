@@ -6,10 +6,7 @@ name: sync-server
 
 services:
   sync:
-    # Context is the parent `sync-server/`: the server path-depends on `../core`.
-    build:
-      context: ..
-      dockerfile: legacy-docker/Dockerfile
+    build: .
     image: aegis-sync-server
     restart: unless-stopped
     ports:

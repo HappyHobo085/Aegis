@@ -23,6 +23,20 @@ between it and the kv. Module map: `src/lib.rs`.
   `test-caps` feature were shaped for that harness and are kept for a future one.
 - Lockfile is its own (`Cargo.lock`), so `--locked` builds are reproducible.
 
+## Auth and device facts (2026-11-23)
+
+- **v2 tokens only.** `http.rs` builds `auth::Credentials` (the `Authorization` header plus the
+  request's method, route path, raw query and exact body bytes) and `auth::authenticate` checks
+  the token against that request (`aegis_sync_core::auth::check_token`). A v1 client gets `401`.
+  The replay nonce is still recorded per node in `kv/local`; what v2 changes is that a header
+  captured on its way to one node can only ever be the identical request on another.
+- **Joiners are one write.** `devices::register` records a joiner as a single `devices` entry
+  carrying `joined: true`; it no longer writes `pending/<acct>`. `store::account_facts` still
+  reads that set, for joiners stored before the change, so a node upgraded in place keeps its
+  pending queue.
+- **Deploy order.** Clients send v2 only, so deploy this service BEFORE updating clients, or every
+  sync fails with `401` until it is.
+
 ## Build
 
 ```bash

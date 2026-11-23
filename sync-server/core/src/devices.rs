@@ -24,6 +24,10 @@
 //!   asked; a host that needs native's exact heir otherwise has no stored owner to give it.
 //! - **Member** = registered, not revoked, not still pending ([`is_member`]).
 //! - **Pending** = asked to join, and neither approved nor revoked (rejection is revocation).
+//!   "Asked to join" is recorded IN the registration fact itself ([`DeviceFacts::joined`]), so a
+//!   replica can never see a joiner's registration without also seeing that it needs approval:
+//!   there is no second write whose arrival order could admit it early. The older separate
+//!   [`AccountFacts::pending`] set is still honoured on read, for facts stored before the flag.
 //! - **May remove**: only a member may act at all (`403`, as the native `require_registered`);
 //!   removing yourself is then always allowed (sign-out); removing anyone else needs the owner
 //!   (`403`); the last member cannot be removed (`409`), since revocation is permanent.
@@ -42,6 +46,12 @@ pub struct DeviceFacts {
     pub label: String,
     /// When the device first registered (or first asked to join). Orders the owner choice.
     pub registered_ms: i64,
+    /// This registration asked to join an EXISTING account, so the device needs the owner's
+    /// approval before it is a member. Part of the same fact as the registration, so the two are
+    /// one atomic write. Omitted from the JSON when `false`, which keeps an account creator's fact
+    /// byte-identical to the shape stored before this field existed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 /// Everything known about one account's devices. Each set is grow-only.
@@ -50,7 +60,9 @@ pub struct DeviceFacts {
 pub struct AccountFacts {
     /// Every device that registered or asked to join.
     pub devices: Vec<DeviceFacts>,
-    /// Devices that asked to join an existing account (they need the owner's approval).
+    /// LEGACY: devices that asked to join, recorded as a separate set before
+    /// [`DeviceFacts::joined`] existed. Still read ([`asked_to_join`]) so stored accounts keep
+    /// their pending joiners; new joins set the flag instead and never write here.
     pub pending: BTreeSet<String>,
     /// Pending devices the owner approved, each with WHEN it was approved (`approved_ms`, the
     /// approving node's wall clock): the earliest approval of that device (see
@@ -131,9 +143,15 @@ impl DeviceRefusal {
     }
 }
 
+/// Did `id` ask to join an existing account (rather than create it)? True for a registration
+/// carrying [`DeviceFacts::joined`], or an id in the legacy [`AccountFacts::pending`] set.
+pub fn asked_to_join(f: &AccountFacts, id: &str) -> bool {
+    f.pending.contains(id) || f.devices.iter().any(|d| d.device_id == id && d.joined)
+}
+
 /// Is `id` waiting for the owner's approval?
 pub fn is_pending(f: &AccountFacts, id: &str) -> bool {
-    f.pending.contains(id) && !f.approved.contains_key(id) && !f.revoked.contains(id)
+    asked_to_join(f, id) && !f.approved.contains_key(id) && !f.revoked.contains(id)
 }
 
 /// The account's members: registered, not revoked, not still pending.
@@ -149,8 +167,8 @@ pub fn is_member(f: &AccountFacts, id: &str) -> bool {
     f.devices.iter().any(|d| d.device_id == id) && !f.revoked.contains(id) && !is_pending(f, id)
 }
 
-/// The owner, ranked over the members: devices that never had to ask to join (never in
-/// `pending`) first, by earliest `registered_ms`; then approved joiners, by earliest
+/// The owner, ranked over the members: devices that never had to ask to join
+/// ([`asked_to_join`] is false) first, by earliest `registered_ms`; then approved joiners, by earliest
 /// `approved_ms`; the lowest device id breaks a tie in either rank. `None` when the account has
 /// no member.
 ///
@@ -164,14 +182,15 @@ pub fn owner(f: &AccountFacts) -> Option<&str> {
     members(f)
         .min_by_key(|d| {
             let id = d.device_id.as_str();
-            // A member in `pending` is approved (else it would not be a member); `MAX` only
-            // guards the impossible case, ranking it last.
-            let since = if f.pending.contains(id) {
+            // A member that asked to join is approved (else it would not be a member); `MAX`
+            // only guards the impossible case, ranking it last.
+            let joiner = asked_to_join(f, id);
+            let since = if joiner {
                 f.approved.get(id).copied().unwrap_or(i64::MAX)
             } else {
                 d.registered_ms
             };
-            (f.pending.contains(id), since, id)
+            (joiner, since, id)
         })
         .map(|d| d.device_id.as_str())
 }
@@ -208,6 +227,14 @@ mod tests {
             device_id: id.into(),
             label: format!("label {id}"),
             registered_ms,
+            joined: false,
+        }
+    }
+    /// A registration that asked to join an existing account.
+    fn joiner(id: &str, registered_ms: i64) -> DeviceFacts {
+        DeviceFacts {
+            joined: true,
+            ..dev(id, registered_ms)
         }
     }
     fn set(ids: &[&str]) -> BTreeSet<String> {
@@ -445,5 +472,56 @@ mod tests {
             Some("zz"),
             "an at_ms tie picks the greatest label"
         );
+    }
+
+    #[test]
+    fn a_joined_registration_is_pending_without_a_pending_set_entry() {
+        // The atomic form: the registration fact itself carries `joined`. With no separate
+        // `pending` entry at all (the write that could arrive late), the joiner is still pending
+        // and not a member, and the owner is unchanged.
+        let mut f = facts(vec![dev("a", 100), joiner("b", 50)]);
+        assert!(f.pending.is_empty());
+        assert!(asked_to_join(&f, "b"));
+        assert!(is_pending(&f, "b"));
+        assert!(!is_member(&f, "b"));
+        assert_eq!(owner(&f), Some("a"));
+        // Approved: a member, still ranked as a joiner, so its earlier clock does not take the
+        // account from the device that created it.
+        f.approve(ApprovedFact {
+            device_id: "b".into(),
+            approved_ms: 400,
+        });
+        assert!(!is_pending(&f, "b"));
+        assert!(is_member(&f, "b"));
+        assert_eq!(owner(&f), Some("a"));
+    }
+
+    #[test]
+    fn the_legacy_pending_set_is_still_honoured() {
+        // Facts stored before `joined` existed: a plain registration plus a `pending` entry.
+        let f = AccountFacts {
+            devices: vec![dev("a", 100), dev("b", 200)],
+            pending: set(&["b"]),
+            ..AccountFacts::default()
+        };
+        assert!(asked_to_join(&f, "b"));
+        assert!(is_pending(&f, "b"));
+        assert!(!is_member(&f, "b"));
+        assert!(!asked_to_join(&f, "a"));
+    }
+
+    #[test]
+    fn joined_is_omitted_from_a_creators_json_and_defaults_to_false() {
+        // A creator's fact keeps the pre-`joined` byte shape, so a replicated set keyed on the
+        // JSON bytes does not grow a second spelling of the same registration.
+        let creator = serde_json::to_string(&dev("a", 1)).unwrap();
+        assert_eq!(
+            creator,
+            r#"{"device_id":"a","label":"label a","registered_ms":1}"#
+        );
+        let old: DeviceFacts = serde_json::from_str(&creator).unwrap();
+        assert!(!old.joined);
+        let j = serde_json::to_string(&joiner("b", 2)).unwrap();
+        assert!(j.contains(r#""joined":true"#), "{j}");
     }
 }

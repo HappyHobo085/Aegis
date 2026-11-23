@@ -37,8 +37,8 @@ struct RegisterDevice {
     account_sig: String,
 }
 
-pub fn post(body: &[u8], authz: Option<&str>) -> Resp {
-    match register(body, authz) {
+pub fn post(body: &[u8], cred: &auth::Credentials) -> Resp {
+    match register(body, cred) {
         Ok(pending) => json(&json!({ "ok": true, "pending": pending })),
         Err(code) => status(code),
     }
@@ -47,11 +47,11 @@ pub fn post(body: &[u8], authz: Option<&str>) -> Resp {
 /// Native `post_device`. Everything that can refuse runs inside the admit rule, so a refused
 /// registration never spends a replay nonce (anyone can mint device keys). Registration is
 /// open: there is no registration secret on the mesh (see `http::warn_open_registration`).
-fn register(body: &[u8], authz: Option<&str>) -> Result<bool, u16> {
+fn register(body: &[u8], cred: &auth::Credentials) -> Result<bool, u16> {
     // The native `Json<RegisterDevice>` extractor runs before authentication.
     let b: RegisterDevice = serde_json::from_slice(body).map_err(|_| 400u16)?;
     let mut read = None;
-    let caller = auth::authenticate(authz, |account, device| {
+    let caller = auth::authenticate(cred, |account, device| {
         if account != b.account_id || device != b.device_id {
             return Err(403);
         }
@@ -91,12 +91,11 @@ fn register(body: &[u8], authz: Option<&str>) -> Result<bool, u16> {
         if is_pending(&facts, dev) {
             relabel(now);
         } else {
-            // WRITE ORDER IS LOAD-BEARING: the `pending` entry BEFORE the `devices` entry. A
-            // reader (`store::account_facts`) reads `devices` first, so any replica that sees
-            // this device in `devices` already sees it pending, and never counts an
-            // unapproved joiner as a member.
-            kv::set_add(&keys::pending_set(acct), dev.as_bytes());
-            add_device(acct, dev, &b.label, now);
+            // ONE write: "asked to join" is the `joined` flag inside the registration fact, so
+            // no replica can see this device registered without also seeing it needs approval.
+            // (It used to be a separate `pending` set entry, admitted early by any replica that
+            // received the two writes out of order; that set is now only read, for old data.)
+            add_device(acct, dev, &b.label, now, true);
         }
         store::touch_seen(acct, dev, now);
         return Ok(true);
@@ -104,17 +103,20 @@ fn register(body: &[u8], authz: Option<&str>) -> Result<bool, u16> {
     // A NEW account: this device is its first, and so its owner (`devices::owner` ranks a
     // device that never had to ask first). Two first registrations on different nodes during
     // a split both act as owner until the heal; afterwards the earlier one is (spec §5.2).
-    add_device(acct, dev, &b.label, now);
+    add_device(acct, dev, &b.label, now, false);
     caps::add(caps::ACCOUNTS, 1);
     store::touch_seen(acct, dev, now);
     Ok(false)
 }
 
-fn add_device(acct: &str, dev: &str, label: &str, now: i64) {
+/// Records `dev`'s registration. `joined` marks a device asking to join an existing account
+/// (pending until the owner approves); it is part of this one fact, never a separate write.
+fn add_device(acct: &str, dev: &str, label: &str, now: i64, joined: bool) {
     let fact = DeviceFacts {
         device_id: dev.to_string(),
         label: label.to_string(),
         registered_ms: now,
+        joined,
     };
     let member = serde_json::to_vec(&fact).expect("a DeviceFacts serializes");
     kv::set_add(&keys::devices_set(acct), &member);
@@ -173,8 +175,8 @@ fn distinct(facts: &AccountFacts) -> BTreeMap<&str, i64> {
 // ----------------------------------------------------------------------------- list
 
 /// Native `get_devices`: the members, the join requests waiting for the owner, and the owner.
-pub fn get(authz: Option<&str>) -> Resp {
-    let (caller, mut facts) = match auth::authenticate_member(authz) {
+pub fn get(cred: &auth::Credentials) -> Resp {
+    let (caller, mut facts) = match auth::authenticate_member(cred) {
         Ok(ok) => ok,
         Err(code) => return status(code),
     };
@@ -214,10 +216,10 @@ struct Target {
 /// Native `remove_device`: sign yourself out, or (owner only) remove another member or reject
 /// a join request; the last member cannot be removed (`409`). Either way the target is
 /// revoked for good. Removing the owner hands the role on by itself: `owner` is derived.
-pub fn remove(body: &[u8], authz: Option<&str>) -> Resp {
+pub fn remove(body: &[u8], cred: &auth::Credentials) -> Resp {
     let result = (|| {
         let t: Target = serde_json::from_slice(body).map_err(|_| 400u16)?;
-        let (caller, facts) = auth::authenticate_member(authz)?;
+        let (caller, facts) = auth::authenticate_member(cred)?;
         may_remove(&facts, &caller.device, &t.device_id).map_err(|e| e.status())?;
         // An unknown or already-removed id is `ok` and changes nothing, as natively.
         if is_pending(&facts, &t.device_id) || is_member(&facts, &t.device_id) {
@@ -233,10 +235,10 @@ pub fn remove(body: &[u8], authz: Option<&str>) -> Resp {
 
 /// Native `approve_device`: only the owner may approve, and only a device that is waiting
 /// (`404` otherwise, so a stale UI cannot believe it admitted one that never asked).
-pub fn approve(body: &[u8], authz: Option<&str>) -> Resp {
+pub fn approve(body: &[u8], cred: &auth::Credentials) -> Resp {
     let result = (|| {
         let t: Target = serde_json::from_slice(body).map_err(|_| 400u16)?;
-        let (caller, facts) = auth::authenticate_member(authz)?;
+        let (caller, facts) = auth::authenticate_member(cred)?;
         if owner(&facts) != Some(caller.device.as_str()) {
             return Err(403);
         }

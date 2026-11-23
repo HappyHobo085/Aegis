@@ -22,14 +22,18 @@
 //! | `{{acct:A}}` | account `A`'s id: its public key, lower-case hex |
 //! | `{{dev:D1}}` | device `D1`'s id: its public key, lower-case hex |
 //! | `{{regsig:A:D1}}` | `A`'s account-root signature registering `D1` |
-//! | `{{auth:A:D1:NONCE}}` | `AegisSig …` signed by `D1`, issued at [`NOW_MS`], valid [`MAX_TTL_MS`] |
-//! | `{{auth:A:D1:NONCE:MOD}}` | the same, tampered: `expired`, `bad_sig` or `upper_device` |
+//! | `{{auth:A:D1:NONCE}}` | `AegisSig …` signed by `D1` for THIS request, issued at [`NOW_MS`], valid [`MAX_TTL_MS`] |
+//! | `{{auth:A:D1:NONCE:MOD}}` | the same, tampered: `expired`, `bad_sig`, `upper_device` or `other_request` |
 //! | `{{repeat:S:N}}` | the string `S` repeated `N` times |
 //!
 //! Object keys are expanded too (`AccountFacts::approved` is keyed by device id), and an object
 //! `{"$repeat": N, "item": X}` becomes an array of `N` copies of `X`. Signing is deterministic
-//! (Ed25519), so the same template always expands to the same bytes: repeating an `auth`
-//! template with the same nonce is a replay.
+//! (Ed25519), so the same template on the same request always expands to the same bytes:
+//! repeating an `auth` template with the same nonce is a replay.
+//!
+//! An `auth` template is a v2 token, bound to the request it sits in ([`crate::auth::canonical`]),
+//! so it is expanded LAST, per request, once that request's method, path and body are known: the
+//! signed body is [`Req::body_bytes`], and a host MUST send exactly those bytes.
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -37,7 +41,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::auth::{canonical, AuthToken, MAX_TTL_MS};
+use crate::auth::{canonical, AuthToken, RequestBinding, MAX_TTL_MS};
 use crate::devices::AccountFacts;
 use crate::wire::WireRecord;
 
@@ -103,6 +107,44 @@ pub struct Req {
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub body: Option<Value>,
+}
+
+impl Req {
+    /// The exact body bytes a host sends for this request (compact JSON), empty without a body.
+    /// They are what an `auth` template's token signs, so a harness must send these, not a
+    /// re-serialization of its own.
+    pub fn body_bytes(&self) -> Vec<u8> {
+        self.body
+            .as_ref()
+            .map(|b| serde_json::to_vec(b).expect("a JSON value serializes"))
+            .unwrap_or_default()
+    }
+
+    /// `(route path, raw query)`: [`Self::path`] split at the first `?`.
+    pub fn split_path(&self) -> (&str, &str) {
+        self.path.split_once('?').unwrap_or((&self.path, ""))
+    }
+
+    /// The [`RequestBinding`] a token for this request signs, over `body` ([`Self::body_bytes`]).
+    pub fn binding<'a>(&'a self, body: &'a [u8]) -> RequestBinding<'a> {
+        let (path, query) = self.split_path();
+        RequestBinding {
+            method: &self.method,
+            path,
+            query,
+            body,
+        }
+    }
+
+    /// Expands the `auth` templates in this request's headers against the request itself.
+    fn sign(&mut self) {
+        let body = self.body_bytes();
+        let mut headers = std::mem::take(&mut self.headers);
+        for (_, value) in &mut headers {
+            *value = expand_auth(value, &self.binding(&body));
+        }
+        self.headers = headers;
+    }
 }
 
 /// What the response must be. `body` is an exact match; `body_subset` matches when every key it
@@ -239,8 +281,12 @@ pub fn load_all(dir: impl AsRef<Path>) -> Vec<Vector> {
                 .and_then(Value::as_str)
                 .unwrap_or("<unnamed>")
                 .to_string();
-            let vector: Vector = serde_json::from_value(expand(v))
+            let mut vector: Vector = serde_json::from_value(expand(v))
                 .unwrap_or_else(|e| panic!("{}: vector {label}: {e}", file.display()));
+            vector.request.sign();
+            for step in &mut vector.then {
+                step.request.sign();
+            }
             assert!(
                 vector.name.starts_with(&format!("{group}_")),
                 "{}: vector {} must be named {group}_*",
@@ -320,19 +366,42 @@ fn template(inner: &str) -> String {
         ["acct", a] => account_id(a),
         ["dev", d] => device_id(d),
         ["regsig", a, d] => register_sig(a, d),
-        ["auth", a, d, nonce] => auth_header(a, d, nonce, Tamper::None),
-        ["auth", a, d, nonce, m] => {
-            let tamper = match *m {
-                "expired" => Tamper::Expired,
-                "bad_sig" => Tamper::BadSig,
-                "upper_device" => Tamper::UpperDevice,
-                other => panic!("unknown auth modifier {other:?}"),
-            };
-            auth_header(a, d, nonce, tamper)
-        }
+        // Signed later, against the request it sits in (`Req::sign`): left as written here.
+        ["auth", ..] => format!("{{{{{inner}}}}}"),
         ["repeat", s, n] => s.repeat(n.parse().expect("repeat count")),
         _ => panic!("unknown template {{{{{inner}}}}}"),
     }
+}
+
+/// Expands every `{{auth:…}}` template in `s` (a header value) as a token for `req`.
+fn expand_auth(s: &str, req: &RequestBinding) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("{{auth:") {
+        let end = rest[start..]
+            .find("}}")
+            .unwrap_or_else(|| panic!("unterminated template in {s:?}"))
+            + start;
+        out.push_str(&rest[..start]);
+        let parts: Vec<&str> = rest[start + 2..end].split(':').collect();
+        out.push_str(&match parts.as_slice() {
+            ["auth", a, d, nonce] => auth_header(a, d, nonce, Tamper::None, req),
+            ["auth", a, d, nonce, m] => {
+                let tamper = match *m {
+                    "expired" => Tamper::Expired,
+                    "bad_sig" => Tamper::BadSig,
+                    "upper_device" => Tamper::UpperDevice,
+                    "other_request" => Tamper::OtherRequest,
+                    other => panic!("unknown auth modifier {other:?}"),
+                };
+                auth_header(a, d, nonce, tamper, req)
+            }
+            _ => panic!("bad auth template in {s:?}"),
+        });
+        rest = &rest[end + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn seed(table: &[(&str, u8)], name: &str) -> SigningKey {
@@ -388,11 +457,20 @@ pub enum Tamper {
     BadSig,
     /// The device id spelled in upper-case hex (signed as such, so only the spelling is wrong).
     UpperDevice,
+    /// A good token, but signed for a different request (the same method and path, with a
+    /// different body): what a captured header attached to another request looks like.
+    OtherRequest,
 }
 
 /// An `Authorization` header value, `AegisSig {account}.{token hex}.{sig hex}`, for test device
-/// `device` on test account `account`, with the token nonce `nonce` verbatim.
-pub fn auth_header(account: &str, device: &str, nonce: &str, tamper: Tamper) -> String {
+/// `device` on test account `account`, with the token nonce `nonce` verbatim, authorizing `req`.
+pub fn auth_header(
+    account: &str,
+    device: &str,
+    nonce: &str,
+    tamper: Tamper,
+    req: &RequestBinding,
+) -> String {
     let key = device_key(device);
     let account_id = account_id(account);
     let (issued_ms, expires_ms) = match tamper {
@@ -410,7 +488,15 @@ pub fn auth_header(account: &str, device: &str, nonce: &str, tamper: Tamper) -> 
         expires_ms,
         nonce: nonce.to_string(),
     };
-    let mut sig = key.sign(&canonical(&token)).to_bytes();
+    let other_body = [req.body, b" "].concat();
+    let signed_for = match tamper {
+        Tamper::OtherRequest => RequestBinding {
+            body: &other_body,
+            ..*req
+        },
+        _ => *req,
+    };
+    let mut sig = key.sign(&canonical(&token, &signed_for)).to_bytes();
     if tamper == Tamper::BadSig {
         sig[0] ^= 1;
     }

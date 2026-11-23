@@ -35,13 +35,10 @@ fn id_set(set: &str) -> BTreeSet<String> {
 /// The account's device facts as this node sees them, without labels (only
 /// `GET /v1/devices` shows them: [`labels`]).
 ///
-/// READ ORDER IS LOAD-BEARING: `devices` first, then `pending`, `approved`, `revoked`. A joiner
-/// is a member only once it is not pending, so if its `devices` entry were visible while its
-/// `pending` entry was not, it would be admitted before the owner approved it. The writer
-/// (`devices::register`) therefore writes a joiner's `pending` entry no later than
-/// its `devices` entry; every device this read sees in `devices` then already has its
-/// `pending` entry visible to the reads that follow. Reading the other sets later can only
-/// show more approvals and more revocations, both of which are real.
+/// A joiner's "needs approval" is the `joined` flag inside its `devices` entry (one write), so
+/// membership never depends on two keys arriving in order. The `pending` set is read only for
+/// joiners recorded before that flag existed; nothing writes it any more. Reading `approved` and
+/// `revoked` after `devices` can only show more approvals and more revocations, both real.
 pub fn account_facts(acct: &str) -> AccountFacts {
     let devices: Vec<DeviceFacts> = members(&keys::devices_set(acct))
         .into_iter()

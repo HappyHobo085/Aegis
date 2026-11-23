@@ -4,12 +4,21 @@
 //! The auth `canonical()` + token shape below MUST match src-tauri/src/sync_auth.rs
 //! byte-for-byte (kept in sync by hand; covered by the round-trip test).
 //!
+//! **v2 tokens are bound to their request.** The signed bytes ([`canonical`]) cover the method,
+//! the route path, the raw query and a SHA-256 of the exact body bytes ([`RequestBinding`]), not
+//! only the token's own fields. A captured `Authorization` header therefore authorizes exactly one
+//! request: it cannot be attached to a different path or body. (v1 signed only the token, so a
+//! header seen in transit could carry any request until its nonce was spent; and the replay-nonce
+//! set is per node on the mesh, so "spent" only held on the node that saw it first.) v1 is
+//! refused: its signature never verifies over the v2 bytes.
+//!
 //! What is NOT here is the replay-nonce bookkeeping: it is state, so it belongs to the host.
 //! [`check_token`] decides whether a token is acceptable at all; the host then runs its own
 //! authorization (`admit`) and only after that records the `(device, nonce)` pair. See
-//! `verify_auth` in `sync-server/src/main.rs` for why that order is load-bearing.
+//! `auth::authenticate` in `sync-server/wasm/src/auth.rs` for why that order is load-bearing.
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 // ----------------------------------------------------------------------------- auth
 
@@ -22,11 +31,48 @@ pub struct AuthToken {
     pub nonce: String,
 }
 
+/// The request a token authorizes, as the server sees it and the client sends it.
+///
+/// - `method`: the HTTP method exactly as on the wire (`GET`, `POST`).
+/// - `path`: the ROUTE path the server dispatches on (`/v1/records`), without the query. A client
+///   whose server URL has a path prefix (a reverse proxy at `https://host/sync`) signs the path
+///   AFTER that prefix, which is what reaches the server once the proxy strips it.
+/// - `query`: the raw query string without the `?`, exactly as sent (percent-encoding included);
+///   empty when there is none.
+/// - `body`: the exact body bytes; empty for a request without one.
+#[derive(Clone, Copy, Debug)]
+pub struct RequestBinding<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub body: &'a [u8],
+}
+
+/// Lower-case hex SHA-256 of `body`: what [`canonical`] signs in place of the body itself.
+pub fn body_digest(body: &[u8]) -> String {
+    Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The bytes a v2 token's signature covers: the token's fields, then the request it authorizes.
+/// No field can contain a newline (ids and nonce are hex, times are decimal, and an HTTP request
+/// line cannot carry one), so the encoding is unambiguous.
+///
 /// MUST match src-tauri/src/sync_auth.rs `canonical` byte-for-byte.
-pub fn canonical(t: &AuthToken) -> Vec<u8> {
+pub fn canonical(t: &AuthToken, req: &RequestBinding) -> Vec<u8> {
     format!(
-        "aegis-auth-v1\n{}\n{}\n{}\n{}\n{}",
-        t.account_id, t.device_id, t.issued_ms, t.expires_ms, t.nonce
+        "aegis-auth-v2\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        t.account_id,
+        t.device_id,
+        t.issued_ms,
+        t.expires_ms,
+        t.nonce,
+        req.method,
+        req.path,
+        req.query,
+        body_digest(req.body)
     )
     .into_bytes()
 }
@@ -92,7 +138,8 @@ pub enum AuthError {
     TtlTooLong,
     /// `device_id` is not a valid 32-byte Ed25519 public key.
     BadDeviceKey,
-    /// The signature is malformed or does not verify over [`canonical`].
+    /// The signature is malformed or does not verify over [`canonical`] for this request (which
+    /// includes a v1 token, and a token signed for a different method, path, query or body).
     BadSignature,
 }
 
@@ -108,12 +155,18 @@ pub struct Verified {
 
 /// Every stateless check `verify_auth` makes on a parsed token, in the same order: canonical ids,
 /// nonce shape, lifetime bounds against `now_ms`, then the Ed25519 signature by `device_id` over
-/// [`canonical`]. `sig_hex` is the third `.`-separated part of the `Authorization` header.
+/// [`canonical`] of the token and `req`, the request being served. `sig_hex` is the third
+/// `.`-separated part of the `Authorization` header.
 ///
 /// Does NOT check the header's account against `token.account_id` (that is header parsing) and
 /// does NOT touch replay state: the caller records `(device_id, nonce)` only after its own
 /// `admit` decision passes.
-pub fn check_token(token: &AuthToken, now_ms: i64, sig_hex: &str) -> Result<Verified, AuthError> {
+pub fn check_token(
+    token: &AuthToken,
+    req: &RequestBinding,
+    now_ms: i64,
+    sig_hex: &str,
+) -> Result<Verified, AuthError> {
     // CANONICAL IDS ONLY. `unhex` accepts upper-case digits, so `ABCD…` and `abcd…` decode to the
     // same key while being different strings — and every map this server keys on a device or
     // account (`devices`, `revoked`, `owner`, `pending`) compares STRINGS. A revoked device could
@@ -157,7 +210,7 @@ pub fn check_token(token: &AuthToken, now_ms: i64, sig_hex: &str) -> Result<Veri
         .and_then(|b| b.try_into().ok())
         .ok_or(AuthError::BadSignature)?;
     let sig = Signature::from_bytes(&sig_bytes);
-    vk.verify_strict(&canonical(token), &sig)
+    vk.verify_strict(&canonical(token, req), &sig)
         .map_err(|_| AuthError::BadSignature)?;
     Ok(Verified {
         account_id: token.account_id.clone(),
@@ -199,6 +252,12 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     const NOW: i64 = 1_700_000_000_000;
+    const REQ: RequestBinding<'static> = RequestBinding {
+        method: "POST",
+        path: "/v1/records",
+        query: "",
+        body: br#"{"ns":"bookmarks","records":[]}"#,
+    };
 
     fn hx(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -213,7 +272,7 @@ mod tests {
             expires_ms: expires,
             nonce: "00ff".into(),
         };
-        let sig = hx(&key.sign(&canonical(&token)).to_bytes());
+        let sig = hx(&key.sign(&canonical(&token, &REQ)).to_bytes());
         (token, sig)
     }
 
@@ -226,9 +285,75 @@ mod tests {
             expires_ms: 20,
             nonce: "ab".into(),
         };
+        let req = RequestBinding {
+            method: "GET",
+            path: "/v1/records",
+            query: "ns=bookmarks&cursor=a%26b",
+            body: b"",
+        };
         assert_eq!(
-            canonical(&t),
-            b"aegis-auth-v1\nacct\ndev\n10\n20\nab".to_vec()
+            canonical(&t, &req),
+            b"aegis-auth-v2\nacct\ndev\n10\n20\nab\nGET\n/v1/records\nns=bookmarks&cursor=a%26b\n\
+              e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn a_token_authorizes_only_the_request_it_was_signed_for() {
+        // The point of v2: the same header cannot carry a different request. Each field of the
+        // binding is load-bearing; changing any one breaks the signature.
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let (t, sig) = signed(&key, NOW, NOW + MAX_TTL_MS);
+        assert!(check_token(&t, &REQ, NOW, &sig).is_ok());
+        let others = [
+            RequestBinding {
+                method: "GET",
+                ..REQ
+            },
+            RequestBinding {
+                path: "/v1/devices/remove",
+                ..REQ
+            },
+            RequestBinding {
+                query: "ns=bookmarks",
+                ..REQ
+            },
+            RequestBinding {
+                body: br#"{"ns":"bookmarks","records":[1]}"#,
+                ..REQ
+            },
+        ];
+        for other in others {
+            assert_eq!(
+                check_token(&t, &other, NOW, &sig).unwrap_err(),
+                AuthError::BadSignature,
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_v1_token_is_refused() {
+        // A client that still signs the v1 bytes is a 401, not a silent downgrade.
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let (t, _) = signed(&key, NOW, NOW + MAX_TTL_MS);
+        let v1 = format!(
+            "aegis-auth-v1\n{}\n{}\n{}\n{}\n{}",
+            t.account_id, t.device_id, t.issued_ms, t.expires_ms, t.nonce
+        );
+        let sig = hx(&key.sign(v1.as_bytes()).to_bytes());
+        assert_eq!(
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
+            AuthError::BadSignature
+        );
+    }
+
+    #[test]
+    fn body_digest_is_sha256_hex() {
+        assert_eq!(
+            body_digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
@@ -247,7 +372,7 @@ mod tests {
     fn check_token_accepts_a_fresh_signed_token() {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, sig) = signed(&key, NOW, NOW + MAX_TTL_MS);
-        let v = check_token(&t, NOW, &sig).unwrap();
+        let v = check_token(&t, &REQ, NOW, &sig).unwrap();
         assert_eq!(v.account_id, "abcd");
         assert_eq!(v.device_id, t.device_id);
         assert_eq!(v.nonce, "00ff");
@@ -259,9 +384,9 @@ mod tests {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, sig) = signed(&key, NOW, NOW + 1_000);
         // `now > expires_ms` rejects, so the expiry instant itself is still valid.
-        assert!(check_token(&t, NOW + 1_000, &sig).is_ok());
+        assert!(check_token(&t, &REQ, NOW + 1_000, &sig).is_ok());
         assert_eq!(
-            check_token(&t, NOW + 1_001, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW + 1_001, &sig).unwrap_err(),
             AuthError::Expired
         );
     }
@@ -270,14 +395,14 @@ mod tests {
     fn check_token_rejects_future_skew() {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (ok, ok_sig) = signed(&key, NOW + MAX_FUTURE_SKEW_MS, NOW + MAX_FUTURE_SKEW_MS + 1);
-        assert!(check_token(&ok, NOW, &ok_sig).is_ok());
+        assert!(check_token(&ok, &REQ, NOW, &ok_sig).is_ok());
         let (t, sig) = signed(
             &key,
             NOW + MAX_FUTURE_SKEW_MS + 1,
             NOW + MAX_FUTURE_SKEW_MS + 2,
         );
         assert_eq!(
-            check_token(&t, NOW, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
             AuthError::IssuedInFuture
         );
     }
@@ -287,12 +412,12 @@ mod tests {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, sig) = signed(&key, NOW - MAX_PAST_SKEW_MS - 1, NOW + 1);
         assert_eq!(
-            check_token(&t, NOW, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
             AuthError::IssuedTooLongAgo
         );
         let (t, sig) = signed(&key, NOW, NOW + MAX_TTL_MS + 1);
         assert_eq!(
-            check_token(&t, NOW, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
             AuthError::TtlTooLong
         );
     }
@@ -302,16 +427,16 @@ mod tests {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (mut t, _) = signed(&key, NOW, NOW + 1_000);
         t.device_id = t.device_id.to_uppercase();
-        let sig = hx(&key.sign(&canonical(&t)).to_bytes());
+        let sig = hx(&key.sign(&canonical(&t, &REQ)).to_bytes());
         assert_eq!(
-            check_token(&t, NOW, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
             AuthError::NonCanonicalId
         );
         let (mut t, _) = signed(&key, NOW, NOW + 1_000);
         t.account_id = "ABCD".into();
-        let sig = hx(&key.sign(&canonical(&t)).to_bytes());
+        let sig = hx(&key.sign(&canonical(&t, &REQ)).to_bytes());
         assert_eq!(
-            check_token(&t, NOW, &sig).unwrap_err(),
+            check_token(&t, &REQ, NOW, &sig).unwrap_err(),
             AuthError::NonCanonicalId
         );
     }
@@ -327,8 +452,8 @@ mod tests {
         ] {
             let (mut t, _) = signed(&key, NOW, NOW + 1_000);
             t.nonce = nonce;
-            let sig = hx(&key.sign(&canonical(&t)).to_bytes());
-            match check_token(&t, NOW, &sig) {
+            let sig = hx(&key.sign(&canonical(&t, &REQ)).to_bytes());
+            match check_token(&t, &REQ, NOW, &sig) {
                 Ok(_) => assert!(ok, "nonce {:?} should be refused", t.nonce),
                 Err(e) => {
                     assert!(!ok, "nonce {:?} should pass", t.nonce);
@@ -343,13 +468,13 @@ mod tests {
         let key = SigningKey::from_bytes(&[3; 32]);
         let other = SigningKey::from_bytes(&[4; 32]);
         let (t, _) = signed(&key, NOW, NOW + 1_000);
-        let forged = hx(&other.sign(&canonical(&t)).to_bytes());
+        let forged = hx(&other.sign(&canonical(&t, &REQ)).to_bytes());
         assert_eq!(
-            check_token(&t, NOW, &forged).unwrap_err(),
+            check_token(&t, &REQ, NOW, &forged).unwrap_err(),
             AuthError::BadSignature
         );
         assert_eq!(
-            check_token(&t, NOW, "zz").unwrap_err(),
+            check_token(&t, &REQ, NOW, "zz").unwrap_err(),
             AuthError::BadSignature
         );
     }

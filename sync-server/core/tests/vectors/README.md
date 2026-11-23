@@ -25,8 +25,9 @@ The types, the loader (`vector::load_all`) and the response check (`vector::chec
 }
 ```
 
-- `given.accounts` are `devices::AccountFacts` (`devices: [{device_id, label, registered_ms}]`,
-  `pending` and `revoked` (arrays of ids), `approved` (an object `{ device_id: approved_ms }`:
+- `given.accounts` are `devices::AccountFacts` (`devices: [{device_id, label, registered_ms,
+  joined?}]` where `joined: true` marks a device that asked to join, `pending` (the legacy
+  separate form of the same flag) and `revoked` (arrays of ids), `approved` (an object `{ device_id: approved_ms }`:
   when the owner admitted each joiner, which ranks joiners for `devices::owner`), and
   `labels: [{device_id, label, at_ms}]` for labels a member refreshed by re-registering;
   `devices::label` reads the newest). Templates expand in object keys too, so `approved` is
@@ -66,15 +67,18 @@ These are public test values. Never use them for anything real.
 | `{{acct:A}}` | account `A`'s id |
 | `{{dev:D1}}` | device `D1`'s id |
 | `{{regsig:A:D1}}` | `A`'s root signature over `aegis-register-v1\n{acct}\n{dev}` |
-| `{{auth:A:D1:NONCE}}` | `AegisSig {acct}.{token hex}.{sig hex}`, signed by `D1`; token `{account_id, device_id, issued_ms: now, expires_ms: now + 300000, nonce: NONCE}` (the nonce verbatim, so it must be hex) |
+| `{{auth:A:D1:NONCE}}` | `AegisSig {acct}.{token hex}.{sig hex}`, a v2 token signed by `D1` for THE REQUEST IT SITS IN (method, path, query, and the body as compact JSON); token `{account_id, device_id, issued_ms: now, expires_ms: now + 300000, nonce: NONCE}` (the nonce verbatim, so it must be hex) |
 | `{{auth:A:D1:NONCE:expired}}` | issued `now - 300000`, expired at `now - 1` |
 | `{{auth:A:D1:NONCE:bad_sig}}` | the low bit of the signature's first byte flipped |
 | `{{auth:A:D1:NONCE:upper_device}}` | the token's device id in upper-case hex, signed as such |
+| `{{auth:A:D1:NONCE:other_request}}` | a good token signed for a different request (the same body plus one space) |
 | `{{repeat:S:N}}` | `S` repeated `N` times |
 
 An object `{"$repeat": N, "item": X}` becomes an array of `N` copies of `X`. Ed25519 signing is
-deterministic, so the same `auth` template always produces the same header. Repeating one with
-the same nonce is therefore a replay.
+deterministic, so the same `auth` template on the same request always produces the same header.
+Repeating one with the same nonce is therefore a replay. `auth` templates expand last, per
+request, because a v2 token signs its request: a harness MUST send the body as exactly
+`Req::body_bytes()` (compact `serde_json` output) or every signed POST is a 401.
 
 ## Host marks
 

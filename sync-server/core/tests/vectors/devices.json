@@ -502,5 +502,43 @@
         "expect": { "status": 200, "body": { "ok": true, "pending": true } }
       }
     ]
+  },
+  {
+    "name": "devices_joined_flag_is_pending",
+    "given": {
+      "accounts": [
+        [
+          "{{acct:A}}",
+          {
+            "devices": [
+              { "device_id": "{{dev:D1}}", "label": "phone", "registered_ms": 1000 },
+              { "device_id": "{{dev:D2}}", "label": "laptop", "registered_ms": 900, "joined": true }
+            ]
+          }
+        ]
+      ]
+    },
+    "request": {
+      "method": "GET",
+      "path": "/v1/records?ns=bm",
+      "headers": [["authorization", "{{auth:A:D2:01}}"]]
+    },
+    "expect": { "status": 403 },
+    "then": [
+      {
+        "request": {
+          "method": "GET",
+          "path": "/v1/devices",
+          "headers": [["authorization", "{{auth:A:D1:01}}"]]
+        },
+        "expect": {
+          "status": 200,
+          "body_subset": {
+            "pending": [{ "deviceId": "{{dev:D2}}", "label": "laptop", "registeredMs": 900 }],
+            "ownerDeviceId": "{{dev:D1}}"
+          }
+        }
+      }
+    ]
   }
 ]

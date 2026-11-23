@@ -1,13 +1,29 @@
 //! `Authorization: AegisSig {account}.{token hex}.{sig hex}`: header parsing, the core's
 //! stateless `check_token` at the WASI wall clock, the route's admit rule, then the replay
 //! nonce, in the native `verify_auth` order.
-use aegis_sync_core::auth::{AuthToken, MAX_FUTURE_SKEW_MS, MAX_TTL_MS, check_token, unhex};
+//!
+//! Tokens are v2 (`aegis_sync_core::auth::canonical`): each signs the request it authorizes
+//! (method, route path, raw query, body digest), so [`Credentials`] carries that request next to
+//! the header. The replay nonce is still recorded per node (`kv/local`), so on a mesh a captured
+//! header could be presented once to each OTHER node within its lifetime, but only as the very
+//! request it was signed for: the same push (an LWW no-op) or the same device action (already
+//! done), never a different path or body.
+use aegis_sync_core::auth::{
+    AuthToken, MAX_FUTURE_SKEW_MS, MAX_TTL_MS, RequestBinding, check_token, unhex,
+};
 use aegis_sync_core::devices::{AccountFacts, is_member};
 
 use crate::caps::MAX_SEEN_NONCES_PER_DEVICE;
 use crate::keys;
 use crate::meshnode::kv::local;
 use crate::store;
+
+/// What a request presents for authentication: its `Authorization` header and the request
+/// itself, which a v2 token must have been signed for.
+pub struct Credentials<'a> {
+    pub header: Option<&'a str>,
+    pub request: RequestBinding<'a>,
+}
 
 /// An authenticated caller.
 pub struct Caller {
@@ -22,7 +38,7 @@ pub fn now_ms() -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-/// Authenticates `header` and runs `admit(account, device)`; the `Err` is the status to
+/// Authenticates `cred` (its header, bound to its request) and runs `admit(account, device)`; the `Err` is the status to
 /// answer with (`401`, the admit rule's own, or `429` when the device holds
 /// `MAX_SEEN_NONCES_PER_DEVICE` live nonces or the nonce store is full).
 ///
@@ -30,10 +46,11 @@ pub fn now_ms() -> i64 {
 /// token with it, so spending nonce slots for callers about to be refused would let a stranger
 /// fill the store (the native comment on `verify_auth` explains the attack).
 pub fn authenticate(
-    header: Option<&str>,
+    cred: &Credentials,
     admit: impl FnOnce(&str, &str) -> Result<(), u16>,
 ) -> Result<Caller, u16> {
-    let rest = header
+    let rest = cred
+        .header
         .and_then(|h| h.strip_prefix("AegisSig "))
         .ok_or(401u16)?;
     let mut parts = rest.splitn(3, '.');
@@ -49,7 +66,7 @@ pub fn authenticate(
         return Err(401);
     }
     let now = now_ms();
-    let ok = check_token(&token, now, sig_hex).map_err(|_| 401u16)?;
+    let ok = check_token(&token, &cred.request, now, sig_hex).map_err(|_| 401u16)?;
     admit(&ok.account_id, &ok.device_id)?;
 
     // Replay defense: a (device, nonce) pair is single-use on this node. The entry must
@@ -89,9 +106,9 @@ pub fn authenticate(
 
 /// [`authenticate`] with the data endpoints' admit rule ([`member`]), also returning the
 /// account's facts the rule read.
-pub fn authenticate_member(header: Option<&str>) -> Result<(Caller, AccountFacts), u16> {
+pub fn authenticate_member(cred: &Credentials) -> Result<(Caller, AccountFacts), u16> {
     let mut read = None;
-    let caller = authenticate(header, |account, device| {
+    let caller = authenticate(cred, |account, device| {
         let facts = store::account_facts(account);
         if !is_member(&facts, device) {
             return Err(403);

@@ -1,20 +1,30 @@
 # sync-server/core — `aegis-sync-core`
 
-The protocol core shared by both sync servers: the ACTIVE WASM service (`../wasm`) and the
-DEPRECATED axum server (`../legacy-docker`). It is its own workspace with its own `Cargo.lock`, and
-both servers path-depend on it. (Meshnode vendored it until 2026-11-22; it no longer does.)
+The protocol core of the ACTIVE sync server, the WASM service (`../wasm`), which path-depends on it.
+It is its own workspace with its own `Cargo.lock`. The DEPRECATED axum server (`../legacy-docker`)
+no longer uses it: it carries a frozen copy of this crate as of Aegis `cf3c732` in
+`../legacy-docker/core`, so changes here never need to stay compatible with it. (Meshnode vendored it until 2026-11-22; it no longer does.)
 
 ## What it is
 
 `aegis-sync-core` is the PURE protocol crate: no axum, no tokio, no files, no OS
 clock or randomness. It exists so the same protocol code can run natively (the deprecated
 `../legacy-docker` server) and as the WASM service (`../wasm`, the active
-server). So far it holds:
-- `auth.rs` — `AuthToken`, `canonical`, `unhex`, `is_canonical_hex`, the TTL/skew/nonce
-  constants, `verify_account_root`, `constant_time_eq`, and **`check_token(token, now_ms,
-  sig_hex) -> Result<Verified, AuthError>`**: every stateless check `verify_auth` used to make
-  inline (canonical ids, nonce shape, lifetime bounds, signature), in the same order, with a
-  typed reason per refusal (all of them are still a plain `401` on the wire).
+server). (The legacy server now runs its own frozen copy; see the top of this file.) So far it
+holds:
+- `auth.rs` — `AuthToken`, `RequestBinding`, `body_digest`, `canonical`, `unhex`,
+  `is_canonical_hex`, the TTL/skew/nonce constants, `verify_account_root`, `constant_time_eq`,
+  and **`check_token(token, req, now_ms, sig_hex) -> Result<Verified, AuthError>`**: every
+  stateless check `verify_auth` used to make inline (canonical ids, nonce shape, lifetime bounds,
+  signature), in the same order, with a typed reason per refusal (all of them are still a plain
+  `401` on the wire). **Tokens are v2 (2026-11-23): bound to their request.** `canonical` is
+  `aegis-auth-v2\n{account}\n{device}\n{issued}\n{expires}\n{nonce}\n{METHOD}\n{route path}\n{raw
+  query}\n{sha256 hex of the exact body}`, so a captured `Authorization` header authorizes only
+  the request it came with. This closes the mesh gap where the replay-nonce set is per node: a
+  header can still be presented once to each other node within its 5-minute life, but only as
+  the identical request (an LWW no-op push, an already-done device action). v1 tokens are refused
+  (`BadSignature`). The route path is the one the server dispatches on (`/v1/records`); the client
+  measures it from its configured server URL, so a reverse-proxy prefix still verifies.
 - `wire.rs` — `WireRecord` (pub fields), `hlc_key`, `ord_key`, `hlc_well_formed`,
   `wire_bytes`, `MAX_HLC_NODE_LEN` and every request/response bound (`MAX_RECORDS_PER_*`,
   `MAX_FIELD_LEN`, `MAX_CT_LEN`, `MAX_LABEL_LEN`, `MAX_BODY_BYTES`, the server-wide `MAX_*`
@@ -50,7 +60,12 @@ server). So far it holds:
   `revoked`, and `labels`: `LabelFact`s recording that a member's re-registration refreshed
   its label, as the native `post_device` does; all serde, which is the vectors' `given`
   shape), `label` (the newest label fact, else the registration label), `is_member`
-  (registered, not revoked, not pending), `is_pending`, `owner` and `may_remove`. **`owner`
+  (registered, not revoked, not pending), `asked_to_join`, `is_pending`, `owner` and
+  `may_remove`. **A joiner is flagged IN its registration fact (`DeviceFacts::joined`,
+  2026-11-23)**, one atomic write, so no replica can see a joiner registered without also seeing
+  it needs approval. The separate `pending` set is LEGACY: still read by `asked_to_join` (so
+  accounts stored before the flag keep their pending joiners), never written. `joined` is omitted
+  from the JSON when false, so a creator's fact keeps its pre-flag bytes. **`owner`
   ranks the members: devices that never had to ask to join first, by (`registered_ms`, id);
   then approved joiners, by (`approved_ms`, id); revoked devices never.** That is "first device
   is owner", and D5's hand-off when it signs out. The never-pending rank comes first because

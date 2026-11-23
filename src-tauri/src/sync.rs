@@ -314,18 +314,47 @@ fn read_body_capped<R: Read>(reader: &mut R) -> Result<String, String> {
 fn http(
     method: &'static str,
     url: String,
-    auth: String,
+    signer: &RequestSigner,
     body: Option<Value>,
     timeout_secs: u64,
 ) -> Result<Value, String> {
-    http_with(method, url, auth, &[], body, timeout_secs)
+    http_with(method, url, signer, &[], body, timeout_secs)
+}
+
+/// What a sync request is signed with: the device's credentials, and the configured server URL
+/// (its path is a prefix the route is measured from, see [`signed_target`]).
+pub(crate) struct RequestSigner<'a> {
+    pub base: &'a str,
+    pub account_id: &'a str,
+    pub device_seed: &'a [u8; 32],
+}
+
+/// The URL to send and the ROUTE path a v2 token signs for it: `url`'s path after `base`'s own
+/// path, so a server behind a reverse-proxy prefix (`https://host/sync`) verifies the path it
+/// actually routes on (`/v1/records`). The URL is parsed once here and that parsed form is what
+/// [`http_with`] sends, so the signed path and query are byte-for-byte the ones on the wire.
+pub(crate) fn signed_target(base: &str, url: &str) -> Result<(url::Url, String), String> {
+    let parsed = url::Url::parse(url).map_err(|e| format!("bad sync URL: {e}"))?;
+    let base = url::Url::parse(base).map_err(|e| format!("bad sync server URL: {e}"))?;
+    let prefix = base.path().trim_end_matches('/');
+    let route = parsed
+        .path()
+        .strip_prefix(prefix)
+        .filter(|r| r.starts_with('/'))
+        .ok_or("sync request URL is not under the sync server URL")?
+        .to_string();
+    Ok((parsed, route))
 }
 
 /// [`http`] with extra request headers (the registration secret is the one user).
+///
+/// Signs the request here, after its final URL and exact body bytes are known: a v2 token is
+/// bound to the method, route path, query and body (`sync_auth::RequestBinding`), and the body
+/// is sent as exactly the bytes that were signed.
 fn http_with(
     method: &'static str,
     url: String,
-    auth: String,
+    signer: &RequestSigner,
     extra_headers: &[(&'static str, String)],
     body: Option<Value>,
     timeout_secs: u64,
@@ -334,9 +363,21 @@ fn http_with(
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())?;
+    let (target, route) = signed_target(signer.base, &url)?;
+    let body = body
+        .map(|b| serde_json::to_vec(&b))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let auth = auth_header(
+        signer,
+        method,
+        &route,
+        target.query().unwrap_or(""),
+        body.as_deref().unwrap_or_default(),
+    )?;
     let mut req = match method {
-        "GET" => client.get(&url),
-        "POST" => client.post(&url),
+        "GET" => client.get(target),
+        "POST" => client.post(target),
         _ => return Err("bad method".into()),
     };
     req = req.header("Authorization", auth);
@@ -344,7 +385,9 @@ fn http_with(
         req = req.header(*name, value);
     }
     if let Some(b) = body {
-        req = req.json(&b);
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(b);
     }
     let mut resp = req.send().map_err(|e| e.to_string())?;
     let status = resp.status();
@@ -410,17 +453,31 @@ pub(crate) fn rate_limit_backoff(consecutive: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-fn auth_header(account_id: &str, device_seed: &[u8; 32]) -> Result<String, String> {
+/// A fresh `Authorization: AegisSig …` value for one request: a v2 token (new nonce) signed for
+/// exactly this `method`, route `path`, raw `query` and `body`.
+fn auth_header(
+    signer: &RequestSigner,
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+) -> Result<String, String> {
     let (token, sig) = sync_auth::mint(
-        device_seed,
-        account_id,
+        signer.device_seed,
+        signer.account_id,
         crate::jsonstore::now_ms(),
         sync_auth::DEFAULT_TTL_MS,
+        &sync_auth::RequestBinding {
+            method,
+            path,
+            query,
+            body,
+        },
     )?;
     let token_json = serde_json::to_vec(&token).map_err(|e| e.to_string())?;
     Ok(format!(
         "AegisSig {}.{}.{}",
-        account_id,
+        signer.account_id,
         hex(&token_json),
         sig
     ))
@@ -887,6 +944,11 @@ pub(crate) fn sync_ns<R: Runtime>(
     // whether it opens, because `push_is_redundant` below needs the server's view of the world
     // and the pull is the only thing in this pass that has one.
     let mut held = Held::default();
+    let signer = RequestSigner {
+        base,
+        account_id,
+        device_seed,
+    };
     for page_no in 0..MAX_PULL_PAGES {
         // A fresh token (fresh nonce) per HTTP request: the server enforces single-use nonces for
         // replay defense (sync-server `verify_auth`), so reusing one token across the GETs (or
@@ -895,7 +957,7 @@ pub(crate) fn sync_ns<R: Runtime>(
         let pulled = http(
             "GET",
             pull_url(base, ns, cursor.as_deref()),
-            auth_header(account_id, device_seed)?,
+            &signer,
             None,
             SYNC_TIMEOUT_SECS,
         )?;
@@ -966,7 +1028,7 @@ pub(crate) fn sync_ns<R: Runtime>(
             http(
                 "POST",
                 format!("{base}/v1/records"),
-                auth_header(account_id, device_seed)?,
+                &signer,
                 Some(json!({ "ns": ns, "records": batch })),
                 SYNC_TIMEOUT_SECS,
             )
@@ -1022,7 +1084,11 @@ fn register_device<R: Runtime>(
         let msg = format!("aegis-register-v1\n{account_id}\n{device_id}");
         hex(&sk.sign(msg.as_bytes()).to_bytes())
     };
-    let auth = auth_header(account_id, device_seed)?;
+    let signer = RequestSigner {
+        base: &base,
+        account_id,
+        device_seed,
+    };
     let label = format!("{} device", std::env::consts::OS);
     // The server's `AEGIS_SYNC_REGISTRATION_SECRET` (D1), needed only to create a NEW account.
     // Sent only when the user supplied one, and never stored: it is a one-time setup input.
@@ -1034,7 +1100,7 @@ fn register_device<R: Runtime>(
     let reply = http_with(
         "POST",
         format!("{base}/v1/devices"),
-        auth,
+        &signer,
         &headers,
         Some(json!({
             "accountId": account_id, "deviceId": device_id,
@@ -1562,14 +1628,15 @@ pub fn dispatch<R: Runtime>(
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
-            let auth = match auth_header(&account_id, &device_seed) {
-                Ok(a) => a,
-                Err(e) => return Some(Err(e)),
+            let signer = RequestSigner {
+                base: &base,
+                account_id: &account_id,
+                device_seed: &device_seed,
             };
             match http(
                 "GET",
                 format!("{base}/v1/devices"),
-                auth,
+                &signer,
                 None,
                 INTERACTIVE_TIMEOUT_SECS,
             ) {
@@ -1633,14 +1700,15 @@ pub fn dispatch<R: Runtime>(
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
-            let auth = match auth_header(&account_id, &device_seed) {
-                Ok(a) => a,
-                Err(e) => return Some(Err(e)),
+            let signer = RequestSigner {
+                base: &base,
+                account_id: &account_id,
+                device_seed: &device_seed,
             };
             let result = http(
                 "POST",
                 format!("{base}/v1/devices/remove"),
-                auth,
+                &signer,
                 Some(json!({ "deviceId": device_id })),
                 INTERACTIVE_TIMEOUT_SECS,
             );
@@ -1691,14 +1759,15 @@ pub fn dispatch<R: Runtime>(
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
-            let auth = match auth_header(&account_id, &device_seed) {
-                Ok(a) => a,
-                Err(e) => return Some(Err(e)),
+            let signer = RequestSigner {
+                base: &base,
+                account_id: &account_id,
+                device_seed: &device_seed,
             };
             if let Err(e) = http(
                 "POST",
                 format!("{base}/v1/devices/approve"),
-                auth,
+                &signer,
                 Some(json!({ "deviceId": device_id })),
                 INTERACTIVE_TIMEOUT_SECS,
             ) {
@@ -2329,6 +2398,69 @@ mod tests {
             healthz_url("http://sync.example.com:8787", true),
             Some("http://sync.example.com:8787/healthz".to_string())
         );
+    }
+
+    /// The v2 token signs the ROUTE path: the request URL's path after the configured server
+    /// URL's own path. A server behind a reverse-proxy prefix routes on `/v1/...` once the proxy
+    /// strips the prefix, so signing the full path would refuse every request there.
+    #[test]
+    fn signed_target_measures_the_route_from_the_server_url() {
+        let (u, route) = signed_target(
+            "https://h.example",
+            "https://h.example/v1/records?ns=bm&cursor=a%26b",
+        )
+        .unwrap();
+        assert_eq!(route, "/v1/records");
+        assert_eq!(u.query(), Some("ns=bm&cursor=a%26b"));
+        let (_, route) = signed_target(
+            "https://h.example/sync",
+            "https://h.example/sync/v1/devices",
+        )
+        .unwrap();
+        assert_eq!(route, "/v1/devices");
+        // Not under the server URL (a lookalike prefix included): refused, never signed.
+        assert!(signed_target("https://h.example/sync", "https://h.example/v1/devices").is_err());
+        assert!(signed_target(
+            "https://h.example/sync",
+            "https://h.example/syncx/v1/devices"
+        )
+        .is_err());
+    }
+
+    /// The header `http_with` sends verifies for exactly the request it goes out with, and for
+    /// no other: the property that keeps a captured header from carrying a different request.
+    #[test]
+    fn auth_header_is_bound_to_its_request() {
+        let seed = [7u8; 32];
+        let signer = RequestSigner {
+            base: "https://h.example",
+            account_id: "abcd",
+            device_seed: &seed,
+        };
+        let body = br#"{"deviceId":"ff"}"#;
+        let header = auth_header(&signer, "POST", "/v1/devices/remove", "", body).unwrap();
+        let rest = header.strip_prefix("AegisSig abcd.").unwrap();
+        let (tok, sig) = rest.split_once('.').unwrap();
+        let token: sync_auth::AuthToken =
+            serde_json::from_slice(&crate::crypto::unhex(tok).unwrap()).unwrap();
+        let now = token.issued_ms;
+        let bound = sync_auth::RequestBinding {
+            method: "POST",
+            path: "/v1/devices/remove",
+            query: "",
+            body,
+        };
+        assert!(sync_auth::verify(&token, sig, now, &bound).is_ok());
+        let other = sync_auth::RequestBinding {
+            path: "/v1/devices/approve",
+            ..bound
+        };
+        assert!(sync_auth::verify(&token, sig, now, &other).is_err());
+        let other = sync_auth::RequestBinding {
+            body: br#"{"deviceId":"ee"}"#,
+            ..bound
+        };
+        assert!(sync_auth::verify(&token, sig, now, &other).is_err());
     }
 
     /// The sync transport carries a per-device `Authorization` credential and the user's

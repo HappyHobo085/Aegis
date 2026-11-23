@@ -9,6 +9,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Security
 
+- **Sync tokens are bound to their request.** Each signed sync token now covers the request it
+  authorizes (method, path, query and a hash of the body), so an intercepted token can no longer
+  be attached to a different request, and on a multi-node Meshnode sync server it can at most
+  repeat the identical request on another node. **Deploy the updated sync server before updating
+  the apps:** the server accepts only the new tokens, and the apps send only them. The
+  deprecated Docker server keeps the old scheme, so updated apps cannot sync with it.
+- **Sync: a device waiting for approval can no longer be let in early by a multi-node server.**
+  Its "needs approval" state is now stored in the same write as its registration, instead of a
+  separate entry a node could receive late.
 - **Dependency security fixes.** The TLS stack (`rustls`, `rustls-webpki`, root certificates)
   is patched, and the auto-updater no longer compiles an unused zip extractor that carried
   four advisories. Build tooling (Vite, jsdom, ESLint helpers) is patched too.

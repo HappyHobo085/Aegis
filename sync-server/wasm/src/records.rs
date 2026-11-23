@@ -63,12 +63,12 @@ fn parse_query(q: &str) -> Result<RecordsQuery, u16> {
 /// cloned, then serialized, a page would cost about three times its size). The harness checks
 /// every page it walks against the same loop with the mesh budget, and pins that loop to
 /// `page_sorted` at the core's budget.
-pub fn get(query: &str, authz: Option<&str>) -> Resp {
+pub fn get(query: &str, cred: &auth::Credentials) -> Resp {
     let q = match parse_query(query) {
         Ok(q) => q,
         Err(code) => return status(code),
     };
-    let caller = match auth::authenticate(authz, auth::member) {
+    let caller = match auth::authenticate(cred, auth::member) {
         Ok(c) => c,
         Err(code) => return status(code),
     };
@@ -256,17 +256,17 @@ impl Entropy for WasiEntropy {
     }
 }
 
-pub fn post(body: &[u8], authz: Option<&str>) -> Resp {
-    match post_inner(body, authz) {
+pub fn post(body: &[u8], cred: &auth::Credentials) -> Resp {
+    match post_inner(body, cred) {
         Ok(()) => json(&json!({ "ok": true })),
         Err(code) => status(code),
     }
 }
 
-fn post_inner(body: &[u8], authz: Option<&str>) -> Result<(), u16> {
+fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
     // The native `Json<PostRecords>` extractor runs before authentication.
     let body: PostRecords = serde_json::from_slice(body).map_err(|_| 400u16)?;
-    let caller = auth::authenticate(authz, auth::member)?;
+    let caller = auth::authenticate(cred, auth::member)?;
     let acct = caller.account.as_str();
     let ns = body.ns.as_str();
     if ns.is_empty() {

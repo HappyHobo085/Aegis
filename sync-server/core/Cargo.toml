@@ -10,11 +10,11 @@ license = "AGPL-3.0-only"
 publish = false
 
 # PURE: no axum, no tokio, no OS clock or randomness. Anything that needs the time or entropy takes
-# the `env::Clock` / `env::Entropy` traits, so the same code runs natively (the deprecated axum
-# server in `../legacy-docker`) and as the WASM service in `../wasm` (the active server).
+# the `env::Clock` / `env::Entropy` traits, so the same code runs natively (its own tests) and in
+# the WASM service in `../wasm` (the active server), which path-depends on it.
 #
-# Its OWN workspace with its own Cargo.lock, so it is gated without either server: the legacy server
-# is out of CI, and the WASM service only builds for wasm32-wasip2. Both servers path-depend on it.
+# Its OWN workspace with its own Cargo.lock, so it is gated natively although the WASM service only
+# builds for wasm32-wasip2. The deprecated `../legacy-docker` carries its own frozen copy instead.
 [workspace]
 
 [dependencies]
@@ -22,6 +22,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Verification only — the server never signs.
 ed25519-dalek = "2"
+# The body digest a v2 token signs (`auth::body_digest`). Already in Cargo.lock through
+# ed25519-dalek, so this adds a dependency edge and no package.
+sha2 = "0.10"
 
 [features]
 # Test-only: exposes `canon::CONTENT_PASSES`, the per-thread count of full passes over a record's

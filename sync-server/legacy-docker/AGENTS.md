@@ -10,14 +10,16 @@ deploys independently) implementing Aegis's self-hosted, end-to-end-encrypted sy
 It stores **opaque ciphertext only**: it never holds encryption keys and cannot decrypt
 bookmarks, saved items, or the allowlist.
 
-## Layout: this server + `../core`
+## Layout: this server + its frozen `core/`
 
-`Cargo.toml` here is the server package and the root of its own one-member workspace, with its own
-`Cargo.lock`. The protocol code is `../core` (`aegis-sync-core`, documented in
-[`../core/AGENTS.md`](../core/AGENTS.md)), a separate workspace this crate path-depends on.
-The Docker build context is therefore `sync-server/`, not this folder (`docker-compose.yml`
-`build.context: ..`, `Dockerfile.dockerignore`), and the Compose project name is pinned to
-`sync-server` so an existing deploy keeps its `sync-server_aegis-sync-data` volume.
+`Cargo.toml` here is BOTH the server package and the root of its own workspace
+(`[workspace] members = [".", "core"]`, one shared `Cargo.lock`). `core/` is a **frozen copy** of
+`aegis-sync-core` as of Aegis `cf3c732` (the last commit before the split): the maintained crate
+in `../core` has since moved on (v2 auth tokens, a different device-facts model) and this server is
+deliberately NOT kept compatible with it. Never edit `core/` here. Its design as frozen is the
+`core/` section of `git show cf3c732:sync-server/AGENTS.md`. Because the root is a package, a bare
+`cargo test`/`clippy` covers the SERVER ONLY; use `--workspace`. The Compose project name is
+pinned to `sync-server` so an existing deploy keeps its `sync-server_aegis-sync-data` volume.
 
 - **`src/main.rs`** is the native host: axum routes, `Store` + snapshot, the stored owner map, the
   replay-nonce set, the admission guard, `SystemClock` (the OS clock; `now_ms()` delegates to it)
@@ -252,7 +254,7 @@ Removal is **real** revocation, not a registry edit. The two facts that make it 
 
 ## Hard rule
 
-The auth `canonical()` serialization and the token shape in `../core/src/auth.rs` MUST stay
+The auth `canonical()` serialization and the token shape in `core/src/auth.rs` MUST stay
 **byte-for-byte identical** to `src-tauri/src/sync_auth.rs` (a round-trip test guards the
 shape). Change one, change the other in the same commit.
 
@@ -322,8 +324,9 @@ Measured: down 23 h after a reboot while `docker ps` said `healthy`.
 
 ## Test
 
-`cargo test` (run from this folder, or `cargo test --manifest-path
-sync-server/legacy-docker/Cargo.toml` from the repo root). The core's own tests run from `../core`.
+`cargo test --workspace` (run from this folder, or `cargo test --manifest-path
+sync-server/legacy-docker/Cargo.toml --workspace` from the repo root), which also runs the frozen
+core's own tests.
 
 
 - **Server** (`src/main.rs`, 83 tests): the original 82 cover HLC ordering, auth canonical shape,
@@ -331,11 +334,11 @@ sync-server/legacy-docker/Cargo.toml` from the repo root). The core's own tests 
   caps, the request bounds, and the snapshot save/load round-trip. The core moves changed only
   their imports and the `&mut OsEntropy` argument of three `unique_uuid` calls. The 83rd is the
   contract-vector harness (`src/vectors_native.rs`, below).
-- **Contract vectors** (`../core/tests/vectors/*.json`): `src/vectors_native.rs` runs every
+- **Contract vectors** (`core/tests/vectors/*.json`, frozen): `src/vectors_native.rs` runs every
   native-runnable vector through the REAL router, `app(state).oneshot(request)` (`tower` is a
   dev-dependency; it was already in `Cargo.lock` via axum). The state is seeded from the vector's
-  facts (stored owner = `devices::owner`) and runs on a fixed `AppState.clock`. The format and the
-  core-side runner are in `../core/AGENTS.md`.
+  facts (stored owner = `devices::owner`) and runs on a fixed `AppState.clock`. The format is in
+  `core/tests/vectors/README.md`.
 - On Windows, `save_snapshot_flushes_the_directory_after_the_rename` fails (a directory cannot be
   opened as a `File` there, which `save_snapshot` deliberately tolerates); CI is Linux.
 - The `main.rs` unit tests drive handlers by calling them directly with constructed extractors;

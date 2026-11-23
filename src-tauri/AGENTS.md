@@ -1210,7 +1210,10 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
 - **E2E sync ("F2b") + crypto** — `sync.rs` (per-namespace pull→merge→push over
   `reqwest::blocking`, `GET/POST /v1/records`, a debounced periodic background pass),
   `sync_auth.rs` (per-device **Ed25519** signed access tokens — the server authorizes
-  iff the signature verifies and the device pubkey is registered), `sync_stores.rs`
+  iff the signature verifies and the device pubkey is registered; **v2, request-bound**: the
+  signature covers method, route path, raw query and a SHA-256 of the exact body, and
+  `sync::http_with` mints it from the parsed final URL and the bytes it sends, measuring the
+  route from the configured server URL (`signed_target`) so a reverse-proxy prefix verifies), `sync_stores.rs`
   (per-uuid **HLC last-writer-wins** merge with tombstones — the `sync.changed`
   targeted-refetch seam, never a full reload), `sync_envelope.rs` / `sync_identity.rs`
   (record sealing + identity), and `sync_keystore.rs` (root-secret-at-rest: desktop
@@ -1250,8 +1253,9 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
     bodies being sealed end-to-end (they still are; a forged body still fails AEAD). What it
     gives up: the network path learns which server you talk to and when, can drop/delay/
     reorder records (so deletions and edits can be selectively withheld), and can capture +
-    replay an `Authorization` header (the replay set is in-memory — a restart clears it, a
-    live process does not). **Unit-tested** in `sync::tests`:
+    replay an `Authorization` header, though only as the identical request (v2 tokens sign
+    method, path, query and body; the replay set is in-memory — a restart clears it, a live
+    process does not). **Unit-tested** in `sync::tests`:
     `allow_insecure_waiver_opens_plaintext_remote` pins that the waiver relaxes _transport_
     only, so `ftp:` / scheme-less / empty are still rejected with it on.
   - **Registration reports its outcome, and joining an account needs the owner (audit

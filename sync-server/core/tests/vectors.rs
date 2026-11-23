@@ -36,8 +36,10 @@ const REQUIRED: &[&str] = &[
     "auth_expired_401",
     "auth_bad_sig_401",
     "auth_uppercase_hex_401",
+    "auth_token_for_another_request_401",
     "devices_first_registration_owner",
     "devices_second_pending",
+    "devices_joined_flag_is_pending",
     "devices_approve_by_owner",
     "devices_approve_by_non_owner_403",
     "devices_remove_last_409",
@@ -79,32 +81,39 @@ fn the_vector_set_is_complete_and_host_marks_are_few() {
 /// The templates expand to what the auth checks accept, and each tamper fails the check it names.
 #[test]
 fn the_templates_sign_with_the_fixed_keys_at_the_fixed_clock() {
-    use aegis_sync_core::auth::AuthError;
+    use aegis_sync_core::auth::{AuthError, RequestBinding};
     use aegis_sync_core::vector::{auth_header, register_sig, Tamper};
+    const REQ: RequestBinding<'static> = RequestBinding {
+        method: "GET",
+        path: "/v1/records",
+        query: "ns=bookmarks",
+        body: b"",
+    };
     let parse = |h: &str| {
         let rest = h.strip_prefix("AegisSig ").unwrap();
         let mut p = rest.splitn(3, '.');
         let (acct, tok, sig) = (p.next().unwrap(), p.next().unwrap(), p.next().unwrap());
         let token: AuthToken = serde_json::from_slice(&unhex(tok).unwrap()).unwrap();
         assert_eq!(token.account_id, acct);
-        check_token(&token, NOW_MS, sig)
+        check_token(&token, &REQ, NOW_MS, sig)
     };
-    let ok = parse(&auth_header("A", "D1", "01", Tamper::None)).unwrap();
+    let ok = parse(&auth_header("A", "D1", "01", Tamper::None, &REQ)).unwrap();
     assert_eq!(ok.account_id, vector::account_id("A"));
     assert_eq!(ok.device_id, vector::device_id("D1"));
     assert_eq!(ok.expires_ms, NOW_MS + 300_000);
-    let err = |t| parse(&auth_header("A", "D1", "01", t)).unwrap_err();
+    let err = |t| parse(&auth_header("A", "D1", "01", t, &REQ)).unwrap_err();
     assert_eq!(err(Tamper::Expired), AuthError::Expired);
     assert_eq!(err(Tamper::BadSig), AuthError::BadSignature);
     assert_eq!(err(Tamper::UpperDevice), AuthError::NonCanonicalId);
+    assert_eq!(err(Tamper::OtherRequest), AuthError::BadSignature);
     assert!(verify_account_root(
         &vector::account_id("A"),
         &vector::device_id("D2"),
         &register_sig("A", "D2")
     ));
     assert_eq!(
-        auth_header("A", "D1", "01", Tamper::None),
-        auth_header("A", "D1", "01", Tamper::None),
+        auth_header("A", "D1", "01", Tamper::None, &REQ),
+        auth_header("A", "D1", "01", Tamper::None, &REQ),
         "signing is deterministic, so a repeated template is a replay"
     );
 }
@@ -223,7 +232,8 @@ impl Model {
         if token.account_id != acct {
             return Err(401);
         }
-        let ok = check_token(&token, NOW_MS, sig).map_err(|_| 401u16)?;
+        let body = req.body_bytes();
+        let ok = check_token(&token, &req.binding(&body), NOW_MS, sig).map_err(|_| 401u16)?;
         admit(self, &ok.account_id, &ok.device_id)?;
         if !self.nonces.insert((ok.device_id.clone(), ok.nonce.clone())) {
             return Err(401);
@@ -429,14 +439,14 @@ impl Model {
         }
         let has_members = f.devices.iter().any(|x| is_member(f, &x.device_id));
         if !f.devices.iter().any(|x| x.device_id == dev) {
+            // A joiner's "needs approval" is part of its registration fact (`joined`), one
+            // write, as the WASM service records it. The legacy `pending` set is never written.
             f.devices.push(DeviceFacts {
-                device_id: dev.clone(),
+                device_id: dev,
                 label,
                 registered_ms: NOW_MS,
+                joined: has_members,
             });
-        }
-        if has_members {
-            f.pending.insert(dev);
         }
         Ok(json!({ "ok": true, "pending": has_members }))
     }
