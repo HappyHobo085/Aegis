@@ -399,6 +399,7 @@
     try {
       if (typeof AudioBuffer !== 'undefined') {
         var _origGCD = AudioBuffer.prototype.getChannelData;
+        var _gcdNoised = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
         if (typeof _origGCD === 'function') {
           AudioBuffer.prototype.getChannelData = _markNative(function getChannelData() {
             var buf;
@@ -407,10 +408,22 @@
             } catch (e) {
               return _origGCD.apply(this, arguments);
             }
+            // getChannelData returns a LIVE view of the buffer's storage (pages write into
+            // it to fill audio), so the noise has to go in place — but only ONCE per
+            // (buffer, channel). Re-noising on every call accumulated noise into the page's
+            // real audio and made each read differ from the last.
             try {
+              var ch = Number(arguments[0]) >>> 0; // the engine's own ToUint32 channel index
+              var done = _gcdNoised ? _gcdNoised.get(this) : null;
+              if (_gcdNoised && !done) {
+                done = {};
+                _gcdNoised.set(this, done);
+              }
+              if (done && done[ch]) return buf;
               for (var i = 0; i < buf.length; i++) {
                 buf[i] = Math.max(-1, Math.min(1, buf[i] + _noiseFloat()));
               }
+              if (done) done[ch] = true;
             } catch (e) {}
             return buf;
           }, 'getChannelData');
@@ -527,7 +540,7 @@
               };
               // Make it array-like
               for (let i = 0; i < fakeLength; i++) {
-                this[i] = null;
+                fakePlugins[i] = null;
               }
               return fakePlugins;
             }

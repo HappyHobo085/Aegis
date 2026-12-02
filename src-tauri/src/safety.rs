@@ -42,7 +42,7 @@ pub fn is_blocked<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host = host.to_lowercase();
+    let host = normalize_host(host);
     if let Some(s) = app.try_state::<SafetyState>() {
         if s.exceptions
             .lock()
@@ -55,6 +55,15 @@ pub fn is_blocked<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     malware_hosts().contains(&host)
 }
 
+/// The one spelling of a host this module compares: lowercase, with a single
+/// trailing root dot removed. `evil.example.` is the same DNS name as
+/// `evil.example` (the fully-qualified form), so an exact-match lookup on the raw
+/// host let a trailing dot walk straight past the malware list.
+fn normalize_host(host: &str) -> String {
+    let h = host.to_ascii_lowercase();
+    h.strip_suffix('.').map(str::to_string).unwrap_or(h)
+}
+
 /// Whether `host` is a known-malware host in the bundled list (case-insensitive).
 /// Used by the Android content WebView's navigation/resource guard — there's no
 /// AppHandle/session-exception context there (per-site "proceed anyway" on mobile is
@@ -62,7 +71,7 @@ pub fn is_blocked<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
 /// `cfg`-gated to avoid a dead-code warning on desktop builds.
 #[cfg(target_os = "android")]
 pub fn is_malware_host(host: &str) -> bool {
-    malware_hosts().contains(&host.to_ascii_lowercase())
+    malware_hosts().contains(&normalize_host(host))
 }
 
 /// JNI bridge for Android's `NativeSafety.isMalwareHost`, called from the content
@@ -163,7 +172,7 @@ pub fn dispatch<R: Runtime>(
                 s.exceptions
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(host.to_lowercase());
+                    .insert(normalize_host(host));
                 *s.interstitial.lock().unwrap_or_else(|e| e.into_inner()) = Value::Null;
             }
             crate::emit_event(app, "safety.interstitial", Value::Null);
@@ -190,11 +199,8 @@ pub fn dispatch<R: Runtime>(
         }
 
         "safety.removeException" => {
-            let host = payload
-                .get("host")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_lowercase();
+            let host = payload.get("host").and_then(Value::as_str).unwrap_or("");
+            let host = normalize_host(host);
             if let Some(s) = app.try_state::<SafetyState>() {
                 s.exceptions
                     .lock()
@@ -215,6 +221,26 @@ mod tests {
 
     // Filled from resources/malware-hosts.txt (first data line, second field).
     const MALWARE_HOST: &str = "0022a601.pphost.net";
+
+    #[test]
+    fn a_trailing_root_dot_does_not_bypass_the_malware_list() {
+        with_tmp_app(|app| {
+            let plain = Url::parse(&format!("https://{MALWARE_HOST}/x")).unwrap();
+            let dotted = Url::parse(&format!("https://{MALWARE_HOST}./x")).unwrap();
+            let upper = Url::parse(&format!("https://{}./x", MALWARE_HOST.to_uppercase())).unwrap();
+            assert!(
+                is_blocked(app, &plain),
+                "precondition: the probe host is blocked"
+            );
+            assert!(
+                is_blocked(app, &dotted),
+                "the FQDN form of a listed host must be blocked"
+            );
+            assert!(is_blocked(app, &upper));
+            let safe = Url::parse("https://example.com./").unwrap();
+            assert!(!is_blocked(app, &safe));
+        });
+    }
 
     #[test]
     fn malware_hosts_parsed_from_bundle_is_nonempty_and_contains_the_probe() {

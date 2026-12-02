@@ -192,15 +192,17 @@ impl Default for AdblockState {
 /// engine's was an exact `HashSet` hit with no subdomain case at all, so an allowlisted
 /// site's subdomains stayed filtered there while the UI promised otherwise.
 ///
-/// Deliberately byte-exact, like the `adblock::host_allowlisted` expression it replaces:
-/// callers normalise case first (the engine lowercases the URL host, and
-/// `adblock_engine::set_policy` lowercases on store), so this stays a pure scope test and
-/// a case-folding change remains a separate, independently testable decision.
+/// Byte-exact apart from one trailing root dot on `host`: callers normalise case first (the
+/// engine lowercases the URL host, entries are stored and read normalized, and
+/// `adblock_engine::set_policy` lowercases on store), so this stays a pure scope test.
 ///
 /// Allocation-free on purpose — `adblock_engine::should_block` calls this for EVERY
 /// intercepted subresource, so the `ends_with(&format!(".{h}"))` idiom it replaces (a
 /// String per entry, per request) is not affordable there.
 pub fn host_covered(allowlist: &[String], host: &str) -> bool {
+    // A fully-qualified page host (`http://example.com./`) keeps its root dot through
+    // `Url::host_str`, while entries are stored without one; drop it so both name one host.
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return false;
     }
@@ -312,8 +314,41 @@ pub fn enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
 // and at boot.
 
 /// The live allowlisted hosts from the persisted store.
+/// Trim, lowercase and drop one trailing root dot: the form `host_covered` compares in.
+fn normalize_allowlist_host(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    h.strip_suffix('.').map(str::to_string).unwrap_or(h)
+}
+
+/// The live allowlist, normalized. Entries are normalized on READ as well as on write, because
+/// a host can reach the store without passing through the typed-input path: an older build, a
+/// synced record from a peer, or an imported backup. Without this a stored `Example.com.` never
+/// matched any page and could not be toggled off under the spelling the UI showed.
 pub fn load_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
-    jsonstore::live_hosts(app, "allowlist")
+    let mut out: Vec<String> = Vec::new();
+    for h in jsonstore::live_hosts(app, "allowlist") {
+        let n = normalize_allowlist_host(&h);
+        if !n.is_empty() && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Tombstone every stored spelling of `host` (it is already normalized). A legacy entry stored
+/// as `Example.com.` is the same host as `example.com`, so removing one must remove both.
+fn remove_every_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
+    let raw: Vec<String> = jsonstore::live_hosts(app, "allowlist")
+        .into_iter()
+        .filter(|h| normalize_allowlist_host(h) == host)
+        .collect();
+    if raw.is_empty() {
+        return remove_host(app, host);
+    }
+    for h in raw {
+        remove_host(app, &h)?;
+    }
+    Ok(())
 }
 
 /// Add a host (revive a tombstone in place, or stamp a new record).
@@ -429,11 +464,14 @@ pub fn dispatch<R: Runtime>(
         }
 
         "adblock.toggleAllowlist" | "adblock.removeAllowlist" => {
+            // Stored in the form a page host is compared in (lowercase, no trailing root
+            // dot), so a typed `Example.COM.` and the page's `example.com` are ONE entry:
+            // `host_covered` is byte-exact and the toggle's "listed" test is too.
             let host = payload
                 .get("host")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+                .map(normalize_allowlist_host)
+                .unwrap_or_default();
             if !host.is_empty() {
                 // A failed write is reported, not swallowed — otherwise the caller gets `Ok`,
                 // the UI re-renders as if the toggle took, and nothing actually changed.
@@ -441,7 +479,7 @@ pub fn dispatch<R: Runtime>(
                 // drop it. Only the not-present case adds.
                 let listed = load_allowlist_hosts(app).iter().any(|h| h == &host);
                 let saved = if channel == "adblock.removeAllowlist" || listed {
-                    remove_host(app, &host)
+                    remove_every_spelling(app, &host)
                 } else {
                     add_host(app, &host) // toggle on
                 };
@@ -508,6 +546,54 @@ mod tests {
                 Some(true),
                 "flag is true after setEnabled(true)"
             );
+        });
+    }
+
+    #[test]
+    fn a_typed_allowlist_host_is_stored_in_the_form_a_page_host_is_compared_in() {
+        with_tmp_app(|app| {
+            let state = dispatch(
+                app,
+                "adblock.toggleAllowlist",
+                &json!({ "host": " Example.COM. " }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(state["allowlistedHosts"], json!(["example.com"]));
+            assert!(host_covered(&load_allowlist_hosts(app), "www.example.com"));
+            let state = dispatch(
+                app,
+                "adblock.toggleAllowlist",
+                &json!({ "host": "example.com" }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(state["allowlistedHosts"], json!([]));
+        });
+    }
+
+    /// An entry that reached the store WITHOUT the typed-input path (older build, peer sync,
+    /// import) is matched and removable under its normal spelling, and a fully-qualified page
+    /// host (`example.com.`) is covered by `example.com`.
+    #[test]
+    fn a_legacy_spelling_matches_and_toggles_off_and_a_root_dot_page_is_covered() {
+        with_tmp_app(|app| {
+            crate::jsonstore::add_host(app, "allowlist", "Example.com.").expect("plant legacy");
+            assert_eq!(load_allowlist_hosts(app), vec!["example.com".to_string()]);
+            assert!(host_covered(&load_allowlist_hosts(app), "example.com."));
+            let state = dispatch(
+                app,
+                "adblock.toggleAllowlist",
+                &json!({ "host": "example.com" }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                state["allowlistedHosts"],
+                json!([]),
+                "toggle must remove it"
+            );
+            assert!(crate::jsonstore::live_hosts(app, "allowlist").is_empty());
         });
     }
 

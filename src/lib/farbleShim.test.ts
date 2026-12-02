@@ -108,6 +108,35 @@ function installCanvasStubs() {
   }
 }
 
+// getChannelData returns a LIVE view of the buffer's storage, so a shim that noises it in
+// place on every call accumulates noise into the page's real audio. Shared by both shims.
+function expectChannelDataNoisedOnce(install: () => void) {
+  const w = window as unknown as Record<string, unknown>;
+  const origAB = w['AudioBuffer'];
+  const raw = [0.5, -0.5, 0.25, 0.0].map(Math.fround);
+  const stores = new Map<number, Float32Array>();
+  function FakeAudioBuffer(this: Record<string, unknown>) {}
+  FakeAudioBuffer.prototype.getChannelData = function (ch: number) {
+    if (!stores.has(ch)) stores.set(ch, new Float32Array(raw));
+    return stores.get(ch)!;
+  };
+  w['AudioBuffer'] = FakeAudioBuffer;
+  try {
+    install();
+    const AB = w['AudioBuffer'] as { prototype: { getChannelData: (ch: number) => Float32Array } };
+    const inst = new (FakeAudioBuffer as unknown as new () => Record<string, unknown>)();
+    const first = Array.from(AB.prototype.getChannelData.call(inst, 0));
+    expect(first).not.toEqual(raw); // precondition: the shim did noise it
+    for (let k = 0; k < 50; k++) AB.prototype.getChannelData.call(inst, 0);
+    expect(Array.from(AB.prototype.getChannelData.call(inst, 0))).toEqual(first);
+    // A second channel is noised on its own first read.
+    expect(Array.from(AB.prototype.getChannelData.call(inst, 1))).not.toEqual(raw);
+  } finally {
+    if (origAB === undefined) delete w['AudioBuffer'];
+    else w['AudioBuffer'] = origAB;
+  }
+}
+
 function run(js: string, hex: string, origin = 'https://example.com') {
   installCanvasStubs();
   Object.defineProperty(window, 'location', {
@@ -275,6 +304,10 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
       if (origAB === undefined) delete w['AudioBuffer'];
       else w['AudioBuffer'] = origAB;
     }
+  });
+
+  it('getChannelData noises the live buffer once, not on every read', () => {
+    expectChannelDataNoisedOnce(() => run(STANDARD, SEED_A));
   });
 
   it('navigator.hardwareConcurrency is clamped to {2,4,8} (no exact-core-count tell)', () => {
@@ -551,6 +584,28 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     }
   });
 
+  it('strict getChannelData noises the live buffer once, not on every read', () => {
+    expectChannelDataNoisedOnce(() => runStrict(SEED_A));
+  });
+
+  it('navigator.plugins is array-like on the fake object and does not pollute navigator', () => {
+    // The shim only replaces an OWN configurable `plugins`; jsdom keeps it on the prototype.
+    Object.defineProperty(navigator, 'plugins', {
+      configurable: true,
+      get: () => ({ length: 0 }),
+    });
+    try {
+      runStrict(SEED_A);
+      const p = navigator.plugins as unknown as Record<string, unknown> & { length: number };
+      expect(p.length).toBeGreaterThanOrEqual(1);
+      for (let i = 0; i < p.length; i++) {
+        expect(Object.prototype.hasOwnProperty.call(p, String(i))).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(navigator, String(i))).toBe(false);
+      }
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).plugins;
+    }
+  });
   it('SEED is NOT readable as a window.* global in strict mode (closured seed, no super-cookie)', () => {
     // Run in true global scope — top-level var would land on window.
     // This is the same guard as the standard test, applied to the strict shim.

@@ -325,12 +325,17 @@ pub fn reload_lists(extra_lists: Vec<String>) {
     // "Last write wins": the newest `extra` overwrites the pending one, and the engine
     // rebuilds once from it. `PENDING` doubles as the "a reload is already queued" flag,
     // so the steady state costs one atomic swap and allocates nothing.
-    PENDING_RELOAD
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone_from(&extra_lists);
-    if PENDING_QUEUED.swap(true, Ordering::AcqRel) {
-        return; // a builder is already waiting to start; it will pick up the value above
+    //
+    // The value and the flag change under ONE lock, on both sides. The builder takes the
+    // value and clears the flag as two steps; if a request could land between them it would
+    // write a value the builder has already passed, see the flag still set, and return — and
+    // nothing would ever rebuild from it.
+    {
+        let mut pending = PENDING_RELOAD.lock().unwrap_or_else(|e| e.into_inner());
+        pending.clone_from(&extra_lists);
+        if PENDING_QUEUED.swap(true, Ordering::AcqRel) {
+            return; // a builder is already waiting to start; it will pick up the value above
+        }
     }
     #[cfg(test)]
     IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
@@ -338,8 +343,13 @@ pub fn reload_lists(extra_lists: Vec<String>) {
         let _order = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Take the texts and clear the flag FIRST, so a request that arrives while this build
         // runs queues its own rebuild instead of being folded into this one and lost.
-        let extra = std::mem::take(&mut *PENDING_RELOAD.lock().unwrap_or_else(|e| e.into_inner()));
-        PENDING_QUEUED.store(false, Ordering::Release);
+        // Both under the SAME lock a request holds while it sets them (see above).
+        let extra = {
+            let mut pending = PENDING_RELOAD.lock().unwrap_or_else(|e| e.into_inner());
+            let extra = std::mem::take(&mut *pending);
+            PENDING_QUEUED.store(false, Ordering::Release);
+            extra
+        };
         #[cfg(test)]
         build_gate_tick();
         // Build on a NEW thread while the CURRENT engine keeps answering queries, and swap
@@ -631,6 +641,40 @@ mod tests {
         rebuild_count, reload_lists, set_policy, should_block, wait_for_reload, Duration, Instant,
         Verdict, BUILD_GATE, REPLY,
     };
+
+    /// A reload request and the builder must change `PENDING_RELOAD` and `PENDING_QUEUED`
+    /// under ONE lock. Taking the value and clearing the flag as two separate steps left a
+    /// window where a request wrote a value the builder had already passed, saw the flag
+    /// still set, and returned — stranding that update until some later reload. The window
+    /// is a few instructions wide, so this is a source pin rather than a timing test.
+    #[test]
+    fn the_reload_flag_and_value_change_under_one_lock() {
+        let prod = crate::test_support::rust_production_source(include_str!("adblock_engine.rs"));
+        let body = prod
+            .split("pub fn reload_lists(")
+            .nth(1)
+            .and_then(|b| b.split("\n}\n").next())
+            .expect("reload_lists body");
+        let lines: Vec<&str> = body.lines().map(str::trim).collect();
+        let held = |needle: &str| {
+            let at = lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing from reload_lists"));
+            let lock = lines[..at]
+                .iter()
+                .rposition(|l| l.starts_with("let mut pending = PENDING_RELOAD.lock()"))
+                .unwrap_or_else(|| {
+                    panic!("{needle} is not preceded by a held PENDING_RELOAD guard")
+                });
+            assert!(
+                !lines[lock..at].iter().any(|l| l.starts_with('}')),
+                "{needle} runs after the PENDING_RELOAD guard was dropped"
+            );
+        };
+        held("PENDING_QUEUED.swap(true");
+        held("PENDING_QUEUED.store(false");
+    }
 
     // A URL no other test queries, so the per-URL match tally belongs to this test alone
     // and cannot be moved by a parallel test (see `MATCHED_URLS`).

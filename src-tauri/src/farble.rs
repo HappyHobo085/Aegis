@@ -177,6 +177,7 @@ pub fn note_fp_allowlist(hosts: &[String]) {
 /// `ANDROID_FP_ALLOWLIST` instead of Tauri managed state.
 #[cfg(any(target_os = "android", test))]
 pub fn android_host_allowlisted(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return false;
     }
@@ -262,6 +263,7 @@ impl Default for FarbleState {
 /// Tauri-state-backed function.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return false;
     }
@@ -276,9 +278,42 @@ pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     }
 }
 
+/// The form every fp-allowlist host is stored and compared in. A page's host is always
+/// lowercase with no trailing root dot, so a typed `Example.com` or `example.com.` used to be
+/// stored verbatim and then never matched anything — an escape hatch the user turned on that
+/// silently did nothing, and that toggling could not remove under the other spelling.
+fn normalize_fp_host(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    h.strip_suffix('.').map(str::to_string).unwrap_or(h)
+}
+
 /// The live farble-allowlisted hosts from the persisted store.
+///
+/// Normalized on read too, for entries that arrived by sync, import or an older build.
 fn load_fp_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
-    jsonstore::live_hosts(app, "fp-allowlist")
+    let mut out: Vec<String> = Vec::new();
+    for h in jsonstore::live_hosts(app, "fp-allowlist") {
+        let n = normalize_fp_host(&h);
+        if !n.is_empty() && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Tombstone every stored spelling of the (normalized) `host`.
+fn remove_every_fp_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
+    let raw: Vec<String> = jsonstore::live_hosts(app, "fp-allowlist")
+        .into_iter()
+        .filter(|h| normalize_fp_host(h) == host)
+        .collect();
+    if raw.is_empty() {
+        return remove_fp_host(app, host);
+    }
+    for h in raw {
+        remove_fp_host(app, &h)?;
+    }
+    Ok(())
 }
 
 /// Add a host to the fp-allowlist (revive a tombstone in place, or stamp a new record).
@@ -358,13 +393,13 @@ pub fn dispatch<R: Runtime>(
             let host = payload
                 .get("host")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+                .map(normalize_fp_host)
+                .unwrap_or_default();
             if !host.is_empty() {
                 // Propagate a failed write instead of reporting a success that never landed —
                 // a farbling escape hatch the user just removed must not silently come back.
                 let saved = if load_fp_allowlist_hosts(app).iter().any(|h| h == &host) {
-                    remove_fp_host(app, &host) // toggle off
+                    remove_every_fp_spelling(app, &host) // toggle off
                 } else {
                     add_fp_host(app, &host) // toggle on
                 };
@@ -381,10 +416,10 @@ pub fn dispatch<R: Runtime>(
             let host = payload
                 .get("host")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+                .map(normalize_fp_host)
+                .unwrap_or_default();
             if !host.is_empty() {
-                if let Err(e) = remove_fp_host(app, &host) {
+                if let Err(e) = remove_every_fp_spelling(app, &host) {
                     return Some(Err(e));
                 }
             }
@@ -854,6 +889,50 @@ mod tests {
                 !super::host_allowlisted(app, ""),
                 "empty string never matches"
             );
+        });
+    }
+
+    /// A legacy spelling (sync, import, older build) is read normalized and removable.
+    #[test]
+    fn a_legacy_fp_spelling_matches_and_toggles_off() {
+        crate::test_support::with_tmp_app(|app| {
+            crate::jsonstore::add_host(app, "fp-allowlist", "Example.com.").expect("plant");
+            reseed_fp_inner(app);
+            assert!(host_allowlisted(app, "www.example.com"));
+            assert!(host_allowlisted(app, "example.com."));
+            dispatch(
+                app,
+                "fingerprint.toggleAllowlist",
+                &json!({ "host": "example.com" }),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(crate::jsonstore::live_hosts(app, "fp-allowlist").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_typed_host_is_stored_in_the_form_a_page_host_is_compared_in() {
+        use crate::test_support::with_tmp_app;
+        with_tmp_app(|app| {
+            let state = super::dispatch(
+                app,
+                "fingerprint.toggleAllowlist",
+                &json!({ "host": " Example.COM. " }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(state["allowlistedHosts"], json!(["example.com"]));
+            assert!(super::host_allowlisted(app, "www.example.com"));
+            // The other spelling toggles the SAME entry off.
+            let state = super::dispatch(
+                app,
+                "fingerprint.toggleAllowlist",
+                &json!({ "host": "example.com" }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(state["allowlistedHosts"], json!([]));
         });
     }
 
