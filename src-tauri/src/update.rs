@@ -208,7 +208,12 @@ fn android_check<R: Runtime>(app: AppHandle<R>) {
             json!({ "status": "checking", "version": null, "percent": 0, "error": null }),
         );
         let current = app.package_info().version.to_string();
-        let fetched = reqwest::blocking::get(MANIFEST_URL)
+        // Bounded: `reqwest::blocking::get` has NO timeout, so a stalled connection left
+        // the chrome on "checking" for the life of the process.
+        let fetched = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .and_then(|c| c.get(MANIFEST_URL).send())
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.text());
         match fetched {

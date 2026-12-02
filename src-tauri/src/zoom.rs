@@ -156,6 +156,27 @@ pub fn dispatch<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Android's `getZoom` reads `tabZoom` synchronously on the JS-bridge thread, so
+    /// `setZoom` must record the value BEFORE hopping to the UI thread. Writing it inside
+    /// `runOnUiThread` let a read issued right after a set return the previous zoom.
+    /// There is no Kotlin test source set, so this pins the Kotlin text.
+    #[test]
+    fn android_set_zoom_records_the_value_before_the_ui_thread_hop() {
+        let src = crate::test_support::kotlin_source("MainActivity.kt");
+        let body = crate::test_support::kotlin_fn_body(&src, "fun setZoom(id: Int, percent: Int)");
+        let write = body
+            .find("tabZoom[id] = clamped")
+            .expect("setZoom must record the zoom in tabZoom");
+        let hop = body
+            .find("runOnUiThread")
+            .expect("setZoom must still apply textZoom on the UI thread");
+        assert!(
+            write < hop,
+            "tabZoom must be written before the runOnUiThread hop:\n{body}"
+        );
+    }
+
     #[test]
     fn clamp_bounds_and_nonfinite() {
         assert_eq!(clamp(0.1), ZOOM_MIN);

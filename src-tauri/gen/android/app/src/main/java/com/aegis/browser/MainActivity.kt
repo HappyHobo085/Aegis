@@ -1940,10 +1940,13 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
      *  WebView via WebSettings.textZoom. Session-only (not persisted) — matches desktop v1.
      *  Clamped to [50, 300] to mirror the desktop ZOOM_MIN/ZOOM_MAX (0.5–3.0). */
     @JavascriptInterface
-    fun setZoom(id: Int, percent: Int) = runOnUiThread {
+    fun setZoom(id: Int, percent: Int) {
       val clamped = percent.coerceIn(50, 300)
+      // Record the value on the CALLING (JS-bridge) thread, before the hop: `getZoom`
+      // reads `tabZoom` synchronously, so writing it inside `runOnUiThread` let a
+      // getZoom issued right after setZoom read the previous value.
       tabZoom[id] = clamped
-      tabWebViews[id]?.settings?.textZoom = clamped
+      runOnUiThread { tabWebViews[id]?.settings?.textZoom = clamped }
     }
 
     /** The current zoom for tab [id] as a percentage (100 == 1.0), or 100 for a tab
