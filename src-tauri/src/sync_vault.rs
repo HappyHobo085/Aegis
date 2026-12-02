@@ -339,7 +339,7 @@ pub(crate) fn sync_vault_once<R: Runtime>(
                     Err(e) => eprintln!("[aegis-vault] could not cache the shared salt: {e}"),
                 }
             }
-            ch
+            Ok(ch)
         },
     )?;
     let mut changed = meta_changed;
@@ -394,14 +394,17 @@ pub(crate) fn sync_vault_once<R: Runtime>(
                 if let Ok(mut q) = quarantined.lock() {
                     q.extend(outcome.quarantined);
                 }
-                outcome.changed
+                Ok(outcome.changed)
             }
-            // Not fatal: the rest of the pass (meta, other stores) must still complete, and a
-            // locked/absent vault simply has nothing to merge.
-            Err(e) => {
+            // A locked/absent vault simply has nothing to merge, and that is not fatal: the rest
+            // of the pass (meta, other stores) must still complete. A merge that could not be
+            // SAVED is different — reporting it as "nothing changed" would mark the namespace
+            // synced, so it fails this namespace instead.
+            Err(e) if vault::unlocked_key(app).is_none() => {
                 eprintln!("[aegis-vault] record merge skipped: {e}");
-                Vec::new()
+                Ok(Vec::new())
             }
+            Err(e) => Err(format!("vault merge could not be saved: {e}")),
         },
     )?;
     changed.extend(record_changed);
@@ -1468,6 +1471,68 @@ mod tests {
                 listed_uuids(app).is_empty(),
                 "the credential must stay deleted: the tombstone was already on disk before \
                  the lock, so losing it on lock is what let it come back"
+            );
+        });
+    }
+
+    /// A peer's delete is last-writer-wins like every other record, not unconditional. A
+    /// device that edited a credential AFTER another device deleted it (typically while
+    /// offline) must keep that edit when the older tombstone arrives; dropping it would lose
+    /// the newer data here and, through the next push, on every device.
+    #[test]
+    fn an_older_delete_does_not_remove_a_newer_local_edit() {
+        with_tmp_app(|app| {
+            let vk = seeded_unlocked(app, &[]);
+            let now = crate::jsonstore::now_ms();
+            let c = cred("edited", now - 1_000);
+            vault::merge_remote(app, &[vault::seal_record(&vk, &c).unwrap()]).expect("merge");
+            assert_eq!(
+                listed_uuids(app),
+                vec!["edited".to_string()],
+                "precondition"
+            );
+
+            let tomb = vault::seal_tombstone(&vk, "edited", now - 2_000).expect("seal tombstone");
+            let out = vault::merge_remote(app, &[tomb]).expect("merge delete");
+            assert!(out.quarantined.is_empty(), "the tombstone is authentic");
+            assert!(
+                out.changed.is_empty(),
+                "nothing local moved: the newer edit wins over the older delete"
+            );
+            assert_eq!(
+                listed_uuids(app),
+                vec!["edited".to_string()],
+                "a delete older than the local edit must not remove it"
+            );
+
+            // The other direction still holds: a delete at least as new as the edit wins.
+            let tomb = vault::seal_tombstone(&vk, "edited", now - 1_000).expect("seal tombstone");
+            let out = vault::merge_remote(app, &[tomb]).expect("merge delete");
+            assert_eq!(out.changed, vec!["edited".to_string()]);
+            assert!(
+                listed_uuids(app).is_empty(),
+                "an equal-or-newer delete removes it"
+            );
+        });
+    }
+
+    /// A merge whose write fails must leave memory as it was and fail the pass. Memory is what
+    /// the push reads, so a merge kept only in memory would be pushed as if it were saved.
+    #[test]
+    fn a_vault_merge_that_cannot_be_saved_is_rolled_back_and_fails_the_pass() {
+        with_tmp_app(|app| {
+            let vk = seeded_unlocked(app, &[]);
+            let rec = vault::seal_record(&vk, &cred("peer", crate::jsonstore::now_ms())).unwrap();
+            let p = vault::vault_path(app).expect("vault path");
+            std::fs::remove_file(&p).expect("remove vault file");
+            std::fs::create_dir_all(p.join("blocker")).expect("block vault file");
+            assert!(
+                vault::merge_remote(app, &[rec]).is_err(),
+                "the write cannot land"
+            );
+            assert!(
+                listed_uuids(app).is_empty(),
+                "memory must not keep a merge the disk does not hold"
             );
         });
     }

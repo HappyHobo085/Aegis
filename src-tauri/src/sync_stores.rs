@@ -187,7 +187,11 @@ fn merge_records(
 
 /// Merge `remote` into the local `name` store (HLC-LWW), persist if anything changed, and
 /// return the changed uuids. An allowlist merge re-seeds the in-memory allowlist + engine.
-pub fn merge_into<R: Runtime>(app: &AppHandle<R>, name: &str, remote: &[Value]) -> Vec<String> {
+pub fn merge_into<R: Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    remote: &[Value],
+) -> Result<Vec<String>, String> {
     // Hold the per-store write lock across the WHOLE read-modify-write. This runs on the
     // background sync thread and races the UI's own `places::dispatch` arms on the very
     // same file (`favorites.json`, `saved.json`, …). Without the lock, a `favorites.add`
@@ -199,7 +203,11 @@ pub fn merge_into<R: Runtime>(app: &AppHandle<R>, name: &str, remote: &[Value]) 
 }
 
 /// The body of [`merge_into`]; runs with `name`'s store lock already held.
-fn merge_into_locked<R: Runtime>(app: &AppHandle<R>, name: &str, remote: &[Value]) -> Vec<String> {
+fn merge_into_locked<R: Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    remote: &[Value],
+) -> Result<Vec<String>, String> {
     let node = crate::sync_identity::node_id(app);
     let local = read_all(app, name);
     let (mut merged, changed) = merge_records(local, remote, &node, crate::jsonstore::now_ms());
@@ -269,17 +277,18 @@ fn merge_into_locked<R: Runtime>(app: &AppHandle<R>, name: &str, remote: &[Value
         // while neither disk nor cache moved. The peer's rows would be re-fetched and
         // re-merged every pass and never stick, with nothing anywhere reporting why. Unlike
         // the local mutators (see `jsonstore::add_host`) there is no "the user watches the
-        // row" feedback path here at all, so the log line is the ONLY signal.
-        if let Err(e) = crate::jsonstore::save(app, name, &merged) {
-            eprintln!("[aegis] failed to persist merged {name} from sync: {e}");
-        }
+        // row" feedback path here at all — so the failure is RETURNED, and `sync_ns` fails the
+        // namespace pass before it can push, GC tombstones or emit `sync.changed` on top of
+        // rows that never reached disk.
+        crate::jsonstore::save(app, name, &merged)
+            .map_err(|e| format!("failed to persist merged {name} from sync: {e}"))?;
         if name == "allowlist" {
             // The allowlist drives the engine policy → refresh the cache + engine.
             crate::adblock::seed_from_disk(app);
             crate::adblock_refresh::refresh(app);
         }
     }
-    changed
+    Ok(changed)
 }
 
 /// Age at which a local tombstone is garbage-collected after a successful sync.
@@ -925,7 +934,7 @@ mod tests {
                     "hlc": { "wall_ms": 3, "counter": 0, "node": "b" }, "deleted": false
                 }),
             ];
-            merge_into(app, "favorites", &remote);
+            merge_into(app, "favorites", &remote).expect("merge");
 
             let merged = crate::jsonstore::load_synced(app, "favorites");
             assert_eq!(merged.len(), 2, "both remote records must land: {merged:?}");
@@ -965,7 +974,7 @@ mod tests {
                 "hlc": { "wall_ms": 5, "counter": 0, "node": "b" },
                 "deleted": false
             })];
-            merge_into(app, "saved", &remote);
+            merge_into(app, "saved", &remote).expect("merge");
 
             let merged = crate::jsonstore::load_synced(app, "saved");
             assert_eq!(merged.len(), 1, "the record must land: {merged:?}");
@@ -1178,7 +1187,7 @@ mod tests {
             .expect("seed the pair an older build could create");
             assert_eq!(live_favorites(app).len(), 2, "both rows start live");
 
-            let changed = merge_into(app, "favorites", &[]);
+            let changed = merge_into(app, "favorites", &[]).expect("merge");
 
             assert!(
                 changed.is_empty(),
@@ -1201,6 +1210,30 @@ mod tests {
     /// so the tombstone is pushed and the delete converges.
     ///
     /// Without this the gate would be "never collapse", which passes the case above.
+    /// A merge whose write fails must FAIL, not report success: `sync_ns` would otherwise
+    /// push, GC tombstones and emit `sync.changed` for rows that never reached disk.
+    #[test]
+    fn a_merge_that_cannot_persist_reports_the_failure() {
+        crate::test_support::with_tmp_app(|app| {
+            let now = crate::jsonstore::now_ms();
+            let remote = vec![json!({
+                "id": 1,
+                "name": "from a peer",
+                "url": "https://peer.test/",
+                "position": 0,
+                "uuid": "u-peer-new",
+                "hlc": { "wall_ms": now, "counter": 0, "node": "peer" },
+                "deleted": false,
+            })];
+            crate::test_support::block_store_file(app, "favorites.json");
+            let res = merge_into(app, "favorites", &remote);
+            assert!(
+                res.is_err(),
+                "a merge that changed rows but could not save them must be an error, got {res:?}"
+            );
+        });
+    }
+
     #[test]
     fn a_near_duplicate_that_arrived_from_a_peer_is_still_collapsed_and_pushed() {
         crate::test_support::with_tmp_app(|app| {
@@ -1224,7 +1257,7 @@ mod tests {
                 "deleted": false,
             })];
 
-            let changed = merge_into(app, "favorites", &remote);
+            let changed = merge_into(app, "favorites", &remote).expect("merge");
 
             assert!(
                 changed.contains(&"u-local".to_string()),

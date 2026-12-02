@@ -120,9 +120,21 @@ pub fn sync_record_readonly<R: Runtime>(app: &AppHandle<R>) -> Option<Value> {
 /// Merge a remote custom-filter record (single-record HLC last-writer-wins). On a win, write
 /// the `.txt` to the remote's text (empty if tombstoned), persist the remote record verbatim
 /// (keeping its HLC — do NOT re-stamp), and re-apply ad-block. Returns whether it changed.
+#[cfg(test)]
 pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &Value) -> bool {
+    merge_remote_for_sync(app, remote).unwrap_or(false)
+}
+
+/// [`merge_remote`] for the sync engine: a winning peer record whose `.txt` could not be written
+/// (or with no data directory) is an `Err`, so the pass fails this namespace instead of reporting
+/// it synced. An oversize peer text is refused with `Ok(false)`, and a failure to save the sync
+/// record AFTER the text landed is only logged — the text is on disk either way.
+pub fn merge_remote_for_sync<R: Runtime>(
+    app: &AppHandle<R>,
+    remote: &Value,
+) -> Result<bool, String> {
     let Some(rhlc) = crate::sync_envelope::from_value(remote) else {
-        return false;
+        return Ok(false);
     };
     let node = crate::sync_identity::node_id(app);
     let now = crate::jsonstore::now_ms();
@@ -130,14 +142,14 @@ pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &Value) -> bool {
     // A far-future stamp would out-rank every later local edit (audit 2.1).
     if !crate::sync_envelope::within_remote_skew(rhlc.wall_ms, now) {
         eprintln!("[aegis] deferring a peer custom-filter record: its stamp is too far ahead");
-        return false;
+        return Ok(false);
     }
     let local = sync_record(app);
     let wins = crate::sync_envelope::from_value(&local)
         .map(|lh| rhlc > lh)
         .unwrap_or(true);
     if !wins {
-        return false;
+        return Ok(false);
     }
     let deleted = remote
         .get("deleted")
@@ -160,19 +172,17 @@ pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &Value) -> bool {
     // write, so nothing lands.
     if let Err(e) = check_size(text) {
         eprintln!("[aegis] refusing a peer custom-filter record: {e}");
-        return false;
+        return Ok(false);
     }
     // The `.txt` FIRST, and the record only once it landed. The record is what says "we have
     // this peer's HLC", so persisting it after a failed `.txt` write told the next merge the
     // text was already here when it is not — and the peer's own text then lost to that stale
     // HLC on every later pull, in both directions, forever. Order matters as much as checking.
-    if let Some(p) = path(app) {
-        if let Err(e) = crate::jsonstore::write_atomic(&p, text.as_bytes()) {
-            eprintln!(
-                "[aegis] custom filters did not land, leaving the sync record where it was: {e}"
-            );
-            return false;
-        }
+    // No `.txt` path means the text cannot land, so the record must not be stamped either.
+    let p = path(app).ok_or("no app data directory for custom filters")?;
+    if let Err(e) = crate::jsonstore::write_atomic(&p, text.as_bytes()) {
+        eprintln!("[aegis] custom filters did not land, leaving the sync record where it was: {e}");
+        return Err(format!("failed to save synced custom filters: {e}"));
     }
     if let Some(sp) = sync_path(app) {
         if let Ok(t) = serde_json::to_string_pretty(remote) {
@@ -186,7 +196,7 @@ pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &Value) -> bool {
         }
     }
     crate::adblock_refresh::refresh(app);
-    true
+    Ok(true)
 }
 
 /// Overwrite the custom filters file + refresh its sync record. Durable (atomic
@@ -207,12 +217,12 @@ pub fn write<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(), String> {
     // `a_filter_write_that_fails_does_not_stamp_the_sync_record` guards for a write
     // error, and it applies identically to a refused size.
     check_size(text)?;
-    if let Some(p) = path(app) {
-        crate::jsonstore::write_atomic(&p, text.as_bytes()).map_err(|e| {
-            eprintln!("[aegis] failed to persist custom filters: {e}");
-            e.to_string()
-        })?;
-    }
+    // No path means no write happened, so it must not be stamped as one.
+    let p = path(app).ok_or_else(|| "no app data directory for custom filters".to_string())?;
+    crate::jsonstore::write_atomic(&p, text.as_bytes()).map_err(|e| {
+        eprintln!("[aegis] failed to persist custom filters: {e}");
+        e.to_string()
+    })?;
     stamp_sync_record(app, text);
     Ok(())
 }
@@ -734,6 +744,10 @@ mod tests {
             let peer = remote(mine.wall_ms + 10_000, "||theirs.test^\n");
 
             let blocked = crate::test_support::block_store_file(app, "custom-filters.txt");
+            assert!(
+                merge_remote_for_sync(app, &peer).is_err(),
+                "the sync pass must be told the peer's text was not saved"
+            );
             assert!(
                 !merge_remote(app, &peer),
                 "a write that did not land is not a change — reporting true would tell the sync \

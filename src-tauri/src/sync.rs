@@ -574,7 +574,7 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
                 &device_seed,
                 gen,
                 || crate::settings::sync_records(&app),
-                |remote| crate::settings::merge_remote(&app, remote),
+                |remote| crate::settings::merge_remote_for_sync(&app, remote),
             )?;
             Ok(("settings".to_string(), changed))
         }
@@ -602,13 +602,13 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
                 |remote| {
                     let mut ch = Vec::new();
                     for r in remote {
-                        if crate::customfilters::merge_remote(&app, r) {
+                        if crate::customfilters::merge_remote_for_sync(&app, r)? {
                             if let Some(u) = r.get("uuid").and_then(Value::as_str) {
                                 ch.push(u.to_string());
                             }
                         }
                     }
-                    ch
+                    Ok(ch)
                 },
             )?;
             Ok(("customFilters".to_string(), changed))
@@ -927,7 +927,7 @@ pub(crate) fn sync_ns<R: Runtime>(
     device_seed: &[u8; 32],
     gen: u64,
     read_local: impl Fn() -> Vec<Value>,
-    merge: impl Fn(&[Value]) -> Vec<String>,
+    merge: impl Fn(&[Value]) -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
     // Page through the namespace. The server caps one response at MAX_RESPONSE_RECORDS and hands
     // back a `next` cursor when there is more, so a namespace larger than that cap is only fully
@@ -993,7 +993,9 @@ pub(crate) fn sync_ns<R: Runtime>(
     // local records under a key that does not open them, leaving the namespace unreadable on
     // every device. See `pull_verdict` for why a PARTIAL failure is still tolerated.
     pull_verdict(ns, served, decrypted.len())?;
-    let changed = merge(&decrypted);
+    // A merge that could not persist is a FAILED pass: nothing below may push, GC or report
+    // the namespace as synced on top of rows that never reached disk.
+    let changed = merge(&decrypted)?;
     // Re-check immediately before the push: a `sync.disable` during the pull must not be
     // followed by an upload the user explicitly asked us to stop. The merge above is local
     // and already durable, so returning here loses nothing that wasn't already saved.

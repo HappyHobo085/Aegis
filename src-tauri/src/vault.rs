@@ -770,6 +770,10 @@ pub(crate) fn merge_remote<R: Runtime>(
     // the credential the peer still holds came back the next time the user typed the password.
     let mut tombstone_dirty = false;
     let now = now_ms();
+    // Restored if the final write fails, so memory never holds a merge the disk does not: the
+    // sync push reads the in-memory records, and pushing a merge that was never saved would
+    // report state this device does not have.
+    let before = (g.records.clone(), g.tombstones.clone());
 
     for r in remote {
         let Some(uuid) = r.get("uuid").and_then(Value::as_str) else {
@@ -794,8 +798,20 @@ pub(crate) fn merge_remote<R: Runtime>(
                     out.quarantined.push(uuid.to_string());
                     continue;
                 };
+                // Last-writer-wins, like every other record: a local edit NEWER than this delete
+                // (made on this device while it had not yet seen the delete, typically offline)
+                // wins, and the delete is superseded — so it is neither applied nor recorded. A
+                // recorded marker would leave a credential and a tombstone for one uuid, which the
+                // file and the push would then both carry. Dropping the edit instead lost the
+                // user's newer data here and, through the next push, on every device.
+                if g.records
+                    .iter()
+                    .any(|c| c.uuid == uuid && c.updated_at > at)
+                {
+                    continue;
+                }
                 tombstone_dirty |= upsert_tombstone(&mut g.tombstones, uuid.to_string(), at);
-                // The delete is authoritative: drop the local copy outright.
+                // The delete is at least as new as any local copy: drop it.
                 let before = g.records.len();
                 g.records.retain(|c| c.uuid != uuid);
                 if g.records.len() != before {
@@ -853,7 +869,10 @@ pub(crate) fn merge_remote<R: Runtime>(
     // delete with no local copy — the ordinary case on a device that never held the credential
     // — has to reach the file at all.
     if !out.changed.is_empty() || tombstone_dirty {
-        persist(app, &g)?;
+        if let Err(e) = persist(app, &g) {
+            (g.records, g.tombstones) = before;
+            return Err(e);
+        }
     }
     Ok(out)
 }
@@ -1494,6 +1513,9 @@ pub fn dispatch<R: Runtime>(
             if g.key.is_none() {
                 return Some(Err("vault is locked".into()));
             }
+            // Snapshot first: a failed write must leave memory matching disk, or the list (and
+            // the next sync push) would carry a record the file never got.
+            let before = g.records.clone();
             add_record(
                 &mut g.records,
                 &site,
@@ -1503,6 +1525,7 @@ pub fn dispatch<R: Runtime>(
                 now_ms(),
             );
             if let Err(e) = persist(app, &g) {
+                g.records = before;
                 return Some(Err(e));
             }
             let out = live_records(&g);
@@ -1535,6 +1558,7 @@ pub fn dispatch<R: Runtime>(
             if g.key.is_none() {
                 return Some(Err("vault is locked".into()));
             }
+            let before = g.records.clone();
             update_record(
                 &mut g.records,
                 &uuid,
@@ -1545,6 +1569,7 @@ pub fn dispatch<R: Runtime>(
                 now_ms(),
             );
             if let Err(e) = persist(app, &g) {
+                g.records = before;
                 return Some(Err(e));
             }
             let out = live_records(&g);
@@ -1570,6 +1595,7 @@ pub fn dispatch<R: Runtime>(
                 .iter()
                 .find(|c| c.uuid == uuid)
                 .map(|c| c.updated_at);
+            let before = (g.records.clone(), g.tombstones.clone());
             g.records.retain(|c| c.uuid != uuid);
             // A delete that only vanished locally gets undone by the next pull from any peer that
             // still has the record. Write a tombstone instead: sealed under the vault key (see
@@ -1580,6 +1606,7 @@ pub fn dispatch<R: Runtime>(
             let at = now_ms().max(removed_at.map_or(i64::MIN, |a| a.saturating_add(1)));
             upsert_tombstone(&mut g.tombstones, uuid, at);
             if let Err(e) = persist(app, &g) {
+                (g.records, g.tombstones) = before;
                 return Some(Err(e));
             }
             let out = live_records(&g);
@@ -2613,6 +2640,70 @@ mod tests {
                 recs.len(),
                 2,
                 "the undecryptable record must survive a re-seal (1 orphan + 1 new)"
+            );
+        });
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_in_memory_vault_matching_the_disk() {
+        crate::test_support::with_tmp_app(|app| {
+            super::dispatch(app, "vault.create", &json!({"masterPassword": "long-pw!"}))
+                .unwrap()
+                .unwrap();
+            let listed = super::dispatch(
+                app,
+                "vault.add",
+                &json!({"input": {"site": "a.com", "username": "alice", "password": "p1", "notes": ""}}),
+            )
+            .unwrap()
+            .unwrap();
+            let uuid = listed[0]["uuid"].as_str().unwrap().to_string();
+            let snapshot = || {
+                super::dispatch(app, "vault.list", &json!({}))
+                    .unwrap()
+                    .unwrap()
+            };
+            let before = snapshot();
+
+            let p = vault_path(app).expect("vault path");
+            std::fs::remove_file(&p).unwrap();
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("occupied"), b"x").unwrap();
+
+            let add = super::dispatch(
+                app,
+                "vault.add",
+                &json!({"input": {"site": "b.com", "username": "bob", "password": "p2", "notes": ""}}),
+            )
+            .unwrap();
+            assert!(add.is_err(), "the write must fail");
+            assert_eq!(
+                snapshot(),
+                before,
+                "a failed add must not leave a phantom record"
+            );
+
+            let upd = super::dispatch(
+                app,
+                "vault.update",
+                &json!({"uuid": uuid, "partial": {"password": "changed"}}),
+            )
+            .unwrap();
+            assert!(upd.is_err());
+            assert_eq!(snapshot(), before, "a failed update must not change memory");
+
+            let rm = super::dispatch(app, "vault.remove", &json!({"uuid": uuid})).unwrap();
+            assert!(rm.is_err());
+            assert_eq!(
+                snapshot(),
+                before,
+                "a failed remove must not drop the record"
+            );
+            let st = app.state::<VaultState>();
+            let g = st.0.lock().unwrap();
+            assert!(
+                g.tombstones.is_empty(),
+                "a failed remove must not record a tombstone"
             );
         });
     }

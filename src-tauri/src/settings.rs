@@ -755,7 +755,19 @@ fn merge_projection(
 /// ([`ensure_sync_projection`]) and the flat file [`apply_synced`] writes are the same two
 /// files `settings.set` is mid-way through rewriting. `apply_synced` is therefore the
 /// UNLOCKED inner worker called from here — never lock it as well.
+#[cfg(test)]
 pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &[Value]) -> Vec<String> {
+    merge_remote_for_sync(app, remote).unwrap_or_default()
+}
+
+/// [`merge_remote`] for the sync engine: a flat write that did not land is an `Err`, not an
+/// empty change list. "Nothing changed" and "the change could not be saved" are different
+/// outcomes for a sync pass — the second must fail the namespace, so the engine neither reports
+/// it synced nor pushes local state that is not what the merge produced.
+pub fn merge_remote_for_sync<R: Runtime>(
+    app: &AppHandle<R>,
+    remote: &[Value],
+) -> Result<Vec<String>, String> {
     with_settings_store_lock(|| {
         let node = crate::sync_identity::node_id(app);
         for r in remote {
@@ -769,17 +781,18 @@ pub fn merge_remote<R: Runtime>(app: &AppHandle<R>, remote: &[Value]) -> Vec<Str
             crate::jsonstore::now_ms(),
         );
         if changed.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if !apply_synced(app, &merged) {
             // The flat write failed, so the projection was deliberately NOT advanced (see
             // `apply_synced`). Two consequences, both wanted: these keys genuinely did not
             // change, so no `sync.changed` event is owed; and the peer's record still wins the
             // next merge, so a transient failure (a full disk, a read-only mount) heals on the
-            // next pass instead of being lost for good.
-            return Vec::new();
+            // next pass instead of being lost for good. The sync pass is told, so it fails
+            // this namespace instead of calling it synced.
+            return Err("failed to save synced settings".to_string());
         }
-        changed
+        Ok(changed)
     })
 }
 
@@ -2148,6 +2161,10 @@ mod tests {
                 .and_then(crate::sync_envelope::from_value)
                 .expect("the local edit must have a projection record for httpsOnly");
             let peer = vec![rec("httpsOnly", local_hlc.wall_ms + 10_000, json!(true))];
+            assert!(
+                merge_remote_for_sync(app, &peer).is_err(),
+                "the sync pass must be told the merge was not saved"
+            );
             let changed = merge_remote(app, &peer);
             assert!(
                 changed.is_empty(),
