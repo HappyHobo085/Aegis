@@ -74,6 +74,34 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **A delete from another device no longer erases a newer password edit.** A vault tombstone
+  older than the local record is now ignored instead of deleting it everywhere.
+- **Failed saves no longer pretend to succeed.** A vault add/edit/remove whose write fails is
+  rolled back in memory, and so is a vault sync merge; a sync merge (bookmarks, saved pages,
+  allowlist, settings, passwords, and the custom-filter text itself) that cannot be saved now
+  fails that namespace instead of reporting it synced; a site-permission save now holds its store lock across the
+  write.
+- **A tab with an unreadable address is rolled back** instead of staying blank forever.
+- **Closed tabs are released on Linux.** The webview container forgot nothing, so closed and
+  discarded tabs stayed in memory and were laid out on every pass.
+- **Anti-fingerprinting no longer piles noise onto page audio.** `getChannelData` added fresh
+  noise to the live buffer on every read; it now adds it once per buffer and channel. Also, the strict level no longer breaks `navigator.plugins`.
+- **Allowlist hosts are compared case-insensitively and without a trailing dot.** The ad-block
+  and fingerprint allowlists store and read hosts lowercased with no trailing dot (entries from
+  older builds, sync or a backup included), so a mixed-case entry matches and can be removed, and
+  `example.com.` is covered by `example.com`. A trailing dot no longer bypasses the malware list.
+- **macOS find-in-page highlights its matches** (it cleared them right after finding them) and
+  highlights the right characters when lowercasing changes a string's length. Its title-based
+  result no longer reaches the tab title.
+- **A filter-list change made during a rebuild is no longer lost.**
+- **Errors are reported instead of dropped** for a failed export, a refused proxy change or
+  probe, a mobile "Update filter lists", and a site-data clear whose history half fails.
+- **Workspaces and the malware warning no longer lose an update that arrives during startup,**
+  and workspace pills support arrow keys, Home and End.
+- **IPv6 loopback and all of 127.0.0.0/8 count as local**, the element-picker sentinel no longer
+  reaches the tab title, and Android zoom reads back the value just set. The Android update
+  check now times out after 30 s.
+
 - **Android: Export now saves your backup to the real Downloads folder.** It used to report
   success while writing the file into the app's private storage, where no file manager or other
   app could reach it (and uninstalling deleted it). If the copy to Downloads fails, Export now

@@ -686,6 +686,13 @@ true`. **No boot fetch** (deliberate): the baked-in `adblock_lists` copies alrea
   - `adblock.rs` — state machine (enabled + allowlist), `adblock.*` IPC.
     `sync_engine` mirrors the on/off + allowlist into `adblock_engine` on **all**
     targets (desktop + Android), so the pop-under check honors them everywhere.
+    **Allowlist hosts are normalised on READ, not only on write** (`normalize_allowlist_host`:
+    trim, ASCII-lowercase, strip one trailing `.`; the same in `farble.rs` for the
+    `fp-allowlist`). Sync and `data.import` store a peer's/backup's `host` verbatim, so a
+    write-only rule left legacy `Example.com` entries un-matchable and un-removable;
+    `load_allowlist_hosts` now normalises + dedups, and toggle/remove tombstone EVERY raw
+    spelling (`remove_every_spelling`). `host_covered` strips one trailing dot from the PAGE
+    host, so `example.com.` is covered by `example.com`.
     **`host_covered(allowlist, host)` is the ONE definition of the allowlist's scope**
     (exact host or a subdomain of it; `notexample.com` is not covered by
     `example.com`). Every tier that cannot ask the engine goes through it —
@@ -1731,7 +1738,12 @@ adopted && vault unlocked` (four conditions; the first two are `vault_sync_opted
     `{"wall_ms":updatedAt,"counter":0,"node":"vault"}` into the transport's cleartext
     `hlc` AAD field, derived from the record's own timestamp so re-pushing an unchanged
     record reuses the same AAD instead of forking a new version. - **A locked vault does not sync at all** — it is neither uploaded nor merged, because
-    you cannot merge records you cannot decrypt. - **A peer's DELETE must be durable even
+    you cannot merge records you cannot decrypt. - **A peer's DELETE loses to a NEWER local
+    edit.** The tombstone arm of `merge_remote` skips a uuid whose local record has
+    `updated_at > at` (an equal stamp still deletes), so an offline edit made after the delete
+    is neither removed nor re-tombstoned. `merge_remote` and `vault.add/update/remove` also
+    snapshot `records`/`tombstones` and restore them when `persist` fails, and `sync_vault`
+    fails the namespace on that error unless the vault is locked. - **A peer's DELETE must be durable even
      when this device never held the record it deletes.** `merge_remote` receives a
      tombstone for a uuid, authenticates it, and (until this was fixed) pushed that uuid into
      `changed` **only if a local record was actually removed** — which is false on any device
