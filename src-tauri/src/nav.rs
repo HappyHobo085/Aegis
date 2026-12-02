@@ -417,10 +417,17 @@ pub(crate) fn content_ua() -> &'static str {
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn is_local_host(url: &Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("localhost") | Some("127.0.0.1") | Some("::1")
-    )
+    // Read the PARSED host, not `host_str()`: `host_str()` returns an IPv6 literal
+    // WITH its brackets (`[::1]`), so a `"::1"` arm never matched, and only the
+    // single address `127.0.0.1` of the whole `127.0.0.0/8` loopback block was
+    // recognised — `http://127.0.0.2:8080` was upgraded to an https the dev server
+    // does not speak.
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
+    }
 }
 
 /// Emit a `nav.state` carrying the real tab id and page state.
@@ -601,23 +608,13 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
                 .map(|s| s.reg.lock().unwrap_or_else(|e| e.into_inner()).active_id())
                 .unwrap_or(0);
             if should_autoclose_popunder(nav_id, active, has_content) {
-                // On desktop, close_tab touches native webview objects and must run
-                // on the main thread. On mobile there is no native child webview to
-                // tear down (`close_webview` is a no-op there) and `apply_inset`
-                // only touches the main window's geometry, so `close_tab` is safe to
-                // run inline — routing it through `run_on_main_thread` never
-                // executes on the Android UI thread, leaving the tab in the strip.
-                #[cfg(desktop)]
-                {
-                    let app_close = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        crate::tabs::close_tab(&app_close, nav_id);
-                    });
-                }
-                #[cfg(mobile)]
-                {
-                    crate::tabs::close_tab(app, nav_id);
-                }
+                // close_tab touches native webview objects and must run on the main
+                // thread. (This function is desktop-only; Android's pop-under handling
+                // lives in MainActivity.kt.)
+                let app_close = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    crate::tabs::close_tab(&app_close, nav_id);
+                });
             }
             return false;
         }
@@ -772,6 +769,14 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         // is not a navigation, so the spawn-time URL may be many navigations stale, and the
         // same event would then describe a different page than the one that set the title.
         .on_document_title_changed(move |webview, title| {
+            // The element picker reports through `document.title` (`picker::SENTINEL`);
+            // that title is a message to the core, never the page's name, so it must not
+            // reach the tab strip or history.
+            // The macOS find shim reports the same way (`AEGISFIND:n:n`, restored after
+            // 300 ms), and that is not the page's name either.
+            if title.starts_with(crate::picker::SENTINEL) || title.starts_with("AEGISFIND:") {
+                return;
+            }
             let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
             emit_state(&app_title, title_id, &url, &title, false);
         })
@@ -1178,6 +1183,54 @@ pub fn dispatch<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
+    /// HTTPS-Only must not upgrade a loopback address. `host_str()` keeps an IPv6
+    /// literal's brackets, so `::1` never matched, and only `127.0.0.1` of the whole
+    /// `127.0.0.0/8` block was recognised.
+    #[test]
+    fn every_loopback_form_is_a_local_host_and_a_lookalike_is_not() {
+        let local = |s: &str| super::is_local_host(&url::Url::parse(s).expect("url"));
+        for s in [
+            "http://localhost:5173/",
+            "http://LOCALHOST/",
+            "http://127.0.0.1/",
+            "http://127.0.0.2:8080/",
+            "http://127.255.255.254/",
+            "http://[::1]:3000/",
+        ] {
+            assert!(local(s), "{s} is loopback and must not be upgraded");
+        }
+        for s in [
+            "http://localhost.evil.com/",
+            "http://128.0.0.1/",
+            "http://example.com/",
+            "http://[::2]/",
+        ] {
+            assert!(!local(s), "{s} is not loopback");
+        }
+    }
+
+    /// The picker's `AEGISPICK:` title is a message to the core; the title hook must
+    /// drop it BEFORE `emit_state`, or the nonce + JSON lands in the tab strip.
+    #[test]
+    fn the_title_hook_drops_the_picker_sentinel_before_reporting_it() {
+        let src = crate::test_support::rust_production_source(include_str!("nav.rs"));
+        let start = src
+            .find(".on_document_title_changed(")
+            .expect("title hook present");
+        let body = &src[start..];
+        let emit = body
+            .find("emit_state(")
+            .expect("hook reports via emit_state");
+        assert!(
+            body[..emit].contains("picker::SENTINEL"),
+            "the title hook reports the picker sentinel as a page title"
+        );
+        assert!(
+            body[..emit].contains("\"AEGISFIND:\""),
+            "the title hook reports the macOS find sentinel as a page title"
+        );
+    }
+
     /// Audit 7.7: a pull-to-refresh's hard timeout was a bare `postDelayed` that nothing ever
     /// removed, so a SECOND refresh of the same tab inside the window had its spinner cleared
     /// early by the FIRST refresh's stale timeout. Android-only (no Kotlin test set), so pinned.

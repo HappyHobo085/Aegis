@@ -95,6 +95,28 @@ describe("find_shim.js runs in the page's own world, so it must own its global",
     expect(typeof w.__aegisFind).toBe('function');
   });
 
+  it('highlights the matched characters even when lowercasing changes the text length', () => {
+    // 'İ'.toLowerCase() is TWO code units, so an index found in a lowercased copy
+    // pointed one character past the real match in the node's own text.
+    document.body.innerHTML = '<p>İstanbul quick fox</p>';
+    // Record the boundaries the shim asks for (jsdom has no layout, so the highlight
+    // itself cannot be inspected; the offsets it is built from can).
+    const starts: Array<[Node, number]> = [];
+    const ends: Array<[Node, number]> = [];
+    vi.spyOn(Range.prototype, 'setStart').mockImplementation(function (n: Node, o: number) {
+      starts.push([n, o]);
+    });
+    vi.spyOn(Range.prototype, 'setEnd').mockImplementation(function (n: Node, o: number) {
+      ends.push([n, o]);
+    });
+    installShim();
+    expect(String(w.__aegisFind?.('QUICK', false, 'next', false))).toBe('AEGISFIND:1:0');
+    expect(starts.length).toBeGreaterThan(0);
+    starts.forEach(([n, o], i) => {
+      expect((n as Text).data.slice(o, ends[i][1])).toBe('quick');
+    });
+  });
+
   it("fails open to AEGISFIND:0:0 on an empty query, per the shim's contract", () => {
     installShim();
     expect(String(w.__aegisFind?.('', false, 'next', false))).toBe('AEGISFIND:0:0');

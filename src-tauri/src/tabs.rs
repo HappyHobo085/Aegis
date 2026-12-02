@@ -156,7 +156,16 @@ pub fn on_spawn_failed<R: Runtime>(app: &AppHandle<R>, id: u32, err: &str) -> bo
 }
 
 fn spawn(app: &AppHandle, id: u32, url: &str, private: bool) {
-    let Ok(u) = Url::parse(url) else { return };
+    // An unparseable url (a hand-edited or corrupt tabs.json reaches here via session
+    // restore) is a failed spawn like any other: roll the live flag back, or the tab is a
+    // permanently blank entry that activation never retries.
+    let u = match Url::parse(url) {
+        Ok(u) => u,
+        Err(e) => {
+            on_spawn_failed(app, id, &format!("unparseable url {url:?}: {e}"));
+            return;
+        }
+    };
     // Windows: WebView2 DEADLOCKS the UI thread if a webview is created synchronously on
     // the event-loop thread — i.e. directly from the sync `ipc` command (see the Tauri
     // WebviewBuilder docs / wry#583: the async CreateCoreWebView2Controller can't complete
@@ -1081,6 +1090,25 @@ mod tests {
     }
 
     /// Private tabs are excluded from the persisted session.
+    #[test]
+    fn an_unparseable_url_rolls_the_spawn_back_instead_of_returning_silently() {
+        let prod = crate::test_support::rust_production_source(include_str!("tabs.rs"));
+        let body = prod
+            .split("fn spawn(app: &AppHandle")
+            .nth(1)
+            .expect("spawn exists")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let parse = body.find("Url::parse(url)").expect("spawn parses the url");
+        let rest = &body[parse..];
+        let ret = rest.find("return").expect("the parse failure returns");
+        assert!(
+            rest[..ret].contains("on_spawn_failed("),
+            "a url that fails to parse must call on_spawn_failed before returning"
+        );
+    }
+
     #[test]
     fn private_tabs_are_excluded_from_persisted_session() {
         with_tmp_app(|app| {

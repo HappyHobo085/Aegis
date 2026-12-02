@@ -35,9 +35,12 @@
   var matches = [];
   var activeIndex = -1;
 
-  function clearHighlights() {
+  function removeOverlays() {
     var els = document.querySelectorAll('.' + HIGHLIGHT_CLASS);
     for (var i = 0; i < els.length; i++) els[i].remove();
+  }
+  function clearHighlights() {
+    removeOverlays();
     matches = [];
     activeIndex = -1;
   }
@@ -106,14 +109,18 @@
         var cs = window.getComputedStyle(par);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       }
-      var search = caseSensitive ? text : text.toLowerCase();
-      var needle = caseSensitive ? query : query.toLowerCase();
-      var start = 0;
-      while (true) {
-        var idx = search.indexOf(needle, start);
-        if (idx === -1) break;
-        results.push({ node: node, start: idx, end: idx + needle.length });
-        start = idx + 1;
+      // Match on the ORIGINAL text with a case-insensitive regex rather than on a
+      // `toLowerCase()` copy: lowercasing can change a string's length ('İ' becomes two
+      // code units), so an index found in the copy does not address the node's own text
+      // and the highlight lands on the wrong characters.
+      var re = new RegExp(
+        query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        caseSensitive ? 'g' : 'gi'
+      );
+      var m;
+      while ((m = re.exec(text)) !== null) {
+        results.push({ node: node, start: m.index, end: m.index + m[0].length });
+        re.lastIndex = m.index + 1;
       }
     }
     return results;
@@ -144,10 +151,13 @@
         return emitSentinel(0, 0);
       }
 
+      // Only the OVERLAYS are cleared here. `clearHighlights()` also empties `matches`
+      // and resets `activeIndex`, and calling it after `findMatches` (as this used to)
+      // left every highlight indexing an empty array, so none was ever drawn, and made
+      // next/prev always land on the first match.
+      removeOverlays();
       matches = findMatches(query, caseSensitive);
       var count = matches.length;
-
-      clearHighlights();
 
       if (count === 0) return emitSentinel(0, 0);
 

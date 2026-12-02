@@ -51,6 +51,11 @@ pub fn remove_webview_label(app: &AppHandle, label: &str) {
             container.children().contains(&upcasted_widget)
         };
         if widget_still_has_parent && parent_unchanged && widget_is_in_container {
+            // AegisFixed keeps its own strong (widget, role) list; removing the child from GTK
+            // alone left the closed tab's widget alive in it and sized on every later pass.
+            if let Some(fixed) = parent_clone.dynamic_cast_ref::<AegisFixed>() {
+                fixed.forget(&widget);
+            }
             container.remove(&widget);
         }
     });
@@ -966,6 +971,30 @@ pub fn layout<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_webview_forgets_its_role_in_the_container() {
+        // AegisFixed holds a strong (widget, role) list. Without `forget`, a closed tab's
+        // widget stayed alive in it and was sized on every later pass.
+        let prod = crate::test_support::rust_production_source(include_str!("linux_layout.rs"));
+        let body = prod
+            .split("pub fn remove_webview_label(")
+            .nth(1)
+            .expect("remove_webview_label exists")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let forget = body
+            .find(".forget(&widget)")
+            .expect("the container forgets the role");
+        let remove = body
+            .find("container.remove(&widget)")
+            .expect("the widget is removed");
+        assert!(
+            forget < remove,
+            "forget before the GTK remove drops the parent"
+        );
+    }
 
     /// The COMPENSATOR is gone, and this must fail LOUDLY if it ever comes back.
     ///

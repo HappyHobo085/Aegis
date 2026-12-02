@@ -64,24 +64,27 @@ fn remembered<R: Runtime>(app: &AppHandle<R>, origin: &str, permission: &str) ->
 /// **This store has no serialization mechanism other than the write lock.** It is
 /// deliberately not an `HLC_CARRIER` (`sync_stores.rs` documents why: no `hlc` on its rows,
 /// plain `jsonstore::load`/`save`), so the lock is the ONLY thing keeping two tabs'
-/// read-modify-writes apart — and it is held across the load here for exactly that reason.
+/// read-modify-writes apart — so it is held across the WHOLE load→mutate→save, exactly as
+/// `permissions.remove`/`clear` hold it. (It used to cover only the load, so a revoke that
+/// landed between this load and this save was overwritten and the grant came back.)
 fn persist<R: Runtime>(
     app: &AppHandle<R>,
     origin: &str,
     permission: &str,
     allow: bool,
 ) -> Result<(), String> {
-    let mut items =
-        jsonstore::with_store_lock("permissions", || jsonstore::load(app, "permissions"));
-    items.retain(|it| {
-        !(it.get("origin").and_then(Value::as_str) == Some(origin)
-            && it.get("permission").and_then(Value::as_str) == Some(permission))
-    });
-    items.push(json!({
-        "origin": origin, "permission": permission,
-        "decision": if allow { "allow" } else { "deny" },
-    }));
-    jsonstore::save(app, "permissions", &items)
+    jsonstore::with_store_lock("permissions", || {
+        let mut items = jsonstore::load(app, "permissions");
+        items.retain(|it| {
+            !(it.get("origin").and_then(Value::as_str) == Some(origin)
+                && it.get("permission").and_then(Value::as_str) == Some(permission))
+        });
+        items.push(json!({
+            "origin": origin, "permission": permission,
+            "decision": if allow { "allow" } else { "deny" },
+        }));
+        jsonstore::save(app, "permissions", &items)
+    })
 }
 
 /// scheme://host[:port] of a URL (the permission origin). Parsed with `Url` so the
@@ -561,6 +564,34 @@ mod tests {
             persist(app, "https://a.test", "camera", false).unwrap();
             assert_eq!(verdict(app, "https://a.test", "camera"), "deny");
         });
+    }
+
+    #[test]
+    fn persist_holds_the_store_lock_across_its_save_not_only_its_load() {
+        // A revoke (`permissions.remove`) landing between persist's load and its save was
+        // overwritten when the lock covered only the load. No timing test can hit that window
+        // reliably, so pin the shape: the save must be INSIDE the locked closure.
+        let src = crate::test_support::rust_production_source(include_str!("permissions.rs"));
+        let body = src
+            .split("fn persist<R: Runtime>(")
+            .nth(1)
+            .expect("persist exists")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let lock = body
+            .find("with_store_lock(\"permissions\", || {")
+            .expect("persist takes the store lock with a block closure");
+        let load = body.find("jsonstore::load(").expect("persist loads");
+        let save = body.find("jsonstore::save(").expect("persist saves");
+        assert!(
+            lock < load && load < save,
+            "load and save must both follow the lock"
+        );
+        assert!(
+            !body.contains("|| jsonstore::load("),
+            "the lock must not be a load-only expression closure"
+        );
     }
 
     #[test]
