@@ -41,6 +41,7 @@ import { useSync } from './useSync';
 import { useTabs } from './useTabs';
 import { useUpdate } from './useUpdate';
 import { useVault } from './useVault';
+import { useWorkspaces } from './useWorkspaces';
 import { useZoom } from './useZoom';
 
 // ── The queued transport ──────────────────────────────────────────────────────
@@ -152,6 +153,10 @@ vi.mock('../lib/ipcClient', () => ({
     history: {
       list: () => t.seed(),
       onChanged: (cb: BackendListener) => t.subscribe('history.changed', cb),
+    },
+    workspace: {
+      list: () => t.seed(),
+      onState: (cb: BackendListener) => t.subscribe('workspace.state', cb),
     },
   },
 }));
@@ -541,6 +546,21 @@ const CASES: Case[] = [
     lost: 'stale',
   },
   {
+    hook: 'useWorkspaces',
+    name: 'useWorkspaces — a workspace.state emitted mid-seed is not lost',
+    before: { workspaces: [], activeWorkspaceId: 'default' },
+    after: { workspaces: [], activeWorkspaceId: 'ws-2' },
+    event: 'workspace.state',
+    eventPayload: { workspaces: [], activeWorkspaceId: 'ws-2' },
+    mount: () => {
+      const r = renderHook(() => useWorkspaces());
+      return { unmount: r.unmount, latest: () => r.result.current.activeWorkspaceId };
+    },
+    read: (r) => r,
+    expected: 'ws-2',
+    lost: 'default',
+  },
+  {
     // Already correctly ordered (its `vault.getState` lives INSIDE the subscription callback,
     // not on the mount path), so this case passes as shipped. It is a REGRESSION guard, NOT a
     // defect witness — kept because the derived guard below requires a case for the file, and a
@@ -636,8 +656,10 @@ describe('the seeding-hook list is derived, not hand-maintained', () => {
     );
   }
 
-  const SEED = /aegis\.[A-Za-z0-9_]+\.(getState|get|list)\s*\(/;
-  const ASYNC_SUB = /aegis\.[A-Za-z0-9_]+\.on[A-Z][A-Za-z0-9_]*\s*\(/;
+  // `\s*` before each `.`: a call chained over lines (`aegis.workspace\n  .list()`) is still a
+  // seed. Without it `useWorkspaces` was invisible to this scan and had no case at all.
+  const SEED = /aegis\s*\.\s*[A-Za-z0-9_]+\s*\.\s*(getState|get|list)\s*\(/;
+  const ASYNC_SUB = /aegis\s*\.\s*[A-Za-z0-9_]+\s*\.\s*on[A-Z][A-Za-z0-9_]*\s*\(/;
 
   /** Every hook file that seeds from the core AND subscribes to a core event. */
   function seedingHookFiles(): string[] {

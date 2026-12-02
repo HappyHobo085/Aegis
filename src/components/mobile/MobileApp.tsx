@@ -263,17 +263,16 @@ function MobileShell() {
     // (200 of up to 5000 rows), so looping over it claimed to clear a site while most of
     // its history stayed on disk — and `history.search` filters the full snapshot, so the
     // user could search the "erased" rows straight back up.
-    void history.removeForOrigin(siteOrigin);
-    const pending = permissions.permissions
-      .filter((p) => p.origin === siteOrigin)
-      .map((permission) => permissions.remove(permission.origin, permission.permission));
-    // The success wording is only printed when no revoke was refused — `forgetSitePermissions`
-    // above reported the reason already, and claiming "cleared" over a refusal is the lie this
-    // whole item is about.
-    if (pending.length === 0) {
-      toast.info('Cleared Aegis history and remembered permissions for this site.');
-      return;
-    }
+    // The history clear is part of the settled set: a refused one must neither print the
+    // success wording nor escape as an unhandled rejection.
+    const pending: Promise<unknown>[] = [
+      history.removeForOrigin(siteOrigin),
+      ...permissions.permissions
+        .filter((p) => p.origin === siteOrigin)
+        .map((permission) => permissions.remove(permission.origin, permission.permission)),
+    ];
+    // The success wording is only printed when nothing was refused — claiming "cleared"
+    // over a refusal is the lie this whole item is about.
     void Promise.allSettled(pending).then((outcomes) => {
       const refused = outcomes.find((o) => o.status === 'rejected');
       if (refused === undefined) {
@@ -478,7 +477,16 @@ function MobileShell() {
               >
                 Clear permissions
               </button>
-              <button type="button" onClick={() => void subscriptions.updateNow()}>
+              <button
+                type="button"
+                onClick={() => {
+                  // `updateNow` REJECTS when the refresh cannot start or never reports;
+                  // FilterListsTab reports that, and this second caller must too.
+                  void subscriptions
+                    .updateNow()
+                    .catch((e: unknown) => toast.error(saveErrorText(e)));
+                }}
+              >
                 Update filter lists
               </button>
               <button type="button" onClick={() => setSheet('downloads')}>

@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { DataExportResult, ImportMode } from '../../shared/types';
 import { confirm, toast } from '../lib/toast';
+import { saveErrorText } from '../lib/saveError';
 
 export interface DataTabProps {
   onExport(): Promise<DataExportResult>;
@@ -48,6 +49,12 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
           res.error ? `Export failed: ${res.error}` : 'Export failed — no backup was written.',
         );
       }
+    } catch (err) {
+      // A REJECTION is the third outcome: the bridge's two-hop reply never arrived, or the
+      // kick-off call itself was refused. Without this it escaped as an unhandled
+      // rejection and the user saw nothing — the same "you think you have a backup" trap
+      // as the `ok: false` arm above.
+      toast.error(`Export failed: ${saveErrorText(err)}`);
     } finally {
       setBusy(false);
     }

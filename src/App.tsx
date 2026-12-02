@@ -539,14 +539,22 @@ function DesktopApp() {
     // (200 of up to 5000 rows), so looping over it claimed to clear a site while most of
     // its history stayed on disk — and `history.search` filters the full snapshot, so the
     // user could search the "erased" rows straight back up.
-    void history.removeForOrigin(origin);
+    // It is awaited too: a refused history clear must neither print the success wording
+    // below nor escape as an unhandled rejection.
+    const historyCleared = history.removeForOrigin(origin).then(
+      () => true,
+      (e: unknown) => {
+        toast.error(saveErrorText(e));
+        return false;
+      },
+    );
     // `permissions.remove` REFUSES a revoke whose save did not land, and this handler used
     // to fire-and-forget it, so the toast below claimed the permissions were cleared while
     // the core had reported that it could not. `forgetSitePermissions` reports the refusal
     // itself and answers `false`, so the success wording is printed ONLY when nothing was
     // refused — one refusal must not be papered over by the other revoke having landed.
-    void forgetSitePermissions(origin).then((allLanded) => {
-      if (allLanded) {
+    void Promise.all([historyCleared, forgetSitePermissions(origin)]).then(([h, allLanded]) => {
+      if (h && allLanded) {
         toast.info('Cleared Aegis history and remembered permissions for this site.');
       }
     });

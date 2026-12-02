@@ -98,6 +98,25 @@ describe('ProxySettingsTab', () => {
     );
   });
 
+  it('reports a refused Apply instead of dropping it', async () => {
+    const setConfig = vi.fn().mockRejectedValue('proxy host is not valid');
+    render(<ProxySettingsTab state={onState} setConfig={setConfig} test={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: /apply proxy settings/i }));
+    expect(
+      await screen.findByText(/could not apply: proxy host is not valid/i),
+    ).toBeInTheDocument();
+  });
+
+  it('reports a refused mode change and a test probe that throws', async () => {
+    const setConfig = vi.fn().mockRejectedValue('settings write failed');
+    const testFn = vi.fn().mockRejectedValue('probe crashed');
+    render(<ProxySettingsTab state={onState} setConfig={setConfig} test={testFn} />);
+    await userEvent.click(screen.getByRole('button', { name: /turn off/i }));
+    expect(await screen.findByText(/could not apply: settings write failed/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /test proxy connection/i }));
+    expect(await screen.findByText(/failed: probe crashed/i)).toBeInTheDocument();
+  });
+
   it('renders honest "Proxy not VPN" notice', () => {
     render(<ProxySettingsTab state={offState} setConfig={vi.fn()} test={vi.fn()} />);
     expect(screen.getByRole('note', { name: /proxy honest limits/i })).toBeInTheDocument();

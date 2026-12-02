@@ -64,6 +64,26 @@ describe('DataTab', () => {
     expect((toast.error as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatch(/export/i);
   });
 
+  // The core answers export in two hops (an acknowledgement, then a one-shot event), and
+  // the bridge rejects when that event never arrives. That rejection used to escape the
+  // click handler as an unhandled promise rejection: no toast, and the user was left
+  // believing a backup had been written.
+  it('an export that REJECTS is reported, not left as an unhandled rejection', async () => {
+    const p = props({
+      onExport: vi.fn(async () => {
+        throw new Error('the backup was not reported as saved');
+      }),
+    });
+    render(<DataTab {...p} />);
+    await userEvent.click(screen.getByRole('button', { name: /^export$/i }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect((toast.error as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain(
+      'not reported as saved',
+    );
+    expect(screen.getByRole('button', { name: /^export$/i })).not.toBeDisabled();
+  });
+
   it('defaults the import mode to merge and imports without a confirm', async () => {
     const p = props();
     render(<DataTab {...p} />);

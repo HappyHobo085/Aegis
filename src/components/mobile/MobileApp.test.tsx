@@ -341,6 +341,30 @@ describe('MobileApp', () => {
     fireEvent.click(await screen.findByRole('button', { name: /menu/i }));
     expect(await screen.findByRole('dialog', { name: 'Menu' })).toBeInTheDocument();
   });
+  // "Update filter lists" in the mobile Settings quick actions fire-and-forgot
+  // `updateNow`, which REJECTS when the kick-off is refused or the one-shot result never
+  // arrives — an unhandled rejection and no word to the user. FilterListsTab already
+  // reported it; this is the same handler on the second caller.
+  it('reports a filter-list update that fails instead of dropping it', async () => {
+    const lists = aegis.lists as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    lists.onUpdateResult = vi.fn().mockReturnValue(() => {});
+    lists.updateNow.mockRejectedValueOnce('the filter list refresh could not start');
+    const toasts: ToastItem[] = [];
+    const unsubscribe = subscribeToasts((next) => toasts.splice(0, toasts.length, ...next));
+    try {
+      render(<MobileApp />);
+      fireEvent.click(await screen.findByRole('button', { name: /menu/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^settings$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /update filter lists/i }));
+      await waitFor(() =>
+        expect(toasts.some((t) => t.kind === 'error' && /could not start/i.test(t.message))).toBe(
+          true,
+        ),
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
   it('opens History from the bottom bar', async () => {
     render(<MobileApp />);
     fireEvent.click(await screen.findByRole('button', { name: /history/i }));
@@ -573,6 +597,37 @@ describe('MobileApp', () => {
       expect(
         toasts.some((t) => /Cleared Aegis history and remembered permissions/i.test(t.message)),
         'the success wording must NOT be printed over a refusal',
+      ).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('does not claim a site-data clear succeeded when the HISTORY clear was refused', async () => {
+    (aegis.history.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (aegis.permissions.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (aegis.history.removeForOrigin as ReturnType<typeof vi.fn>).mockRejectedValue(
+      'could not write the history store',
+    );
+
+    const toasts: ToastItem[] = [];
+    const unsubscribe = subscribeToasts((next) => toasts.splice(0, toasts.length, ...next));
+
+    try {
+      render(<MobileApp />);
+      fireEvent.click(await screen.findByRole('button', { name: /site information/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /clear remembered data/i }));
+
+      await waitFor(() =>
+        expect(
+          toasts.some(
+            (t) => t.kind === 'error' && /could not write the history store/i.test(t.message),
+          ),
+        ).toBe(true),
+      );
+      expect(
+        toasts.some((t) => /Cleared Aegis history and remembered permissions/i.test(t.message)),
+        'the success wording must NOT be printed over a refused history clear',
       ).toBe(false);
     } finally {
       unsubscribe();

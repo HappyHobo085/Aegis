@@ -75,6 +75,21 @@ describe('WorkspaceSwitcher', () => {
       for (const w of WORKSPACES) expect(pill(w.name)).toBeInTheDocument();
     });
 
+    it('moves focus between pills with the arrow keys, Home and End', () => {
+      renderSwitcher();
+      pill('WORK').focus();
+      fireEvent.keyDown(pill('WORK'), { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(pill('PROJ'));
+      fireEvent.keyDown(pill('PROJ'), { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(pill('Default'));
+      fireEvent.keyDown(pill('Default'), { key: 'ArrowLeft' });
+      expect(document.activeElement).toBe(pill('PROJ'));
+      fireEvent.keyDown(pill('PROJ'), { key: 'Home' });
+      expect(document.activeElement).toBe(pill('Default'));
+      fireEvent.keyDown(pill('Default'), { key: 'End' });
+      expect(document.activeElement).toBe(pill('PROJ'));
+    });
+
     it('marks only the active workspace as pressed', () => {
       renderSwitcher({ activeWorkspaceId: 'work' });
       expect(pill('Default')).toHaveAttribute('aria-pressed', 'false');

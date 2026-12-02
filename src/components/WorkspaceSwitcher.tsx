@@ -163,6 +163,25 @@ function WorkspaceSwitcherInner({
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   onSwitch(ws.id);
+                  return;
+                }
+                // Roving tabindex: only the active pill is a tab stop, so the
+                // toolbar must move focus between pills itself, or every other
+                // workspace is unreachable from the keyboard.
+                const pills = Array.from(
+                  e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+                    ':scope > .ws-pill[role="button"]',
+                  ) ?? [],
+                );
+                const at = pills.indexOf(e.currentTarget);
+                let next = -1;
+                if (e.key === 'ArrowRight') next = (at + 1) % pills.length;
+                else if (e.key === 'ArrowLeft') next = (at - 1 + pills.length) % pills.length;
+                else if (e.key === 'Home') next = 0;
+                else if (e.key === 'End') next = pills.length - 1;
+                if (next >= 0 && at >= 0) {
+                  e.preventDefault();
+                  pills[next]?.focus();
                 }
               }}
               onContextMenu={(e) => handleContextMenu(e, ws)}

@@ -75,6 +75,19 @@ describe('useSafety', () => {
     expect(result.current.interstitial?.reason).toBe('https-failed');
   });
 
+  it('a seed that resolves after an event does not close the live interstitial', async () => {
+    let release!: (v: SafetyInterstitialPayload | null) => void;
+    getState.mockReturnValue(new Promise((r) => (release = r)));
+    const { result } = renderHook(() => useSafety());
+    const cb = onInterstitial.mock.calls[0][0] as (p: SafetyInterstitialPayload) => void;
+    act(() => cb(payload({ url: 'https://live.test/' })));
+    await act(async () => {
+      release(null);
+      await Promise.resolve();
+    });
+    expect(urlOf(result)).toBe('https://live.test/');
+  });
+
   it('a later event replaces the previous interstitial', async () => {
     const { result } = renderHook(() => useSafety());
     await waitFor(() => expect(getState).toHaveBeenCalled());

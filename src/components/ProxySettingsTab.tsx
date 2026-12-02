@@ -4,6 +4,7 @@
 // IMPORTANT: This is NOT a VPN.  Honest limits are surfaced in-UI.
 import { useEffect, useRef, useState } from 'react';
 import type { ProxyConfig, ProxyState } from '../../shared/types';
+import { saveErrorText } from '../lib/saveError';
 
 /**
  * The connection form's two fields that only make sense as a pair: a host with no
@@ -74,22 +75,43 @@ export function ProxySettingsTab({
   }
 
   async function handleModeChange(newMode: 'off' | 'proxy') {
+    const prevMode = mode;
     setModeLocal(newMode);
     setTestStatus('');
     if (newMode === 'off') {
       // Turning off must NOT commit unsaved host/port/bypass drafts — base the write on
       // the last-applied state (the parent's `state`), flipping only the mode.
-      await setConfig({
-        mode: 'off',
-        scheme: state.scheme,
-        host: state.host,
-        port: state.port,
-        bypassHosts: state.bypassHosts,
-      });
+      // A refused turn-off puts the mode back: the core is still proxying, and the status
+      // line that reports the refusal only renders in proxy mode.
+      if (
+        !(await commit({
+          mode: 'off',
+          scheme: state.scheme,
+          host: state.host,
+          port: state.port,
+          bypassHosts: state.bypassHosts,
+        }))
+      )
+        setModeLocal(prevMode);
       return;
     }
     const cfg = { ...currentCfg(), mode: newMode };
-    await setConfig(cfg);
+    // Turning ON keeps the selector on "proxy" even when refused: that is where the status line
+    // reporting the refusal renders, and the form is what the user needs to fix it.
+    await commit(cfg);
+  }
+
+  // A refused write must be SAID, not dropped: every caller is a `void` click handler, so a
+  // rejection escaping here was an unhandled promise rejection and a button that did nothing.
+  // Returns whether the core accepted the config.
+  async function commit(cfg: ProxyConfig): Promise<boolean> {
+    try {
+      await setConfig(cfg);
+      return true;
+    } catch (e) {
+      setTestStatus(`Could not apply: ${saveErrorText(e)}`);
+      return false;
+    }
   }
 
   async function handleApply() {
@@ -98,8 +120,7 @@ export function ProxySettingsTab({
       setTestStatus('Port must be between 1 and 65535.');
       return;
     }
-    await setConfig(currentCfg());
-    setTestStatus('');
+    if (await commit(currentCfg())) setTestStatus('');
   }
 
   // The draft (local edit state) differs from what is currently applied (the
@@ -124,6 +145,8 @@ export function ProxySettingsTab({
       setTestStatus(
         r.ok ? `Connected — ${r.latencyMs ?? '?'} ms` : `Failed: ${r.error ?? 'unreachable'}`,
       );
+    } catch (e) {
+      setTestStatus(`Failed: ${saveErrorText(e)}`);
     } finally {
       setBusy(false);
     }

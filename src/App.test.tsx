@@ -149,6 +149,34 @@ describe('App', () => {
     ).toBe(false);
   });
 
+  it('does not claim a site-data clear succeeded when the HISTORY clear was refused', async () => {
+    const { aegis } = await import('./lib/ipcClient');
+    (aegis.permissions.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (aegis.history.removeForOrigin as ReturnType<typeof vi.fn>).mockRejectedValue(
+      'could not write the history store',
+    );
+
+    const live: string[] = [];
+    const seen = await withToasts(async () => {
+      const off = subscribeToasts((next) => live.push(...next.map((t) => t.message)));
+      try {
+        render(<App />);
+        fireEvent.click(await screen.findByRole('button', { name: /open site information/i }));
+        fireEvent.click(await screen.findByRole('button', { name: /clear remembered data/i }));
+        await waitFor(() =>
+          expect(live.some((t) => /could not write the history store/.test(t))).toBe(true),
+        );
+      } finally {
+        off();
+      }
+    });
+
+    expect(
+      seen.some((t) => /Cleared Aegis history and remembered permissions/.test(t)),
+      'the success wording must NOT be printed over a refused history clear',
+    ).toBe(false);
+  });
+
   it('reports a REFUSED per-site permission revoke instead of dropping it', async () => {
     const { aegis } = await import('./lib/ipcClient');
     (aegis.permissions.list as ReturnType<typeof vi.fn>).mockResolvedValue([

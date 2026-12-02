@@ -32,15 +32,21 @@ export interface UseWorkspaces {
 export function useWorkspaces(): UseWorkspaces {
   const [state, setState] = useState<WorkspaceState>(EMPTY);
 
-  // Seed from workspace.list() on mount. The Rust dispatcher returns
-  // workspace_state_value() which is a WorkspaceState, but the TS type
-  // on the ipc client declares Workspace[] — handle both shapes at runtime.
+  // Subscribe FIRST, then seed (see subscribeBeforeFetch.test.tsx): the subscription reaches the
+  // core through an async `listen()`, so seeding first loses any `workspace.state` emitted before
+  // the listener exists. And a seed that resolves AFTER an event must not overwrite it — the
+  // event is newer, so once one has arrived the seed is dropped.
   useEffect(() => {
     let active = true;
+    let sawEvent = false;
+    const unsub = aegis.workspace.onState((ws: WorkspaceState) => {
+      sawEvent = true;
+      setState(ws);
+    });
     void aegis.workspace
       .list()
       .then((ws: WorkspaceState) => {
-        if (!active) return;
+        if (!active || sawEvent) return;
         // `workspace.list` always replies with the full WorkspaceState (the Rust arm returns
         // `workspace_state_value`), so no shape-sniffing is needed.
         setState({
@@ -48,18 +54,11 @@ export function useWorkspaces(): UseWorkspaces {
           activeWorkspaceId: ws.activeWorkspaceId ?? 'default',
         });
       })
-      .catch(() => {});
+      .catch((e: unknown) => console.error('[aegis] workspace.list failed', e));
     return () => {
       active = false;
+      unsub();
     };
-  }, []);
-
-  // Subscribe to workspace.state events (the authoritative state stream)
-  useEffect(() => {
-    const unsub = aegis.workspace.onState((ws: WorkspaceState) => {
-      setState(ws);
-    });
-    return unsub;
   }, []);
 
   // Stable refs so the callbacks never re-trigger effects
