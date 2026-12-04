@@ -3801,3 +3801,41 @@ contract and absent from the code, or present in the code and wrong in the label
   the Android mirror of `adblock::reset_page`, so the count covers one page load instead of
   the tab's whole lifetime. `nav.rs:556` is the DESKTOP caller; the Kotlin→Rust call that
   this paragraph called a hard stop was never needed.
+
+28. **★ A sync URL that is a `*.mesh.localhost` HOSTNAME cannot reach a Meshnode gateway from a
+    client whose resolver has no `*.localhost` rule — and the failure is PRE-HTTP, so v2 auth,
+    the server version and the whole unpushed token diff are all exonerated by the error itself.**
+    Measured on a Galaxy S23 (2026-12-04) with an instrumented release build: every request —
+    `GET /v1/records` for `favorites`, `settings`, `customFilters`, `pwvault-meta`, `saved`,
+    `allowlist` AND `POST /v1/devices` — failed with
+    `reqwest::Error { kind: Request, source: ConnectError("dns error", DnsError { ... "failed to
+    lookup address information: No address associated with hostname" }) }`, i.e. `getaddrinfo`
+    NODATA before any TCP connect, so there is no HTTP status to read and no token to blame.
+    The SAME phone's shell resolved the name to `127.0.0.1` and got `200` on `/healthz`, so the
+    mesh, the gateway and the service were all healthy; only the app process's DNS differs
+    (Android Private DNS + the VPN). Meshnode's own e2e notes record the identical class for
+    Windows .NET.
+    **The shipped fix is in the CLIENT, not in Meshnode: `sync::MeshLocalhostResolver`** maps
+    `*.mesh.localhost` to loopback itself and delegates every other host to the system resolver.
+    That is correct by construction because `mesh-gateway` refuses a non-loopback
+    `gateway.listen` and routes a service purely by its Host name, so the address of any mesh
+    URL is always this machine. Wired into BOTH blocking client builders in `sync.rs` (the
+    request path and the healthz probe) and pinned by
+    `both_sync_clients_resolve_the_mesh_name_themselves` (a `rust_production_source` pin, since
+    a built `Client` cannot be introspected), with the mapping kept pure as
+    `mesh_localhost_addr`/`mesh_localhost_addrs` so it is testable without a socket.
+    `both_sync_clients_resolve_the_mesh_name_themselves` pins that BOTH builders set it and
+    `every_sync_client_builder_sets_the_mesh_resolver` asserts `Client::builder()` ==
+    `dns_resolver` counts, so a third builder cannot join the file unwired;
+    `a_mesh_name_reaches_the_socket_instead_of_failing_at_dns` is the one test that exercises
+    the resolver through reqwest's own call path (a mesh name at a closed loopback port must
+    fail at CONNECT, never with `dns error`), because on Linux libc maps `*.localhost` itself
+    and a 200 there would prove nothing.
+    **A waiver is still required:** `mesh.localhost` is a domain name, so the
+    `http://…mesh.localhost` form stays inside `validated_base`'s HTTPS-only gate and needs
+    the per-device `syncAllowInsecure` — the desktop and the phone both have it on.
+    **Do NOT "verify" this by reading the URL, the auth code or the diff:** a reqwest probe built
+    from this repo's own `reqwest` 0.13.5 showed the old `client.get(&url)` and the new
+    `client.get(target)` call forms are byte-for-byte equivalent against an `::1`-refused /
+    IPv4-only gateway (both `status=200`), so the diff is innocent by experiment, not by
+    argument.

@@ -7,6 +7,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- **Sync on Android failed before any network request was made.** The sync URL for a Meshnode
+  gateway is a `<service>.mesh.localhost` hostname, which only resolves where the client's
+  resolver maps `*.localhost` to loopback. Android's app process has no such rule (measured:
+  `getaddrinfo` answers `No address associated with hostname` for every namespace and for
+  device registration), so each sync pass died at name resolution while the device's shell and
+  browser resolved the same name fine. The sync client now resolves the mesh name itself
+  (`sync::MeshLocalhostResolver`, mapped to loopback, with every other host delegated to the
+  system resolver unchanged) — the gateway is loopback-only and routes services by host name,
+  so its address is always this machine. The same fix covers the Windows client, where
+  .NET's resolver has no `*.localhost` rule either. A `http://…mesh.localhost` URL still
+  needs the per-device **allow insecure HTTP** waiver: the sync transport accepts plaintext
+  `http` only for loopback literals it can recognise, and a name is not one of them.
+
 ### Security
 
 - **Sync tokens are bound to their request.** Each signed sync token now covers the request it

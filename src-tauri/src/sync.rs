@@ -21,7 +21,8 @@
 //! [`push_is_redundant`].
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::Mutex;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ed25519_dalek::Signer;
@@ -361,6 +362,7 @@ fn http_with(
 ) -> Result<Value, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
+        .dns_resolver(Arc::new(MeshLocalhostResolver))
         .build()
         .map_err(|e| e.to_string())?;
     let (target, route) = signed_target(signer.base, &url)?;
@@ -1474,6 +1476,7 @@ fn test_connection<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Value {
     let probe = std::thread::spawn(move || -> Result<(), String> {
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(8))
+            .dns_resolver(Arc::new(MeshLocalhostResolver))
             .build()
             .map_err(|e| e.to_string())?;
         let resp = client.get(&target).send().map_err(|e| e.to_string())?;
@@ -1779,6 +1782,61 @@ pub fn dispatch<R: Runtime>(
         }
 
         _ => None,
+    }
+}
+
+/// Meshnode's gateway is LOOPBACK-ONLY (`mesh-gateway` refuses a non-loopback
+/// `gateway.listen`) and routes a service by its HOST NAME, `<service>.mesh.localhost`, so
+/// the address of any mesh URL is always this machine. Some clients' resolvers synthesize no
+/// `*.localhost` rule, though: measured on Android, the app process's `getaddrinfo` answers
+/// NODATA for `*.mesh.localhost` while that device's shell and browser resolve the same name,
+/// and Meshnode's own e2e notes record the same failure for Windows .NET. Resolve the name
+/// here instead of leaving it to the platform, so sync works on every client regardless of
+/// its resolver's `*.localhost` rule. Anything that is not a mesh name is delegated to the
+/// system resolver unchanged, so a real remote host still resolves normally.
+fn mesh_localhost_addr(host: &str) -> Option<IpAddr> {
+    // ONE trailing dot is a legal DNS root label; two are not a mesh name.
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if host == "mesh.localhost" || host.ends_with(".mesh.localhost") {
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    } else {
+        None
+    }
+}
+
+/// [`MeshLocalhostResolver`]'s mapping, kept pure so the rule is testable without a socket.
+/// A non-mesh host is delegated by the SAME expression reqwest's own default resolver uses
+/// (`hyper-util`'s `GaiResolver` is literally `(&*name.host, 0).to_socket_addrs()`), so no
+/// non-mesh host can behave differently for having gone through here. The lookup is made
+/// eagerly, before the future is returned, which the trait contract requires; the default
+/// resolver instead runs it on a `spawn_blocking` thread, which is harmless on
+/// `reqwest::blocking` (its own single-thread runtime, one request per client) but is a real
+/// difference if this type is ever reused on an async client. An empty answer is an error
+/// rather than an empty list, so the caller sees why the name failed.
+fn mesh_localhost_addrs(
+    host: &str,
+) -> Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(ip) = mesh_localhost_addr(host) {
+        return Ok(Box::new(std::iter::once(SocketAddr::new(ip, 0))));
+    }
+    let addrs: Vec<SocketAddr> = (host, 0u16).to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(format!("no address for {host}").into());
+    }
+    Ok(Box::new(addrs.into_iter()))
+}
+
+/// Resolves `*.mesh.localhost` to loopback and delegates every other name.
+///
+/// The reqwest contract says `resolve` is always ready to poll, so the mapping is computed
+/// eagerly and the future only hands the answer back.
+struct MeshLocalhostResolver;
+
+impl reqwest::dns::Resolve for MeshLocalhostResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        let result = mesh_localhost_addrs(&host);
+        Box::pin(async move { result })
     }
 }
 
@@ -3385,5 +3443,117 @@ mod tests {
                 "a local edit must be uploaded, not suppressed"
             );
         });
+    }
+
+    #[test]
+    fn a_mesh_localhost_host_resolves_to_this_machine() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            mesh_localhost_addr("aegis-sync.mesh.localhost"),
+            Some(loopback)
+        );
+        assert_eq!(mesh_localhost_addr("mesh.localhost"), Some(loopback));
+        // one trailing dot is a legal root label and still the mesh domain
+        assert_eq!(
+            mesh_localhost_addr("aegis-sync.mesh.localhost."),
+            Some(loopback)
+        );
+        // two trailing dots are not
+        assert_eq!(mesh_localhost_addr("aegis-sync.mesh.localhost.."), None);
+        // the host comparison is case-insensitive, as DNS is
+        assert_eq!(
+            mesh_localhost_addr("Aegis-Sync.MESH.LocalHost"),
+            Some(loopback)
+        );
+    }
+
+    #[test]
+    fn only_a_real_mesh_localhost_suffix_is_mapped_everything_else_is_delegated() {
+        for host in [
+            "localhost",
+            "notmesh.localhost",
+            "127.0.0.1",
+            "example.com",
+            // a mesh name with MORE after it is a different domain: the remote resolver
+            // must answer it, not loopback, or a host that merely ends with our suffix
+            // would send this device's traffic to itself.
+            "aegis-sync.mesh.localhost.evil.test",
+            "evil.mesh.localhost.test",
+        ] {
+            assert_eq!(mesh_localhost_addr(host), None, "{host} must not be mapped");
+        }
+    }
+
+    #[test]
+    fn the_mesh_resolver_hands_out_loopback_and_delegates_a_plain_name() {
+        let addrs: Vec<SocketAddr> = mesh_localhost_addrs("aegis-sync.mesh.localhost")
+            .expect("a mesh name resolves")
+            .collect();
+        assert_eq!(
+            addrs,
+            vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)]
+        );
+        // a numeric host is delegated to the system resolver unchanged
+        assert!(mesh_localhost_addrs("127.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn both_sync_clients_resolve_the_mesh_name_themselves() {
+        let src = crate::test_support::rust_production_source(include_str!("sync.rs"));
+        let count = src
+            .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")
+            .count();
+        assert_eq!(
+            count, 2,
+            "the http_with client and the healthz probe must BOTH set the mesh resolver"
+        );
+    }
+
+    /// The pin above counts TWO resolver calls, which is not the invariant: a THIRD
+    /// `Client::builder()` added without the resolver would leave both numbers at 2 and this
+    /// whole guard green. Assert the pair, so no builder can join the file unwired.
+    #[test]
+    fn every_sync_client_builder_sets_the_mesh_resolver() {
+        let src = crate::test_support::rust_production_source(include_str!("sync.rs"));
+        let builders = src.matches("Client::builder()").count();
+        let resolvers = src
+            .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")
+            .count();
+        assert_eq!(builders, resolvers);
+    }
+
+    /// Prove reqwest actually CALLS the resolver, not merely that the text is present: aim a
+    /// mesh hostname at a loopback port with nothing listening, and the request must fail at
+    /// CONNECT. `ConnectError("dns error", …)` is the only arm whose message carries that
+    /// string, so this discriminates on every host — including Linux CI, where libc maps
+    /// `*.localhost` itself and a plain 200 would have been vacuous.
+    #[test]
+    fn a_mesh_name_reaches_the_socket_instead_of_failing_at_dns() {
+        // Building the client needs a rustls provider installed; in a full-suite run another
+        // test has already done it, run alone nothing has (rule 37).
+        crate::test_support::ensure_crypto_provider();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let base = format!("http://aegis-sync.mesh.localhost:{port}");
+        let seed = [7u8; 32];
+        let signer = RequestSigner {
+            base: &base,
+            account_id: "abcd",
+            device_seed: &seed,
+        };
+        let err = http_with(
+            "GET",
+            format!("{base}/v1/records?ns=favorites"),
+            &signer,
+            &[],
+            None,
+            2,
+        )
+        .expect_err("a closed port cannot answer");
+        assert!(
+            !err.contains("dns error"),
+            "the mesh name must resolve through the client, not the platform: {err}"
+        );
     }
 }
