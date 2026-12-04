@@ -21,7 +21,7 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Verification only — the server never signs.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # The body digest a v2 token signs (`auth::body_digest`). Already in Cargo.lock through
 # ed25519-dalek, so this adds a dependency edge and no package.
 sha2 = "0.10"
