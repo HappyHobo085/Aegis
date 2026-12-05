@@ -24,7 +24,7 @@ serde_json = "1"
 ed25519-dalek = "2"
 # The body digest a v2 token signs (`auth::body_digest`). Already in Cargo.lock through
 # ed25519-dalek, so this adds a dependency edge and no package.
-sha2 = "0.10"
+sha2 = "0.11"
 
 [features]
 # Test-only: exposes `canon::CONTENT_PASSES`, the per-thread count of full passes over a record's
