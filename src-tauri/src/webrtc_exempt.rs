@@ -36,8 +36,6 @@ use tauri::{AppHandle, Runtime};
 /// stops a remote record from reaching it.
 pub const STORE: &str = "webrtc-allowlist";
 
-// ── the Android/JNI process-global mirror ────────────────────────────────────
-
 /// Mirrors [`STORE`] for callers with no `AppHandle`. `cfg`'d to Android + test rather than
 /// `#[allow(dead_code)]`: the absence of a reader on other platforms IS the truth, and this
 /// crate's convention is a gate over an allow for exactly that reason.
@@ -73,8 +71,6 @@ pub fn android_host_exempt(host: &str) -> bool {
     crate::adblock::host_covered(&g, host)
 }
 
-// ── the AppHandle-backed store ───────────────────────────────────────────────
-
 /// Seed the app-free global from disk. Must be called from the boot hook alongside
 /// `webrtc_shim::note_policy` and `farble::seed_from_disk`.
 pub fn seed_from_disk<R: Runtime>(app: &AppHandle<R>) {
@@ -106,8 +102,6 @@ fn host_of(payload: &Value) -> Result<String, String> {
     if h.is_empty() {
         return Err("host must not be empty".into());
     }
-    // The same shape checks `adblock_webkit::usable_if_domain` applies before a host reaches
-    // a WebKit filter, for the same reason: a hostile host string must not become a rule.
     if h.len() > 253
         || !h
             .bytes()
@@ -129,10 +123,6 @@ pub fn dispatch<R: Runtime>(
     channel: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
-    // Each arm is a named function rather than an inline block, so `dispatch` needs no `?`
-    // (which cannot be used in a function returning `Option<Result<..>>`) and no sentinel
-    // string to smuggle "this channel is not mine" through. The same shape as
-    // `find::dispatch`.
     let res = match channel {
         "webrtc.getExemptHosts" => Ok(state_json(app)),
         "webrtc.toggleExempt" => toggle(app, payload),
@@ -181,9 +171,6 @@ fn reseed<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // `with_tmp_app` already takes the global test LOCK for its whole body — taking it
-    // here as well DEADLOCKS, because it is a plain (non-reentrant) Mutex. That is the
-    // one way a test in this module can hang the entire suite.
     use crate::test_support::with_tmp_app;
 
     /// THE DECOUPLING. Before this store existed, the ad-block allowlist was the WebRTC

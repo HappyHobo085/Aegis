@@ -259,11 +259,6 @@ pub fn record_page_finished<R: Runtime>(app: &AppHandle<R>, tab_id: u32, url: &s
 /// `safety.rs` / `adblock_engine.rs`; lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeHistory_recordVisit(
     mut env: jni::JNIEnv,
@@ -272,16 +267,11 @@ pub extern "system" fn Java_com_aegis_browser_NativeHistory_recordVisit(
     url: jni::objects::JString,
     title: jni::objects::JString,
 ) {
-    // A tab id is unsigned in the registry, so a negative one is malformed.
     let Ok(tab_id) = u32::try_from(tab_id) else {
         return;
     };
-    // Read the JNI args into owned Strings FIRST: `JNIEnv` is `!UnwindSafe`, so it
-    // must stay outside the `ffi_guard` closure (see lib.rs::ffi_guard).
     let url: String = env.get_string(&url).map(|s| s.into()).unwrap_or_default();
     let title: String = env.get_string(&title).map(|s| s.into()).unwrap_or_default();
-    // A page can finish before setup publishes the handle. Dropping one visit is
-    // strictly better than writing into a store that isn't managed yet.
     let Some(app) = crate::android_app() else {
         return;
     };
@@ -294,7 +284,7 @@ pub extern "system" fn Java_com_aegis_browser_NativeHistory_recordVisit(
 /// page title after the load finishes, so the URL-only visit recorded at page-load
 /// (see nav.rs) gets its title here when the title-changed signal fires.
 /// No-ops for private tabs.
-#[allow(dead_code)] // only called from the Linux WebKit title-changed signal (linux_layout)
+#[allow(dead_code)]
 pub fn update_title<R: Runtime>(app: &AppHandle<R>, url: &str, title: &str, is_private: bool) {
     if is_private
         || url.is_empty()
@@ -364,7 +354,6 @@ pub fn dispatch<R: Runtime>(
         }
         "history.remove" => {
             let id = payload.get("id").and_then(Value::as_i64);
-            // User-initiated deletion → flush now so it leaves disk immediately.
             mutate(app, true, |items| {
                 let before = items.len();
                 items.retain(|it| it.get("id").and_then(Value::as_i64) != id);
@@ -374,11 +363,6 @@ pub fn dispatch<R: Runtime>(
             Some(Ok(Value::Null))
         }
         "history.removeForOrigin" => {
-            // Delete every row for one origin. This has to be a CORE operation: the renderer
-            // holds only the last `history.list` page (the core default cap is 200, against
-            // MAX_ENTRIES = 5000), so a renderer-side loop over those entries cannot reach the
-            // rest — it reports success while most of the site's history stays on disk. This
-            // filters the FULL store, so "clear this site" means it.
             let origin = payload
                 .get("origin")
                 .and_then(Value::as_str)
@@ -386,7 +370,6 @@ pub fn dispatch<R: Runtime>(
                 .to_string();
             let want = origin.as_str();
             let mut removed: usize = 0;
-            // User-initiated deletion → flush now so it leaves disk immediately.
             mutate(app, true, |items| {
                 let before = items.len();
                 items.retain(|it| {
@@ -396,20 +379,17 @@ pub fn dispatch<R: Runtime>(
                 removed = before - items.len();
                 removed > 0
             });
-            // Only on an actual change: an event that says nothing happened would just make
-            // every mounted panel refetch a store that did not move.
             if removed > 0 {
                 crate::emit_event(app, "history.changed", Value::Null);
             }
             Some(Ok(json!(removed)))
         }
         "history.clear" => {
-            // Truly remove (history isn't synced) — clear actually clears, and flushes now.
             if let Some(store) = app.try_state::<HistoryStore>() {
                 {
                     let mut inner = store.0.lock().unwrap_or_else(|e| e.into_inner());
                     inner.items.clear();
-                    inner.loaded = true; // cleared state is authoritative; don't reload disk
+                    inner.loaded = true;
                     inner.dirty = true;
                 }
                 flush(app);

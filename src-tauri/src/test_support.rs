@@ -1,4 +1,3 @@
-// src-tauri/src/test_support.rs
 //! Crate-wide test harness for AppHandle-backed unit tests.
 //!
 //! The data stores resolve their paths from `app.path().app_data_dir()`. A bare
@@ -102,10 +101,6 @@ pub fn ran(
 /// ever changes shape.
 pub fn block_store_file<R: tauri::Runtime>(app: &AppHandle<R>, name: &str) -> PathBuf {
     let p = app.path().app_data_dir().expect("app data dir").join(name);
-    // The store file usually already exists (a previous write in the same test), and
-    // `create_dir_all` over an existing FILE fails with EEXIST. Remove it first so the
-    // directory lands in its place; the test is about the write failing, not about preserving
-    // the bytes, and every caller asserts the failure it cares about.
     if p.is_file() {
         std::fs::remove_file(&p).expect("clear the real store file");
     }
@@ -172,34 +167,19 @@ pub fn test_dirs_override(tmp: &std::path::Path) -> tauri::utils::config::AppDir
 /// - `tabs::Tabs` (from a fresh single-tab Registry with `"about:blank"` as home)
 ///
 /// Note: `tabs::Tabs` wraps a `tab_registry::Registry` with an "about:blank" home URL.
-// The mock never spawns real webviews, so dispatchers that call `spawn_tab` or touch
-// native webview handles will skip or no-op in tests — that is expected and safe.
 pub fn with_tmp_app<T>(f: impl FnOnce(&AppHandle<MockRuntime>) -> T) -> T {
     let _guard = lock();
     ensure_crypto_provider();
     let tmp = fresh_tmp();
-    // Declared BEFORE the app, so it drops AFTER it — on a normal return and on a panic alike
-    // (the old trailing `remove_dir_all` was skipped whenever the test body panicked).
     let _cleanup = TmpCleanup(tmp.clone());
-    // Clear process-global jsonstore caches so each test starts clean.
-    // (CACHE and NEXT_ID_CACHE are statics that survive across with_tmp_app calls.)
     crate::jsonstore::clear_caches();
-    // The XDG variables are honoured on Linux ONLY. `app_data_dir()` on Windows resolves
-    // through `SHGetKnownFolderPath` and on macOS through `~/Library`, neither of which reads
-    // an env var — so on those hosts the redirection used to isolate nothing and every store
-    // landed in the developer's real `%APPDATA%` root (the mock app has an empty identifier).
-    // The variables stay for what else reads them on Linux (`download_dir()` looks for
-    // `user-dirs.dirs` under `$XDG_CONFIG_HOME`, so pointing it at an empty dir keeps a test
-    // from resolving the real Downloads folder there).
     std::env::set_var("XDG_DATA_HOME", &tmp);
     std::env::set_var("XDG_CACHE_HOME", &tmp);
     std::env::set_var("XDG_CONFIG_HOME", &tmp);
     let mut context = mock_context(noop_assets());
     context.config_mut().app.app_directories_override = Some(test_dirs_override(&tmp));
 
-    // Build the mock app with all managed state that lib.rs registers (builder + setup).
     let app = mock_builder()
-        // --- builder-time managed state (mirrors lib.rs .manage() calls) ---
         .manage(crate::view::ContentInset::default())
         .manage(crate::update::UpdateState::default())
         .manage(crate::adblock::AdblockState::default())
@@ -217,20 +197,12 @@ pub fn with_tmp_app<T>(f: impl FnOnce(&AppHandle<MockRuntime>) -> T) -> T {
         .manage(crate::history::HistoryStore::default())
         .manage(crate::downloads::DownloadsStore::default())
         .manage(crate::popover::Registry::default())
-        // --- setup()-time managed state ---
-        // tabs::Tabs: lib.rs adds this in setup() after loading/restoring the session.
-        // In tests we construct a minimal single-tab registry (home = "about:blank") so
-        // dispatchers calling .state::<Tabs>() don't panic. No real webview is spawned.
         .manage(crate::tabs::Tabs::from_registry(
             crate::tab_registry::Registry::new("about:blank".to_string()),
         ))
         .build(context)
         .expect("mock app builds");
 
-    // The OS keychain has no per-app namespace — one entry (service "com.aegis.browser",
-    // user "sync-root") is shared by the whole machine. Point this app at a private entry
-    // so a test that stores a seed neither reads nor clobbers the developer's REAL sync
-    // seed, and so two tests can never collide on it.
     static SLOT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     crate::sync_keystore::manage_test_slot(
         app.handle(),
@@ -255,25 +227,6 @@ impl Drop for TmpCleanup {
     }
 }
 
-// --- bulk-data worker gate ---------------------------------------------------------
-//
-// `data.export` and `data.import` do unbounded work — flush two batched stores, walk every
-// store through a migration-capable load, re-stamp every row, `to_string_pretty` the whole
-// bundle and fsync it — and they used to do it INLINE, inside the synchronous `ipc`
-// command. That is the defect this gate exists to observe.
-//
-// "The reply came back before the work finished" is the whole claim, and it is NOT
-// observable from outside without help: by the time a test can look, a fast export has
-// already completed, and a slow one would just make the test flaky rather than decisive.
-// `BULK_GATE` is therefore a parking spot the worker must pass through BEFORE it does any
-// work. A test installs the gate, dispatches the channel, and then asserts two things while
-// the worker is still parked — that the reply is already in hand, and that the work has
-// provably not run — before releasing it.
-//
-// It is a `static`, not a `thread_local` like [`set_import_hook`], because the whole point
-// is that the worker is on a DIFFERENT thread. It is taken (not merely read) by the worker,
-// so exactly one bulk operation parks per install and a second one runs freely. Neither half
-// exists in a release build.
 #[cfg(test)]
 static BULK_GATE: std::sync::Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
@@ -301,32 +254,13 @@ pub fn set_bulk_gate() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sende
 /// Called by the bulk-data worker before it starts. Parks on the installed gate, if any.
 #[cfg(test)]
 pub fn bulk_gate_tick() {
-    // `take()` under the lock, so a second worker never waits on a gate that was installed
-    // for the first one — and a panicking `expect` here is a test-harness bug, not a product
-    // one, because nothing else holds this mutex.
     let gate = BULK_GATE.lock().expect("bulk gate mutex").take();
     if let Some((reached, release)) = gate {
-        // Tell the test we are parked. An error means the test gave up on us, which is the
-        // test's business, not a reason to stall a background thread forever.
         let _ = reached.send(());
         let _ = release.recv();
     }
 }
 
-// --- import/flush interleave hook -------------------------------------------------
-//
-// `data.import` overwrites the `history` and `downloads` FILES while those two stores keep
-// their rows in an in-memory cache, and a background thread flushes that cache to disk every
-// three seconds. Whether a flush can land between the file write and the cache being dropped
-// is a genuine race, and it is not observable from outside the import — a flush that runs
-// *after* `data.import` returns is a no-op both before and after the fix, so a test that
-// only calls the importer and then flushes proves nothing.
-//
-// `import_tick` is the seam: `data.import` calls it (under `#[cfg(test)]`) after every store
-// write, so a test can run a REAL `history::flush`/`downloads::flush` — the same functions
-// the background thread calls — at the exact point where the race lives, and assert on the
-// file afterwards. It does not exist in a release build, and it is a no-op in any test that
-// has not registered a hook.
 thread_local! {
     static IMPORT_HOOK: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
 }

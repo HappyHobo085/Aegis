@@ -1,4 +1,3 @@
-// src/hooks/useNarrowViewport.ts
 import { useEffect, useState } from 'react';
 
 /** Width below which the desktop chrome switches to its compact (touch-adapted)
@@ -35,7 +34,6 @@ export function useNarrowViewport(): boolean {
 
   useEffect(() => {
     const root = document.documentElement;
-    // Never apply the desktop-compact class in the Android shell (it has its own layout).
     if (root.classList.contains('aegis-mobile')) return;
     root.classList.toggle('aegis-narrow', narrow);
     return () => root.classList.remove('aegis-narrow');

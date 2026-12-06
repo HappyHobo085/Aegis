@@ -1,4 +1,3 @@
-// src/components/NavControls.tsx
 import { ArrowLeft, ArrowRight, RotateCw, X, House } from 'lucide-react';
 import type { NavState } from '../../shared/types';
 

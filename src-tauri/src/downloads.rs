@@ -180,11 +180,6 @@ pub fn on_requested<R: Runtime>(
     destination: &mut PathBuf,
     private: bool,
 ) {
-    // Audit 7.6. The engine has already put ITS suggested name in `destination` (wry fills it
-    // from WebKit's `suggested_filename` / WebView2's `ResultFilePath`, i.e. Content-Disposition)
-    // and that used to be thrown away for the URL's last segment — so `…/dl?id=5` saved as
-    // `dl`. Prefer the engine's name, fall back to the URL; either way sanitise it, cap it and
-    // never overwrite an existing file.
     let suggested = destination
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -226,9 +221,6 @@ fn sanitize_filename(raw: &str) -> String {
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
-            // Unicode FORMAT characters: bidi overrides/isolates/marks (a right-to-left override
-            // makes `a\u{202E}fdp.exe` DISPLAY as `aexe.pdf`), zero-width and invisible joiners,
-            // and the BOM. None belongs in a file name; all can disguise one.
             '\u{00AD}'
             | '\u{061C}'
             | '\u{180E}'
@@ -314,20 +306,12 @@ fn push_row<R: Runtime>(
     private: bool,
 ) -> bool {
     if !should_record_download(private) {
-        // The file is saved normally; we just skip writing a downloads.json row so the
-        // download leaves no persistent trace.
         return false;
     }
 
     let url = url.to_string();
     let filename = filename.to_string();
     let save_path = save_path.to_string();
-    // The directory this file was ACTUALLY written to, recorded per row. See
-    // `trusted_download_path` for why a row cannot be validated against the current
-    // `downloadDir` setting alone. Derived from the caller's own path rather than
-    // passed in, so the two entry points (`on_requested` picks `dir(app).join(name)`,
-    // Android's `record_download_start` takes Kotlin's `getExternalFilesDir` path
-    // verbatim) cannot disagree about where the file went.
     let save_dir = Path::new(&save_path)
         .parent()
         .map(|d| d.to_string_lossy().to_string());
@@ -344,18 +328,13 @@ fn push_row<R: Runtime>(
             "totalBytes": 0,
             "startedAt": now
         });
-        // Only written when there IS a parent, so a bare filename leaves the field
-        // absent rather than writing an empty string that would fail canonicalisation
-        // for a different reason.
         if let Some(d) = &save_dir {
             item["saveDir"] = json!(d);
         }
         jsonstore::stamp_new(&mut item, app);
         items.push(item);
 
-        // Enforce maximum number of entries
         if items.len() > MAX_DOWNLOAD_ENTRIES {
-            // Remove the oldest entries (from the beginning)
             let excess = items.len() - MAX_DOWNLOAD_ENTRIES;
             items.drain(0..excess);
         }
@@ -403,8 +382,6 @@ pub fn record_download_start<R: Runtime>(
 pub fn on_finished<R: Runtime>(app: &AppHandle<R>, success: bool, url: Option<&str>) {
     let url = url.filter(|u| !u.is_empty());
     let changed = mutate(app, false, |items| {
-        // Prefer an exact url match, and among those the newest, so a restarted transfer of the
-        // same url still settles on the right row.
         if let Some(target) = url {
             if let Some(it) = items.iter_mut().rev().find(|it| {
                 !jsonstore::is_deleted(it) && it.get("url").and_then(Value::as_str) == Some(target)
@@ -412,13 +389,8 @@ pub fn on_finished<R: Runtime>(app: &AppHandle<R>, success: bool, url: Option<&s
                 finish_row(it, success, app);
                 return true;
             }
-            // A url that matches NO row is a download with no row of its own — a PRIVATE one
-            // (which deliberately records none) or one already removed. Falling through to "the
-            // newest in-progress row" marked someone else's download finished (audit 3.4).
             return false;
         }
-        // No url at all (an engine that does not report one): the newest in-progress row is
-        // the best guess there is.
         for it in items.iter_mut().rev() {
             if !jsonstore::is_deleted(it)
                 && it.get("state").and_then(Value::as_str) == Some("progressing")
@@ -449,11 +421,6 @@ fn finish_row<R: Runtime>(it: &mut Value, success: bool, app: &AppHandle<R>) {
 /// `history.rs`'s `recordVisit`; lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeDownloads_recordStart(
     mut env: jni::JNIEnv,
@@ -462,15 +429,11 @@ pub extern "system" fn Java_com_aegis_browser_NativeDownloads_recordStart(
     destination: jni::objects::JString,
     is_private: jni::sys::jboolean,
 ) {
-    // Read the JNI args into owned Strings FIRST: `JNIEnv` is `!UnwindSafe`, so it
-    // must stay outside the `ffi_guard` closure (see lib.rs::ffi_guard).
     let url: String = env.get_string(&url).map(|s| s.into()).unwrap_or_default();
     let destination: String = env
         .get_string(&destination)
         .map(|s| s.into())
         .unwrap_or_default();
-    // An empty url or destination is malformed. The row's whole purpose is to name the
-    // real path `openFile`/`showInFolder` will be handed, so there is nothing to record.
     if url.is_empty() || destination.is_empty() {
         return;
     }
@@ -496,10 +459,8 @@ pub extern "system" fn Java_com_aegis_browser_NativeDownloads_safeName(
     dir: jni::objects::JString,
     name: jni::objects::JString,
 ) -> jni::sys::jstring {
-    // Owned Strings first: `JNIEnv` is `!UnwindSafe`, so it stays outside `ffi_guard`.
     let dir: String = env.get_string(&dir).map(|s| s.into()).unwrap_or_default();
     let name: String = env.get_string(&name).map(|s| s.into()).unwrap_or_default();
-    // An empty answer tells Kotlin to fall back to its own flattened name.
     let text = crate::ffi_guard(|| android_safe_name(&dir, &name)).unwrap_or_default();
     crate::jni_string_or_empty(&mut env, &text)
 }
@@ -540,7 +501,6 @@ pub fn dispatch<R: Runtime>(
 
         "downloads.remove" | "downloads.cancel" => {
             let want = id();
-            // User-initiated → flush now so the removal hits disk immediately.
             mutate(app, true, |items| {
                 jsonstore::tombstone(
                     items,
@@ -552,7 +512,6 @@ pub fn dispatch<R: Runtime>(
         }
 
         "downloads.clear" => {
-            // Tombstone finished rows (completed/interrupted); keep in-progress live.
             mutate(app, true, |items| {
                 jsonstore::tombstone(
                     items,
@@ -572,9 +531,6 @@ pub fn dispatch<R: Runtime>(
                     "Downloaded file is missing or outside the downloads folder.".into(),
                 ));
             };
-            // `?` cannot be used here: `dispatch` returns `Option<Result<…>>`, so it
-            // would bind to the Option and turn a failed open into "channel unhandled".
-            // Map the open's error into the arm's answer explicitly.
             if let Err(e) = open(&p) {
                 return Some(Err(e));
             }
@@ -697,28 +653,6 @@ fn real_opener() -> Option<Opener> {
     OPENER.map(opener_for)
 }
 
-// A test-only override for the opener the dispatch arms use.
-//
-// Why this exists, in the order it was learned: `OPENER` is a `const` and every Linux
-// box has `xdg-open`, so without an override the arms could only ever answer `Ok` here
-// — a probe that made `dispatch` throw `open`'s error away produced NO red test at
-// all, which is how the arms were found to be unverified rather than verified.
-// Testing `open_with`'s arms directly did not close that gap, because the thing that
-// must not lie is the ARM, not the helper it calls.
-//
-// Why it is a CLOSURE and not a command name: the first version took `Option<&str>`
-// and the "control" assertion used the host's REAL opener, which meant every run of
-// the suite spawned `xdg-open` on a path under `/tmp/aegis-test-*`. On a box with no
-// file manager that answers with a GTK error dialog — the tests were popping error
-// windows on the developer's desktop, on a file the test itself had already deleted.
-// A test must not have that side effect, and the success path does not need a process
-// to be proven reachable: the closure stands in for one.
-//
-// Thread-local rather than a `static` because the crate's tests run in parallel
-// threads and one test's override must not be visible to another — and because
-// `test_support::with_tmp_app` already holds `test_support::LOCK`, so a global lock
-// here would deadlock rather than serialise. `None` inside the cell means "no
-// override", which is why the override is itself an `Option`.
 #[cfg(test)]
 std::thread_local! {
     static TEST_OPENER: std::cell::RefCell<Option<Option<Opener>>> =

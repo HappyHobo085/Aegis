@@ -91,7 +91,7 @@ pub fn mint(
     ttl_ms: i64,
     req: &RequestBinding,
 ) -> Result<(AuthToken, String), String> {
-    let sk = SigningKey::from_bytes(seed); // infallible
+    let sk = SigningKey::from_bytes(seed);
     let device_id = hex(&sk.verifying_key().to_bytes());
     let mut nonce = [0u8; 16];
     getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
@@ -158,7 +158,6 @@ mod tests {
     };
 
     fn seed() -> [u8; 32] {
-        // A fixed device signing seed (in production this is HKDF-derived).
         let mut s = [0u8; 32];
         for (i, b) in s.iter_mut().enumerate() {
             *b = i as u8;
@@ -170,7 +169,6 @@ mod tests {
     fn mint_then_verify_succeeds() {
         let (token, sig) = mint(&seed(), "acct-1", 1_000, DEFAULT_TTL_MS, &REQ).unwrap();
         assert!(verify(&token, &sig, 1_500, &REQ).is_ok());
-        // device_id is the hex public key for this seed.
         assert_eq!(token.device_id, device_id_for(&seed()));
     }
 
@@ -233,7 +231,6 @@ mod tests {
     #[test]
     fn tampering_breaks_the_signature() {
         let (mut token, sig) = mint(&seed(), "acct-1", 1_000, DEFAULT_TTL_MS, &REQ).unwrap();
-        // Mutate a signed field → signature no longer matches the canonical bytes.
         token.account_id = "acct-2".into();
         assert!(verify(&token, &sig, 1_500, &REQ).is_err());
     }
@@ -241,7 +238,6 @@ mod tests {
     #[test]
     fn wrong_key_is_rejected() {
         let (token, _sig) = mint(&seed(), "acct-1", 1_000, DEFAULT_TTL_MS, &REQ).unwrap();
-        // A signature from a different device key must not verify against this token's device_id.
         let mut other = seed();
         other[0] ^= 0xff;
         let (_t2, sig2) = mint(&other, "acct-1", 1_000, DEFAULT_TTL_MS, &REQ).unwrap();
@@ -251,7 +247,6 @@ mod tests {
     #[test]
     fn future_issued_token_is_rejected() {
         let (token, sig) = mint(&seed(), "acct-1", 1_000_000, DEFAULT_TTL_MS, &REQ).unwrap();
-        // "now" is well before issued_ms (beyond the skew allowance).
         assert!(verify(&token, &sig, 1_000, &REQ).is_err());
     }
 }

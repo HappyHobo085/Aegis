@@ -1,4 +1,3 @@
-// src/components/PermissionPromptDialog.tsx
 import { useId, useRef } from 'react';
 import type { PermissionDecision, PermissionPrompt, TabMeta, ViewId } from '../../shared/types';
 import { useDialog } from '../hooks/useDialog';
@@ -39,9 +38,7 @@ export function PermissionPromptDialog({
 }: PermissionPromptDialogProps) {
   useChromeSurface('permissionPrompt', true);
   const msgId = useId();
-  // Closing the dialog (Escape / focus-trap dismiss / scrim click) is treated as a Block.
   const deny = (): void => onResolve(prompt.requestId, 'deny');
-  // Land initial focus on the SAFE choice (Block) so a stray Enter can't grant access.
   const blockRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useDialog<HTMLDivElement>(deny, { initialFocus: blockRef });
 
@@ -53,7 +50,6 @@ export function PermissionPromptDialog({
         aria-modal="true"
         aria-describedby={msgId}
         className="permission-prompt"
-        // Clicks inside the card must not bubble to the scrim (which would deny).
         onClick={(e) => e.stopPropagation()}
       >
         <div id={msgId} className="permission-prompt__message">

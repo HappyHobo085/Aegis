@@ -185,7 +185,6 @@ fn selector_is_safe(selector: &str) -> bool {
     let mut chars = selector.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
-            // Escaped literal: the next char is data, whatever it is. Must exist.
             if chars.next().is_none() {
                 return false;
             }
@@ -210,9 +209,6 @@ fn build_rule(host: &str, selector: &str) -> Option<String> {
         return None;
     }
     let host = host.trim();
-    // An empty host means "scoped to nothing", which would emit a global `##sel`
-    // cosmetic rule — so its absence (an active tab with no http(s) host) refuses the rule
-    // rather than widening its scope.
     if host.is_empty() || !host.chars().all(is_host_char) {
         return None;
     }
@@ -357,32 +353,15 @@ pub fn on_picked<R: Runtime>(app: &AppHandle<R>, payload: &str) {
         return;
     };
     if !consume_session(nonce) {
-        // Not a sentinel this session minted: a page setting document.title
-        // itself, or a stale/expired session. Ignore it — do NOT clear the
-        // session, so a page spamming sentinels cannot cancel the user's pick.
         eprintln!("[aegis-picker] ignored sentinel with invalid session nonce");
         return;
     }
-    // The session is single-use, so a sentinel that MATCHED it has ended it, whatever the
-    // payload turns out to be. Reporting that HERE rather than on the success path is what
-    // makes the button honest: a duplicate rule, a malformed payload, an over-cap file and
-    // a failed write all return below WITHOUT emitting `picker.picked`, and in every one of
-    // them the page has already torn its own overlay down — so the toolbar button must stop
-    // claiming to be armed. Putting this after the success emit instead would leave it stuck
-    // on for exactly the cases that report nothing.
     emit_state(app, false);
     let parsed: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-    // A cancelled session — the user pressed Escape in the page — is a legitimate report,
-    // not a malformed one, so it is handled before `build_rule` rather than being left to
-    // fail as an empty selector. It writes nothing at all; the state report above is the
-    // whole of its effect.
     if parsed.get("cancelled").and_then(Value::as_bool) == Some(true) {
         return;
     }
     let selector = parsed.get("selector").and_then(Value::as_str).unwrap_or("");
-    // The rule's host is the ACTIVE TAB's, never the payload's: the payload is assembled by
-    // script running in the page's own JS world, so a page could otherwise get a cosmetic rule
-    // written for a DIFFERENT site (audit 4.8). The payload's `host` is ignored.
     let Some(host) = active_tab_host(app) else {
         eprintln!("[aegis-picker] rejected pick: the active tab has no http(s) host");
         return;
@@ -394,7 +373,7 @@ pub fn on_picked<R: Runtime>(app: &AppHandle<R>, payload: &str) {
     };
     let mut text = crate::customfilters::load(app);
     if text.lines().any(|l| l.trim() == rule) {
-        return; // already have this rule
+        return;
     }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -408,9 +387,6 @@ pub fn on_picked<R: Runtime>(app: &AppHandle<R>, payload: &str) {
     }
     text.push_str(&rule);
     text.push('\n');
-    // `write` reports whether the `.txt` landed, because the `picker.picked` event below is
-    // the UI's only signal that the pick was saved. Emitting it for a write that failed told
-    // the user their element was blocked when it is not.
     if let Err(e) = crate::customfilters::write(app, &text) {
         eprintln!("[aegis-picker] the rule was NOT saved ({e}); not reporting a pick");
         return;
@@ -440,12 +416,9 @@ fn active_tab_host<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 /// injection. The arms differ only in the engine's eval call; duplicated per channel they
 /// would drift, and the macOS one carries a `move`-closure requirement that is easy to get
 /// wrong on the second copy.
-#[allow(clippy::needless_return)] // a cfg arm's trailing `return` is the point of each block
+#[allow(clippy::needless_return)]
 fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
-    // `with_webview` takes an `FnOnce(..) + Send + 'static` closure, so every arm needs an
-    // OWNED copy: a borrow of this parameter would not outlive the call.
     let js = js.to_string();
-    // Linux: WebKitGTK evaluate_javascript (native, no async callback needed).
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::WebViewExt;
@@ -458,8 +431,6 @@ fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
         });
         return true;
     }
-    // Windows: WebView2 ExecuteScript (async, fire-and-forget — the sentinel
-    // is caught by DocumentTitleChanged in nav_url_win.rs).
     #[cfg(target_os = "windows")]
     {
         use webview2_com::ExecuteScriptCompletedHandler;
@@ -471,15 +442,12 @@ fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
                 Ok(c) => c,
                 Err(_) => return,
             };
-            // HSTRING implements Param<PCWSTR>, so we can pass it directly.
             let hstr = windows::core::HSTRING::from(js);
             let handler = ExecuteScriptCompletedHandler::create(Box::new(|_hr, _result| Ok(())));
             let _ = core.ExecuteScript(&hstr, &handler);
         });
         return true;
     }
-    // macOS: WKWebView evaluateJavaScript (async, fire-and-forget — the sentinel is caught
-    // by KVO on title in nav_url_mac.rs).
     #[cfg(target_os = "macos")]
     {
         use objc2::rc::Retained;
@@ -488,11 +456,6 @@ fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
         let Some(content) = crate::nav::active_webview(app) else {
             return false;
         };
-        // `move` is REQUIRED here, not stylistic: `with_webview` takes an
-        // `FnOnce(..) + Send + 'static` closure, and `NSString::from_str(&js)` only
-        // *borrows* `js`. Without `move` the closure captures `js` by reference and fails to
-        // compile with "closure may outlive the current function, but it borrows `js`". The
-        // owned copy above is what makes the same shape work in all three arms.
         let _ = content.with_webview(move |pw| {
             let ptr = pw.inner() as *mut WKWebView;
             if ptr.is_null() {
@@ -502,16 +465,12 @@ fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
             if let Some(webview) = unsafe { Retained::retain(ptr) } {
                 unsafe {
                     let js = NSString::from_str(&js);
-                    // No completion handler needed — the picker signals via
-                    // document.title, caught by the title KVO observer.
                     webview.evaluateJavaScript_completionHandler(&js, None);
                 }
             }
         });
         return true;
     }
-    // Fallback for unsupported platforms (e.g. Android): there is no content webview to
-    // inject into, so nothing is armed and nothing needs tearing down.
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (app, js);
@@ -521,18 +480,11 @@ fn inject<R: Runtime>(app: &AppHandle<R>, js: &str) -> bool {
 
 /// `picker.start`: mint a session, inject the overlay, and report whether it is armed.
 fn start<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
-    // Mint the session nonce BEFORE injecting, so the overlay we inject is provably the one
-    // holding it. Bail out rather than fall back to guessable randomness: an unguessable
-    // nonce is the entire security property here.
     let Some(nonce) = begin_session() else {
         eprintln!("[aegis-picker] refusing to start: no OS randomness for session nonce");
         return Ok(json!({ "ok": false, "active": false, "error": "no-randomness" }));
     };
     let armed = inject(app, &picker_js(&nonce));
-    // `active` is `armed`, never a literal `true`: with no content webview (Android) or no
-    // active tab the overlay was never injected, so reporting "armed" would be a button
-    // claiming a session that does not exist. The session is still minted above and expires
-    // on its own, because the nonce must exist before the injection is attempted.
     if armed {
         emit_state(app, true);
     }
@@ -546,9 +498,6 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
 /// (`if (window.__aegisPicking) return;`) made every later injection a silent no-op — so the
 /// button could arm the picker and never disarm it without reloading the page.
 fn stop<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
-    // Revoke FIRST. The nonce is already baked into the running overlay's closure, so
-    // clearing the session is what actually stops a sentinel that page might still fire;
-    // the injection only removes the listeners.
     clear_session();
     let injected = inject(app, STOP_JS);
     emit_state(app, false);

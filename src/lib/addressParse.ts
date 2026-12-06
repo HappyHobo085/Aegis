@@ -1,4 +1,3 @@
-// src/lib/addressParse.ts
 import { isAllowedNavigationUrl } from './schemes';
 
 export type AddressParseResult =
@@ -9,7 +8,6 @@ export type AddressParseResult =
   | { kind: 'noop' };
 
 function hasScheme(raw: string): boolean {
-  // A scheme per RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
   return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
 }
 
@@ -48,8 +46,6 @@ function looksLikeHostPort(raw: string): boolean {
   if (n < 1 || n > 65535) return false;
 
   if (raw.startsWith('[')) {
-    // A bracketed IPv6 literal, e.g. `[::1]:8080`. Rejected if the bracket is
-    // unbalanced or a second `[` appears, so `javascript:[1]` cannot pass.
     const close = raw.indexOf(']');
     if (close <= 1 || close > colon) return false;
     const inner = raw.slice(1, close);
@@ -57,7 +53,6 @@ function looksLikeHostPort(raw: string): boolean {
   }
 
   const host = raw.slice(0, colon);
-  // A path, query, fragment, userinfo or bracket in the host part is not a host.
   if (/[/?#@[\]]/.test(host)) return false;
   return host.includes('.') || host.toLowerCase() === 'localhost';
 }
@@ -75,9 +70,6 @@ function looksLikeHostPort(raw: string): boolean {
  * silently downgraded to cleartext.
  */
 function hostSchemeFor(rawHost: string): 'http://' | 'https://' {
-  // Callers pass either a bare host (`127.0.0.1`) or a `host:port` string, so
-  // the port is stripped before classifying — `localhost:8080` must be judged on
-  // `localhost`, not on the whole pair.
   const colon = rawHost.lastIndexOf(':');
   const bracketed = rawHost.startsWith('[');
   const host = bracketed ? rawHost.slice(1, rawHost.indexOf(']')) : rawHost.slice(0, colon);
@@ -116,9 +108,6 @@ export function addressParse(
     return { kind: 'reload' };
   }
 
-  // BEFORE the scheme test: `example.com:8080` matches the scheme regex, and
-  // `new URL` parses it as protocol `example.com:`, so the hasScheme branch
-  // below would reject a plainly-web address as a non-web scheme.
   if (hostPortUrl(trimmed) !== null) {
     const candidate = hostPortUrl(trimmed) as string;
     if (isAllowedNavigationUrl(candidate)) {
@@ -142,9 +131,6 @@ export function addressParse(
     return { kind: 'rejected', reason: 'That doesn’t look like a valid address.' };
   }
 
-  // An empty field must be a no-op, like every real browser — NOT a search for the empty
-  // string. Previously this fell through to the search template, so pressing Enter on a
-  // blank address bar navigated to `https://duckduckgo.com/?q=`.
   if (trimmed.length === 0) {
     return { kind: 'noop' };
   }
@@ -170,9 +156,6 @@ export function normalizeSavedUrl(raw: string): NormalizeSavedUrlResult {
     return { ok: false, reason: 'Enter a URL.' };
   }
 
-  // Same ordering rule as `addressParse`, and for the same reason: see
-  // `looksLikeHostPort`. Kept in lockstep deliberately — a typed address that
-  // navigates but will not save (or vice versa) is its own kind of confusion.
   if (hostPortUrl(trimmed) !== null) {
     const candidate = hostPortUrl(trimmed) as string;
     if (isAllowedNavigationUrl(candidate)) {

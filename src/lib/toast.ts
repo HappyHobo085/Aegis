@@ -1,4 +1,3 @@
-// src/lib/toast.ts
 type ToastKind = 'success' | 'error' | 'info';
 
 export interface ToastAction {
@@ -126,8 +125,6 @@ export function registerConfirmHandler(
  *  (delete/clear/forget) so the affirmative button is styled as dangerous. */
 export function confirm(message: string, opts: { destructive?: boolean } = {}): Promise<boolean> {
   if (confirmHandler) {
-    // Only forward the 2nd arg when set, so plain confirm(message) keeps its
-    // single-argument call shape.
     return opts.destructive !== undefined
       ? confirmHandler(message, opts.destructive)
       : confirmHandler(message);

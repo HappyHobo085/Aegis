@@ -1,57 +1,3 @@
-// src-tauri/src/sync_vault.rs — the bridge between `vault.rs` (domain) and `sync.rs` (engine).
-//
-// # What crosses the wire
-//
-// Only *sealed* records: `{uuid, updatedAt, nonce, ct}`, AEAD-sealed under the vault key. The
-// server and the transport layer never see a credential, and this module never decrypts a
-// credential either — it hands ciphertext to `sync.rs` and hands authenticated plaintext back
-// to `vault.rs`, which owns the key.
-//
-// # Why a "meta" namespace exists at all
-//
-// The vault key is `Argon2id(master_password, salt)`, and the salt is a *plaintext* field of
-// `vault.json` — a KDF salt is public by design, so there is nothing secret about it here. The
-// original cross-device failure was never "the salt leaks"; it was that **each device minted
-// its OWN random salt**, so every device derived a DIFFERENT key and no record could ever
-// cross. So we needed a way for a joining device to learn the account's one salt.
-//
-// The account publishes it as a single record in the `pwvault-meta` namespace, sealed under
-// `crypto::data_key(root, "pwvault-meta")` (i.e. the sync root, which we already have during a
-// sync pass). A joining device adopts it by re-sealing its own records under it — see
-// `vault::reseal_with_salt`. The KDF is deliberately UNCHANGED; only the salt's origin differs.
-//
-// The adopted salt is ALSO cached locally in `vault-sync.json`, which is what lets the two
-// halves meet without either blocking on the other:
-//
-//   * the sync pass has the root but NOT the master password  -> it can publish/adopt the salt
-//   * `vault.unlock` has the password but NOT the root        -> it can read the cached salt
-//
-// Unlock therefore never touches the network, and — importantly — removing the sync account
-// later can never brick the vault, because the salt it needs is already on local disk.
-//
-// The handshake has a THIRD step, and it is the one that is easy to leave out: the very first
-// device has nobody to adopt from, so it has to become the account's vault by publishing its
-// OWN salt — and publishing used to require already being the account's vault, which made the
-// whole feature unreachable on a cold install (a `syncVault` toggle that could never take
-// effect). `local_meta_record` therefore publishes a v1 vault's salt when the account has none
-// yet and the user has opted in, and `sync_vault_once` then stamps the file through
-// `vault::stamp_shared_salt` — which needs no password precisely because the salt did not
-// change. Joining devices still adopt the published salt at unlock, re-sealing for real.
-//
-// # Integrity
-//
-// A record arriving from a peer is only ever accepted after `vault::open_record` authenticates
-// it under the local key; anything that fails is counted as quarantined and never written.
-// That is what stops a peer (or a corrupted blob) from destroying a real local credential,
-// which the previous timestamp-only merge could do silently and permanently.
-//
-// This module used to carry a module-level `#![allow(dead_code)]`, with no comment saying
-// what it was for. It is gone, and it was not needed: `lib.rs` declares the module PRIVATE
-// (`mod sync_vault;`), so nothing in it is exported and rustc already treats every item as
-// dead-eligible on every crate type, `cdylib` included. A blanket allow here suppressed the
-// real diagnostics this platform is compiled to report, which is the opposite of what a
-// placeholder for "not wired up yet" should do.
-
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime};
@@ -139,16 +85,8 @@ pub fn read_for_sync<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
 fn local_meta_record<R: Runtime>(app: &AppHandle<R>, remote_published: bool) -> Option<Value> {
     let salt = vault::file_salt(&vault::read_file(app)?)?;
     if !vault::is_synced(app) && (remote_published || !vault_sync_opted_in(app)) {
-        // A v1 vault is this device's own, and it becomes the account's vault by PUBLISHING its
-        // salt. That step used to be unreachable: this function demanded `is_synced`, `is_synced`
-        // demanded an adopted salt, and a salt could only ever arrive from a published record —
-        // so on a cold install neither could ever happen and `syncVault` was dead on arrival.
-        // Publish only when the account has no salt yet and the user has actually opted the
-        // vault into sync; a joiner adopts, and a local-only vault is not ours to publish.
         return None;
     }
-    // Reuse the stamp we last published under whenever it still describes THIS salt, so a
-    // steady-state pass is a no-op on the server rather than a fresh winning write.
     let hlc = match (cached_salt(app), cached_hlc(app)) {
         (Some(cached_salt), Some(h)) if cached_salt == salt => h,
         _ => crate::sync_envelope::tick(META_NODE, crate::jsonstore::now_ms()),
@@ -176,15 +114,13 @@ pub(crate) fn try_adopt<R: Runtime>(app: &AppHandle<R>, password: &str) -> Resul
         return Ok(());
     }
     let Some(shared) = cached_salt(app) else {
-        return Ok(()); // no sync pass has run yet
+        return Ok(());
     };
     let Some(file) = vault::read_file(app) else {
         return Ok(());
     };
     let cur = vault::file_salt(&file);
     if cur.as_deref() == Some(shared.as_slice()) {
-        // Already on the shared salt. Still make sure the version is stamped, so
-        // `is_synced` (and therefore the UI) agrees.
         if vault::file_version(&file) < vault::KDF_V_SYNCED {
             adopt(app, password, &file, &shared)?;
         }
@@ -209,8 +145,6 @@ fn adopt<R: Runtime>(
     let p = vault::vault_path(app).ok_or("no app data dir")?;
     let txt = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
     crate::jsonstore::write_atomic(&p, txt.as_bytes()).map_err(|e| e.to_string())?;
-    // Repoint the live state (re-derives the key for the new salt) and flush the unchanged
-    // records under it, so memory and disk can never disagree about which salt is in force.
     vault::adopt_resealed(app, &next, password)?;
     set_cached_salt(app, shared, None)?;
     eprintln!(
@@ -255,8 +189,6 @@ pub fn is_sync_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     vault::unlocked_key(app).is_some()
 }
 
-// ─── The sync pass ──────────────────────────────────────────────────────────
-
 /// Pull → merge → push for the vault: the `pwvault-meta` namespace plus, when the vault is
 /// opted in, adopted and unlocked, the `pwvault` records themselves.
 ///
@@ -272,15 +204,6 @@ pub(crate) fn sync_vault_once<R: Runtime>(
     root: &crate::crypto::RootSecret,
     gen: u64,
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    // ── 1. The meta namespace ──────────────────────────────────────────────
-    // Always in flight when the account exists: this is how a device learns the shared salt, so
-    // it must work even while the vault is locked or opted out — otherwise a device could never
-    // learn it in the first place.
-    //
-    // `remote_published` is written by the merge below and read by the producer, which is safe
-    // only because `sync_ns` merges before it reads local records. `published` carries what THIS
-    // pass pushed when it was the device establishing the account's salt — nobody else will ever
-    // hand that device its own salt back, so it has to be cached from here.
     let remote_published = Mutex::new(false);
     let published: Mutex<Option<(Vec<u8>, crate::sync_envelope::Hlc)>> = Mutex::new(None);
     let meta_changed = crate::sync::sync_ns(
@@ -331,8 +254,6 @@ pub(crate) fn sync_vault_once<R: Runtime>(
                 if cached_salt(app).as_deref() == Some(salt.as_slice()) {
                     continue;
                 }
-                // Keep the remote's own HLC alongside the salt: re-publishing under it keeps our
-                // next push from out-ranking the copy we just accepted.
                 let hlc = crate::sync_envelope::from_value(r);
                 match set_cached_salt(app, &salt, hlc.as_ref()) {
                     Ok(()) => ch.push(META_UUID.to_string()),
@@ -344,11 +265,6 @@ pub(crate) fn sync_vault_once<R: Runtime>(
     )?;
     let mut changed = meta_changed;
 
-    // The publisher's half of the handshake. A completed meta pass leaves `cached_salt` holding
-    // the account's salt — from the merge above for a joiner, from the record just pushed for
-    // the device that established it — and when that salt is this vault's OWN, the vault IS the
-    // account's vault and its file version is the only thing left to fix. That is a no-op for a
-    // device whose salt is somebody else's, so it is safe to attempt unconditionally.
     if let Some((salt, hlc)) = published.into_inner().unwrap_or(None) {
         if let Err(e) = set_cached_salt(app, &salt, Some(&hlc)) {
             eprintln!("[aegis-vault] could not cache the published vault salt: {e}");
@@ -368,17 +284,10 @@ pub(crate) fn sync_vault_once<R: Runtime>(
         }
     }
 
-    // ── 2. The records themselves ──────────────────────────────────────────
-    // Only when the user opted in AND this device can actually read what it would be publishing
-    // (opted in + account on + adopted salt + unlocked). `is_sync_enabled` checks all of that.
     if !is_sync_enabled(app) {
         return Ok((changed, Vec::new()));
     }
 
-    // The transport layer is sealed under `data_key(root, "pwvault")` (so a device that has the
-    // root but not the vault salt cannot even unwrap the envelope), and the record inside is
-    // sealed under the vault key (so only a master password reveals a credential). Both layers
-    // are needed and they are different keys.
     let quarantined: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let record_changed = crate::sync::sync_ns(
         app,
@@ -396,10 +305,6 @@ pub(crate) fn sync_vault_once<R: Runtime>(
                 }
                 Ok(outcome.changed)
             }
-            // A locked/absent vault simply has nothing to merge, and that is not fatal: the rest
-            // of the pass (meta, other stores) must still complete. A merge that could not be
-            // SAVED is different — reporting it as "nothing changed" would mark the namespace
-            // synced, so it fails this namespace instead.
             Err(e) if vault::unlocked_key(app).is_none() => {
                 eprintln!("[aegis-vault] record merge skipped: {e}");
                 Ok(Vec::new())
@@ -471,14 +376,6 @@ fn read_for_sync_with_hlc<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
         })
         .collect()
 }
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
-//
-// These deliberately assert the OPPOSITE of the tests this module used to have. The old suite
-// pushed `nonce:"eeff", ct:"1122"` — ciphertext that cannot possibly authenticate — and then
-// REQUIRED it to overwrite a real credential, which is the data-loss bug itself. A test that
-// pins destructive behaviour is worse than no test, so each case below is about a record that
-// must NOT be allowed in, plus the one that legitimately must be.
 
 #[cfg(test)]
 mod tests {

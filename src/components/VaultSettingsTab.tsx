@@ -1,42 +1,22 @@
-// src/components/VaultSettingsTab.tsx
-//
-// The "Passwords" settings tab — Phase A+B password vault (credential manager
-// with autofill). Mirrors SyncSettingsTab.tsx's three-state structure + run/busy/error
-// helper pattern.
-//
-// Security:
-// - Master-password inputs are always type="password".
-// - New-entry password input is always type="password".
-// - Decrypted record passwords are masked by default; revealed only on demand per row.
-// - Nothing is written to localStorage / sessionStorage / IndexedDB / the URL.
-// - No credential values are logged.
 import { useEffect, useRef, useState } from 'react';
 import type { VaultRecord, VaultRecordInput } from '../../shared/types';
 import type { UseVault } from '../hooks/useVault';
 import { confirm, toast } from '../lib/toast';
 
 const CLIPBOARD_CLEAR_MS = 60_000;
-// ONE module-level clear timer, shared by every mount of this tab (audit 5.4). It is NOT
-// cancelled on unmount: the UI promises "clipboard clears in 60s", and the common case is
-// copying a password and closing Settings straight away — a per-mount timer cancelled on
-// unmount left the secret on the clipboard indefinitely. A newer copy (from any mount) resets
-// the clock, so an older timer never wipes a newer secret early (BUG F6).
 let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
 
 function armClipboardClear(): void {
   if (clipboardClearTimer !== null) clearTimeout(clipboardClearTimer);
   clipboardClearTimer = setTimeout(() => {
     clipboardClearTimer = null;
-    void navigator.clipboard.writeText('').catch(() => {
-      // Best-effort: clipboard may have been overwritten by user
-    });
+    void navigator.clipboard.writeText('').catch(() => {});
   }, CLIPBOARD_CLEAR_MS);
 }
 
 export function VaultSettingsTab({ vault }: { vault: UseVault }) {
   const { state } = vault;
 
-  // ---- shared async helper ----
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -52,33 +32,26 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
     }
   };
 
-  // ---- create-vault form state ----
   const [createPw, setCreatePw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [createMismatch, setCreateMismatch] = useState(false);
 
-  // ---- unlock form state ----
   const [unlockPw, setUnlockPw] = useState('');
   const [wrongPassword, setWrongPassword] = useState(false);
 
-  // ---- records list state ----
   const [records, setRecords] = useState<VaultRecord[]>([]);
   const [revealedUuids, setRevealedUuids] = useState<Set<string>>(new Set());
 
-  // ---- add-entry form state ----
   const [addSite, setAddSite] = useState('');
   const [addUsername, setAddUsername] = useState('');
   const [addPassword, setAddPassword] = useState('');
   const [addNotes, setAddNotes] = useState('');
 
-  // ---- search state ----
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Use a ref for vault to avoid stale closures while keeping stable deps
   const vaultRef = useRef(vault);
   vaultRef.current = vault;
 
-  // Load records on mount (or when state transitions to unlocked).
   useEffect(() => {
     if (!state.unlocked) {
       setRecords([]);
@@ -95,9 +68,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
     setRecords(updated);
   };
 
-  // ---------------------------------------------------------------------------
-  // STATE 1 — no vault yet
-  // ---------------------------------------------------------------------------
   if (!state.exists) {
     const handleCreate = () => {
       if (createPw !== confirmPw) {
@@ -178,9 +148,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // STATE 2 — vault exists but is locked
-  // ---------------------------------------------------------------------------
   if (!state.unlocked) {
     const handleUnlock = () => {
       setWrongPassword(false);
@@ -188,13 +155,10 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
         try {
           await vault.unlock(unlockPw);
           setUnlockPw('');
-          // list() is called by the unlocked useEffect once state.unlocked flips
-          // but also call it immediately in case the parent drives state externally
           const loaded = await vault.list();
           setRecords(loaded);
         } catch (e) {
           setWrongPassword(true);
-          // re-throw so run() captures it in its error state too
           throw e;
         }
       });
@@ -250,9 +214,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // STATE 3 — unlocked
-  // ---------------------------------------------------------------------------
   const toggleReveal = (uuid: string) => {
     setRevealedUuids((prev) => {
       const next = new Set(prev);
@@ -311,8 +272,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
       try {
         await navigator.clipboard.writeText(text);
         toast.success('Copied — clipboard clears in 60s');
-        // Armed even if the tab unmounted while the write was pending: the secret IS on the
-        // clipboard now, so it must still be wiped.
         armClipboardClear();
       } catch (e) {
         console.error('Clipboard copy failed:', e);
@@ -344,7 +303,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
           login forms for you yet &mdash; copying is the only way to use a saved password.
         </p>
 
-        {/* Sync status indicator */}
         <div className="vault-tab__sync" aria-label="Vault sync status">
           <span
             className={`vault-tab__sync-dot ${state.syncEnabled ? 'vault-tab__sync-dot--on' : 'vault-tab__sync-dot--off'}`}
@@ -374,7 +332,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
       <section className="settings-section" aria-label="Saved passwords">
         <h3 className="settings-section__title">Saved passwords</h3>
 
-        {/* Search */}
         <label className="settings-row">
           <span className="settings-row__label">Search</span>
           <input
@@ -395,10 +352,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
               const revealed = revealedUuids.has(r.uuid);
               return (
                 <li key={r.uuid} className="settings-list__row vault-row">
-                  {/* The site and username stack: a record row has to carry FOUR actions
-                      (show, copy password, copy username, delete), so at this panel width a
-                      single horizontal line wraps the actions onto a second row anyway.
-                      Stacking the identity above them keeps the actions on one tidy line. */}
                   <div className="vault-row__identity">
                     <span className="vault-row__site" title={r.site}>
                       {r.site}
@@ -450,7 +403,6 @@ export function VaultSettingsTab({ vault }: { vault: UseVault }) {
           </ul>
         )}
 
-        {/* Add entry form */}
         <details className="vault-tab__add">
           <summary>Add entry</summary>
           <div className="settings-row vault-tab__add-form">

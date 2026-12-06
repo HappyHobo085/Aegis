@@ -17,7 +17,6 @@ export function useHorizontalWheel<T extends HTMLElement>() {
   const cleanupRef = useRef<(() => void) | null>(null);
 
   return useCallback((node: T | null) => {
-    // Detach from any previous node first.
     if (cleanupRef.current) {
       cleanupRef.current();
       cleanupRef.current = null;
@@ -25,9 +24,8 @@ export function useHorizontalWheel<T extends HTMLElement>() {
     if (!node) return;
 
     const onWheel = (e: WheelEvent): void => {
-      // Respect intentional horizontal wheels (trackpads); only translate vertical ones.
       if (e.deltaY === 0) return;
-      if (node.scrollWidth <= node.clientWidth) return; // nothing to scroll
+      if (node.scrollWidth <= node.clientWidth) return;
       node.scrollLeft += e.deltaY;
       e.preventDefault();
     };

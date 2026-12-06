@@ -1,11 +1,3 @@
-// src/components/HttpsTab.tsx
-//
-// The "HTTPS" settings tab — one third of what used to be the single Security tab.
-// It carries ONLY the transport-security concern: the HTTPS-Only switch and the
-// per-site HTTP exception list. Each of the three tabs this split produced receives
-// just the props it reads; before the split all three rode one 14-field bundle, so
-// this panel was handed the fingerprint allowlist and the WebRTC exemption list,
-// neither of which it ever touched.
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../shared/types';
 
@@ -42,21 +34,6 @@ export function HttpsTab({ settings, update, listExceptions, removeException }: 
 
   return (
     <div className="settings-panel https-tab">
-      {/* HTTPS-Only is a DESKTOP control only, and this is the honest reason rather
-          than a hidden limitation: `gen/android/app/build.gradle.kts` sets
-          `usesCleartextTraffic=false` for RELEASE (true only for debug), so a
-          release build cannot load `http://` at all — the setting cannot be
-          turned OFF there, and a checkbox that cannot do anything is a control
-          that lies. Flipping the manifest instead would re-enable cleartext for
-          EVERY request, third-party ads and trackers included, which is a real
-          privacy regression on the platform that most needs the protection. The
-          upgrade in `MainActivity.secureUrl` still runs, so the feature is not
-          lost — it is unconditional. Gate on `.aegis-mobile`, the single signal
-          the rest of the chrome already uses for the Android shell (written once
-          in `ipcClient.ts` from the UA, read by `App.tsx` and
-          `useNarrowViewport`), and read it at RENDER time for the same reason
-          `App.tsx`'s `getIsMobile()` is a function: import order must not decide
-          whether the control appears. */}
       <section className="settings-section" aria-label="HTTPS-Only mode">
         <h3 className="settings-section__title">HTTPS-Only mode</h3>
         {isAndroid() ? (

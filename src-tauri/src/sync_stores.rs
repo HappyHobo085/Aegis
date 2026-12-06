@@ -10,16 +10,6 @@
 //!     replace when the remote HLC dominates (incl. flipping `deleted`), observe every
 //!     remote clock. Returns the changed uuids so the caller can emit a TARGETED
 //!     `sync.changed` (never a full reload). An allowlist merge also re-seeds the engine.
-// This whole module is the frozen contract the F2b (Phase 3) sync engine consumes; until
-// then nothing calls read_all/merge_into/SYNCABLE, which used to read as dead code and be
-// allowed for with a module-level `#![allow(dead_code)]` on the theory that "unused pub items
-// warn on the Android cdylib build, unlike the host rlib". That theory was false here: the
-// module is declared PRIVATE in `lib.rs` (`mod sync_stores;`), so nothing in it is exported
-// and rustc applies the same effective-visibility cap to a `staticlib`, a `cdylib` and an
-// `rlib` alike — a cdylib-only argument cannot apply to a private module, only to a
-// `pub mod`. The allow suppressed the real diagnostics it was never meant to stand in for,
-// and it is gone. "Not called yet" is a fact about the FROZEN contract, so it is recorded
-// here rather than silenced.
 
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
@@ -115,30 +105,21 @@ fn merge_records(
     let mut changed = Vec::new();
     for r in remote {
         let Some(ruuid) = crate::jsonstore::uuid_of(r) else {
-            continue; // a record without a uuid can't be merged
+            continue;
         };
         let Some(rhlc) = crate::sync_envelope::from_value(r) else {
-            continue; // nor one without a well-formed hlc
+            continue;
         };
         crate::sync_envelope::observe(node, now_ms, &rhlc);
-        // A stamp too far ahead would win LWW against every later local edit (audit 2.1).
         if !crate::sync_envelope::within_remote_skew(rhlc.wall_ms, now_ms) {
             eprintln!("[aegis-sync] deferring {ruuid}: its stamp is too far in the future");
             continue;
         }
-        // The merge identity is `uuid` (globally unique). The integer `id` is DEVICE-LOCAL
-        // (next_id = max+1), so two devices independently assign 1,2,3…; the renderer keys
-        // its mutations by `id`, so the merged array must stay id-unique or a `remove {id}`
-        // would hit the wrong record. We therefore preserve the LOCAL id on replace and
-        // re-key an inserted remote record to a fresh local id — ALWAYS, including when the
-        // remote record carries no `id` (allowlist rows are host-keyed, but a missing id is
-        // what made `remove`'s `Option` comparison match every row at once).
         match local
             .iter_mut()
             .find(|l| crate::jsonstore::uuid_of(l) == Some(ruuid))
         {
             Some(l) => {
-                // Replace only if the remote strictly dominates (or local lacks an hlc).
                 let remote_wins = crate::sync_envelope::from_value(l)
                     .map(|lh| rhlc > lh)
                     .unwrap_or(true);
@@ -146,33 +127,13 @@ fn merge_records(
                     let local_id = l.get("id").cloned();
                     *l = r.clone();
                     if let (Some(id), Some(obj)) = (local_id, l.as_object_mut()) {
-                        obj.insert("id".into(), id); // keep the device-local id
+                        obj.insert("id".into(), id);
                     }
                     changed.push(ruuid.to_string());
                 }
             }
             None => {
                 let mut incoming = r.clone();
-                // ALWAYS assign a device-local id — the previous `if incoming.get("id").is_some()`
-                // guard left a remotely-inserted record with NO id at all, and that is far worse
-                // than an id collision. The renderer keys every mutation by `id`, and
-                // `places::saved.remove` matched with `id_of(it) == id`, which compares
-                // `Option<i64>`s: a payload with a missing/non-integer `id` yields `None`, and
-                // `None == None` is true for EVERY id-less row. One such call therefore
-                // tombstoned the user's entire saved-pages list in a single pass — 104 records,
-                // one `wall_ms`, counters marching from the node's current value. The store is
-                // gone on every device the moment that propagates, because the tombstones sync.
-                // Assigning an id here closes the root cause (the renderer can no longer be
-                // handed a row whose `id` is `undefined`); the `None`-rejection in `places.rs`
-                // is the backstop that stops one bad payload from wiping a store.
-                //
-                // NOT `next_id_optimized`: that helper answers from a process-global cache keyed
-                // by store name and ignores the `items` argument entirely on a cache hit.
-                // `local` here is an in-memory Vec that never goes through `load`/`save`, so the
-                // cache still holds the value computed from the PRE-merge array for the whole
-                // loop — which handed two remote records arriving in one batch the SAME fresh
-                // id, so `remove {id}`/`update {id}` hit both. The O(n) scan sees each record as
-                // it is pushed, so consecutive inserts get consecutive ids.
                 let fresh = crate::jsonstore::next_id(&local);
                 if let Some(obj) = incoming.as_object_mut() {
                     obj.insert("id".into(), Value::from(fresh));
@@ -192,13 +153,6 @@ pub fn merge_into<R: Runtime>(
     name: &str,
     remote: &[Value],
 ) -> Result<Vec<String>, String> {
-    // Hold the per-store write lock across the WHOLE read-modify-write. This runs on the
-    // background sync thread and races the UI's own `places::dispatch` arms on the very
-    // same file (`favorites.json`, `saved.json`, …). Without the lock, a `favorites.add`
-    // that lands between our `read_all` and our `save` is silently overwritten — the user's
-    // just-made favorite disappears, and because `save` succeeded the file looks perfectly
-    // healthy so nothing reports the loss. `jsonstore::write_atomic` only guarantees that no
-    // individual WRITE is lost, never that a read-modify-write is atomic.
     crate::jsonstore::with_store_lock(name, || merge_into_locked(app, name, remote))
 }
 
@@ -211,27 +165,6 @@ fn merge_into_locked<R: Runtime>(
     let node = crate::sync_identity::node_id(app);
     let local = read_all(app, name);
     let (mut merged, changed) = merge_records(local, remote, &node, crate::jsonstore::now_ms());
-    // Which normalized keys this pass actually learned FROM A PEER — i.e. keys held by a row a
-    // remote record landed on. Captured before the dedup below appends its own losers, or the
-    // gate would be satisfied by the very act it guards.
-    //
-    // THIS GATE IS THE FIX for a silent data loss. `duplicate_losers` used to run
-    // unconditionally over the whole local array on every pass, including one where the server
-    // returned nothing. It groups LIVE rows by `normalize_url`, which drops the `#fragment` and
-    // any trailing slash, and `favorites.add` stored URLs verbatim with no dedup at all — so
-    // favoriting `https://x/p` from the address bar and `https://x/p#comments` from an in-page
-    // link created two rows that normalize alike. The next periodic pass (300 s by default)
-    // tombstoned one of them, the uuid went into `changed` so the tombstone was PUSHED, and the
-    // user's own bookmark vanished from `favorites.list` here and on every paired device. The
-    // comment below claimed "cross-device"; the code had no such condition. Requiring at least
-    // one member of the group to have come from a peer makes the claim true.
-    //
-    // Convergence is preserved: the tombstone is still a normal sync record, so a device that
-    // does collapse a peer-learned duplicate propagates the delete exactly as before. Two
-    // devices that each create the same pair locally now both keep both rows until one syncs —
-    // and then the receiving device sees both from a peer and collapses, which the origin then
-    // accepts. `places.rs`'s `favorites.add` refuses the near-duplicate at creation so that
-    // round trip is not needed in the first place.
     let peer_keys: std::collections::HashSet<String> = merged
         .iter()
         .filter(|r| {
@@ -239,10 +172,6 @@ fn merge_into_locked<R: Runtime>(
         })
         .filter_map(|r| dedup_key(r, key_field_for(name)))
         .collect();
-    // Collapse cross-device duplicates (same normalized url/host): tombstone the losers so the
-    // deletion converges across devices. Idempotent — tombstoned losers are skipped next pass.
-    // Gated on `peer_keys` — see above; a group nobody but this device ever contributed to is
-    // left alone.
     let losers: Vec<String> = duplicate_losers(&merged, key_field_for(name))
         .into_iter()
         .filter(|loser| {
@@ -270,20 +199,9 @@ fn merge_into_locked<R: Runtime>(
         }
     }
     if !changed.is_empty() {
-        // A failed write here is NOT cosmetic: `save` is the only thing that puts the merged
-        // rows on disk, and `jsonstore`'s cache is only refreshed after a successful
-        // `write_atomic`. So swallowing the error returned `Ok`-shaped success to the sync
-        // engine, which then reported the namespace as synced and cleared its dirty flag —
-        // while neither disk nor cache moved. The peer's rows would be re-fetched and
-        // re-merged every pass and never stick, with nothing anywhere reporting why. Unlike
-        // the local mutators (see `jsonstore::add_host`) there is no "the user watches the
-        // row" feedback path here at all — so the failure is RETURNED, and `sync_ns` fails the
-        // namespace pass before it can push, GC tombstones or emit `sync.changed` on top of
-        // rows that never reached disk.
         crate::jsonstore::save(app, name, &merged)
             .map_err(|e| format!("failed to persist merged {name} from sync: {e}"))?;
         if name == "allowlist" {
-            // The allowlist drives the engine policy → refresh the cache + engine.
             crate::adblock::seed_from_disk(app);
             crate::adblock_refresh::refresh(app);
         }
@@ -323,12 +241,6 @@ pub fn gc_tombstones<R: Runtime>(app: &AppHandle<R>, name: &str, now_ms: i64) ->
             if !crate::jsonstore::is_deleted(it) {
                 return true;
             }
-            // A tombstone with no parseable HLC is kept: we cannot prove it is old, and
-            // dropping an undatable one is exactly the silent-delete we are avoiding.
-            // NOTE: unreachable via this call path — `load_synced` above runs
-            // `ensure_sync_meta`, which stamps an HLC onto anything missing one. Defence in
-            // depth, kept deliberately; see `gc_keeps_a_tombstone_that_arrives_without_an_hlc`
-            // for the probe that proves it is not load-bearing.
             match crate::sync_envelope::from_value(it) {
                 Some(h) => h.wall_ms >= cutoff,
                 None => true,
@@ -337,8 +249,6 @@ pub fn gc_tombstones<R: Runtime>(app: &AppHandle<R>, name: &str, now_ms: i64) ->
         let reaped = before - items.len();
         if reaped > 0 {
             if let Err(e) = crate::jsonstore::save(app, name, &items) {
-                // Same reasoning as the merge's own save: swallowing this reports a clean
-                // namespace while nothing moved, and there is no user-visible surface here.
                 eprintln!("[aegis] failed to persist {name} tombstone GC: {e}");
                 return 0;
             }
@@ -368,9 +278,6 @@ fn dedup_key(rec: &Value, key_field: &str) -> Option<String> {
     } else {
         normalize_url(raw)
     };
-    // A record whose key normalizes to nothing (empty / "#" / "/" / whitespace) is
-    // unidentifiable — treat it like a missing key so distinct junk records never group
-    // together and get tombstoned.
     if key.is_empty() {
         None
     } else {
@@ -414,7 +321,6 @@ fn duplicate_losers(records: &[Value], key_field: &str) -> Vec<String> {
         if members.len() < 2 {
             continue;
         }
-        // Survivor = max by HLC; on an HLC tie the smaller uuid wins (so it ranks as "max").
         let survivor = members
             .iter()
             .enumerate()
@@ -503,8 +409,6 @@ mod tests {
     /// someone ever removes that uniqueness, this test's sibling below is what notices.
     #[test]
     fn duplicate_losers_is_independent_of_input_order() {
-        // Three distinct HLCs plus one that ties the first's HLC exactly, forcing the uuid
-        // tiebreak to decide — the exact path the audit said was order-dependent.
         let base = [
             drec("aaa", "http://x/p", "url", 10, false),
             drec("bbb", "http://x/p", "url", 20, false),
@@ -609,7 +513,7 @@ mod tests {
         ];
         let mut losers = duplicate_losers(&recs, "url");
         losers.sort();
-        assert_eq!(losers, vec!["a".to_string(), "b".to_string()]); // survivor = c
+        assert_eq!(losers, vec!["a".to_string(), "b".to_string()]);
     }
 
     #[test]
@@ -642,7 +546,6 @@ mod tests {
 
     #[test]
     fn dedup_skips_empty_normalized_keys() {
-        // empty / "#frag" / "/" all normalize to "" → unidentifiable → never grouped or deleted.
         let recs = vec![
             drec("a", "", "url", 10, false),
             drec("b", "#frag", "url", 20, false),
@@ -653,15 +556,12 @@ mod tests {
 
     #[test]
     fn dedup_node_decides_tie_before_uuid() {
-        // Equal wall_ms + counter but different node: the higher node wins (node is compared
-        // before the uuid fallback), regardless of which uuid is smaller.
         let recs = vec![
             json!({ "uuid": "aaa", "url": "http://x/p", "deleted": false,
                     "hlc": { "wall_ms": 10, "counter": 0, "node": "zzz" } }),
             json!({ "uuid": "zzz", "url": "http://x/p", "deleted": false,
                     "hlc": { "wall_ms": 10, "counter": 0, "node": "aaa" } }),
         ];
-        // node "zzz" > "aaa" → record "aaa" survives; "zzz" (smaller node) is the loser.
         assert_eq!(duplicate_losers(&recs, "url"), vec!["zzz".to_string()]);
     }
 
@@ -714,14 +614,9 @@ mod tests {
             )
             .expect("the simulated previous session's record must save");
 
-            // Exactly what `lib.rs`'s `setup()` runs at boot.
             crate::sync_stores::seed_hlc_clock(app);
 
             let t = crate::sync_envelope::tick("local", now);
-            // Compare the whole (wall, counter) pair: that is what `Hlc: Ord` — and therefore
-            // every LWW merge — orders on. Asserting on `wall_ms` alone would be both weaker
-            // (a tie on the wall decided by counter is a win) and, on a shared global clock
-            // another test already seeded, spuriously strict.
             let mine = (t.wall_ms, t.counter);
             let theirs = (ahead, 4u32);
             assert!(
@@ -770,7 +665,6 @@ mod tests {
                 .join("favorites.json");
             let before = std::fs::read_to_string(&favorites).expect("favorites.json exists");
 
-            // Far-future stamp, so any seeding path that ticks the clock would be visible.
             crate::jsonstore::save(
                 app,
                 "subs",
@@ -788,9 +682,6 @@ mod tests {
                 before,
                 "the HLC scan must be read-only: it writes nothing to any store"
             );
-            // `settings::sync_records` and `customfilters::sync_record` are the two readers that
-            // DO have side effects; assert the projection they would create is still absent, so
-            // the boot seed cannot have gone through either of them.
             let data = app.path().app_data_dir().expect("data dir");
             assert!(
                 !data.join("settings-sync.json").exists(),
@@ -814,7 +705,6 @@ mod tests {
     fn a_record_with_an_unreadable_hlc_does_not_stop_the_boot_scan() {
         crate::test_support::with_tmp_app(|app| {
             let now = crate::jsonstore::now_ms();
-            // One poisoned store (a counter no client can deserialize) and one good store.
             crate::jsonstore::save(
                 app,
                 "history",
@@ -849,7 +739,6 @@ mod tests {
 
     #[test]
     fn merge_replaces_only_when_remote_hlc_dominates() {
-        // Remote newer → replace (and the payload updates).
         let local = vec![rec("a", 1, false, "old")];
         let remote = vec![rec("a", 5, false, "new")];
         let (merged, changed) = merge_records(local, &remote, "n", 100);
@@ -859,7 +748,6 @@ mod tests {
             Some("new")
         );
 
-        // Older remote → ignored (no change).
         let local = vec![rec("a", 9, false, "keep")];
         let remote = vec![rec("a", 2, false, "stale")];
         let (merged, changed) = merge_records(local, &remote, "n", 100);
@@ -872,19 +760,16 @@ mod tests {
 
     #[test]
     fn merge_propagates_a_remote_tombstone_when_newer() {
-        // A newer remote tombstone deletes a live local record.
         let local = vec![rec("a", 1, false, "live")];
         let remote = vec![rec("a", 5, true, "live")];
         let (merged, changed) = merge_records(local, &remote, "n", 100);
         assert_eq!(changed, vec!["a".to_string()]);
         assert!(crate::jsonstore::is_deleted(&merged[0]));
-        // live() then hides it.
         assert!(crate::jsonstore::live(merged).is_empty());
     }
 
     #[test]
     fn merge_rekeys_an_inserted_remote_id_to_avoid_collision() {
-        // Both devices independently assigned id:1 to DIFFERENT records (different uuids).
         let local = vec![json!({
             "id": 1, "uuid": "local-uuid",
             "hlc": { "wall_ms": 1, "counter": 0, "node": "a" }, "deleted": false
@@ -896,7 +781,6 @@ mod tests {
         let (merged, changed) = merge_records(local, &remote, "n", 100);
         assert_eq!(changed, vec!["remote-uuid".to_string()]);
         assert_eq!(merged.len(), 2);
-        // The two records keep distinct ids so a renderer `remove {id}` can't hit both.
         let ids: Vec<i64> = merged
             .iter()
             .filter_map(|r| r.get("id").and_then(Value::as_i64))
@@ -967,7 +851,6 @@ mod tests {
     fn a_pulled_record_with_no_id_is_given_a_fresh_local_id() {
         use crate::test_support::with_tmp_app;
         with_tmp_app(|app| {
-            // A record exactly as the server hands it over: no `id` key at all.
             let remote = vec![json!({
                 "uuid": "remote-no-id",
                 "url": "https://no-id.test/",
@@ -988,7 +871,6 @@ mod tests {
 
     #[test]
     fn merge_preserves_local_id_on_replace() {
-        // Same uuid on both devices but different local ids; remote dominates by HLC.
         let local = vec![json!({
             "id": 7, "uuid": "u", "payload": "old",
             "hlc": { "wall_ms": 1, "counter": 0, "node": "a" }, "deleted": false
@@ -1014,15 +896,9 @@ mod tests {
         let local: Vec<Value> = vec![];
         let remote = vec![json!({ "payload": "no-meta" }), rec("ok", 1, false, "x")];
         let (merged, changed) = merge_records(local, &remote, "n", 100);
-        assert_eq!(changed, vec!["ok".to_string()]); // only the well-formed one
+        assert_eq!(changed, vec!["ok".to_string()]);
         assert_eq!(merged.len(), 1);
     }
-
-    // ---- local tombstone GC -------------------------------------------------
-    //
-    // The 2026-09-26 incident left 104 dead `saved` rows that would otherwise sit in every
-    // client's store forever. `gc_tombstones` is the reaper; these pin both halves of the
-    // safety rule — old tombstones go, and nothing that still carries information stays.
 
     /// Deliberately in the PAST relative to the real clock.
     ///
@@ -1071,10 +947,6 @@ mod tests {
 
     #[test]
     fn gc_keeps_a_tombstone_exactly_at_the_cutoff() {
-        // The retain test is `h.wall_ms >= cutoff`, so a tombstone landing exactly on the
-        // cutoff is KEPT. That is the conservative side: reaping it would need the horizon
-        // to be one millisecond larger, and a clock that reads a hair differently on two
-        // devices must not decide that a delete is old enough to forget.
         crate::test_support::with_tmp_app(|app| {
             let at_cutoff = json!({
                 "uuid": "dddd", "url": "https://d.test/",
@@ -1089,16 +961,6 @@ mod tests {
 
     #[test]
     fn gc_keeps_a_tombstone_that_arrives_without_an_hlc() {
-        // A record with no `hlc` is the case the `None =>` arm defends. It is NOT reachable
-        // through this entry point: `gc_tombstones` reads via `load_synced`, and
-        // `ensure_sync_meta` stamps a fresh HLC on anything missing one, so by the time the
-        // retain runs the record is datable and young. Probing `None => false` (i.e. reaping
-        // the undatable case) leaves this test GREEN — proof the arm is defence-in-depth
-        // rather than load-bearing, and that this test pins the *outcome* (a tombstone with
-        // no HLC of its own is kept) rather than that specific branch.
-        //
-        // The arm is kept anyway: it is one line, it is the safe direction, and a future
-        // change to the read path must not silently turn "undatable" into "delete".
         crate::test_support::with_tmp_app(|app| {
             let undatable = json!({
                 "uuid": "eeee", "url": "https://e.test/", "deleted": true,
@@ -1119,8 +981,6 @@ mod tests {
             });
             crate::jsonstore::save(app, "saved", &[old]).expect("seed the saved store");
             assert_eq!(gc_tombstones(app, "saved", NOW), 1);
-            // A second pass has nothing left to do and must not claim otherwise, otherwise the
-            // `[aegis-sync] reaped N` log line becomes a lie the user cannot act on.
             assert_eq!(gc_tombstones(app, "saved", NOW), 0);
             assert!(crate::jsonstore::load(app, "saved").is_empty());
         });
@@ -1132,21 +992,6 @@ mod tests {
         assert_eq!(key_field_for("favorites"), "url");
         assert_eq!(key_field_for("saved"), "url");
     }
-
-    // ── The near-duplicate gate ─────────────────────────────────────────────
-    //
-    // `duplicate_losers` itself is pure and convergent, and the cases above pin exactly that.
-    // What they CANNOT pin is *when* it is allowed to run — and the original defect lived
-    // entirely in that: it ran unconditionally over the whole local array on every pass,
-    // including one where the server returned nothing, so two rows a single device had created
-    // itself were collapsed and the tombstone pushed to every paired device.
-    //
-    // The rows below are seeded straight into the store rather than through `favorites.add`,
-    // deliberately: `favorites.add` now refuses to create the pair in the first place (see
-    // `places::tests::favorites_add_refuses_a_url_that_normalizes_onto_a_live_bookmark`), so a
-    // store that already holds one is the reachable state — an older build wrote them, a peer
-    // predates the fix, or the rows were restored from a backup. Seeding it is how the real
-    // state is expressed, not a shortcut around the channel under test.
 
     fn fav(uuid: &str, url: &str, wall: i64, node: &str) -> Value {
         json!({
@@ -1200,7 +1045,6 @@ mod tests {
                 "the pass deleted a bookmark the user created: {:?}",
                 after.iter().map(|r| r.get("url")).collect::<Vec<_>>()
             );
-            // Not just "still on disk": LIVE, i.e. `favorites.list` still shows it.
             assert!(after.iter().all(|r| !crate::jsonstore::is_deleted(r)));
         });
     }
@@ -1245,8 +1089,6 @@ mod tests {
             )
             .expect("seed the local row");
 
-            // The peer bookmarked the FRAGMENT form of the same page. Its stamp is newer, so
-            // it is the deterministic survivor and the local row is the loser.
             let remote = vec![json!({
                 "id": 1,
                 "name": "from a peer",

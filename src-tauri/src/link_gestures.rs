@@ -69,8 +69,6 @@ mod tests {
             "the layer must read the native window.open at document-start; the pop-under \
              guard replaces it and would otherwise swallow every Ctrl+click"
         );
-        // And it must NOT reinstall it — reinstalling would leave the page holding our
-        // wrapper instead of the guard, defeating the pop-under defence.
         assert!(
             !js.contains("window.open ="),
             "the layer must never reassign window.open: the pop-under guard's stub has to \
@@ -136,28 +134,20 @@ mod tests {
     #[test]
     fn the_gesture_never_navigates_this_tab_itself() {
         let js = script();
-        // Scoped to ASSIGNMENT (`location.href =`), not the bare property name: the layer
-        // legitimately READS `window.location.href` as the base for resolving a relative
-        // href. An earlier version of this assertion banned the bare name and would have
-        // failed on that correct read — which is the doc's own point about asserting the
-        // observable rather than the mechanism.
         assert!(
             !js.contains("location.href ="),
             "the layer must never ASSIGN location.href: a null window.open result is the \\
              SUCCESS case here, so a location fallback fires on every modifier-click and \\
              replaces the page behind the new tab"
         );
-        // And it must not navigate by any other spelling of the same move.
         assert!(
             !js.contains("location.assign(") && !js.contains("location.replace("),
             "location.assign/replace would navigate this tab the same way an assignment does"
         );
-        // And it must not branch on the open's return value at all.
         assert!(
             !js.contains("if (!opened)"),
             "the layer must not treat a null window.open result as a refusal — see the doc"
         );
-        // The request itself is unconditional: one call, no success check.
         assert!(
             js.contains("nativeOpen.call(window, url, '_blank', 'noopener');"),
             "the new tab is requested unconditionally"
@@ -194,7 +184,6 @@ mod tests {
     /// `farble` keeps its seed inside the closure).
     #[test]
     fn no_top_level_var_can_leak_the_captured_open() {
-        // The capture is inside the IIFE, and the only thing the IIFE publishes is MARK.
         assert_eq!(
             script().matches("var nativeOpen = window.open;").count(),
             1,

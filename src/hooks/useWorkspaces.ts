@@ -1,4 +1,3 @@
-// src/hooks/useWorkspaces.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Workspace, WorkspaceState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -32,10 +31,6 @@ export interface UseWorkspaces {
 export function useWorkspaces(): UseWorkspaces {
   const [state, setState] = useState<WorkspaceState>(EMPTY);
 
-  // Subscribe FIRST, then seed (see subscribeBeforeFetch.test.tsx): the subscription reaches the
-  // core through an async `listen()`, so seeding first loses any `workspace.state` emitted before
-  // the listener exists. And a seed that resolves AFTER an event must not overwrite it — the
-  // event is newer, so once one has arrived the seed is dropped.
   useEffect(() => {
     let active = true;
     let sawEvent = false;
@@ -47,8 +42,6 @@ export function useWorkspaces(): UseWorkspaces {
       .list()
       .then((ws: WorkspaceState) => {
         if (!active || sawEvent) return;
-        // `workspace.list` always replies with the full WorkspaceState (the Rust arm returns
-        // `workspace_state_value`), so no shape-sniffing is needed.
         setState({
           workspaces: ws.workspaces ?? [],
           activeWorkspaceId: ws.activeWorkspaceId ?? 'default',
@@ -61,15 +54,12 @@ export function useWorkspaces(): UseWorkspaces {
     };
   }, []);
 
-  // Stable refs so the callbacks never re-trigger effects
   const create = useCallback(async (name: string, color?: string) => {
     await aegis.workspace.create(name, color);
   }, []);
 
   const switchWs = useCallback(async (id: string) => {
     await aegis.workspace.switch(id);
-    // workspace.switch also triggers workspace.state + tabs.state events,
-    // so the state updates flow in naturally.
   }, []);
 
   const rename = useCallback(async (id: string, name: string) => {

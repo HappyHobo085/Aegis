@@ -1,13 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
-// Every full-window, content-hiding chrome surface (Settings, Downloads, dialogs,
-// error/crash, safety, permission prompt, favorites manager) registers itself here
-// while it is open. The compositor derives `fullOverlayActive` from this set, so
-// adding a new surface can NEVER forget to lower the content webview: a surface that
-// renders is a surface that is mounted, and a mounted surface registers. This replaces
-// the hand-maintained `||` union that used to live in App.tsx.
-
 interface SurfaceRegistry {
   register: (id: string) => void;
   unregister: (id: string) => void;
@@ -55,9 +48,6 @@ export function useChromeSurfaceRegistry(): SurfaceRegistry {
   return ctx;
 }
 
-// A stable no-op registry for components rendered outside the provider (unit tests,
-// Storybook, mobile shell). The functions are module-level constants so their
-// referential identity never changes — safe to pass to useEffect deps.
 const noopRegister = (_id: string): void => {};
 const noopUnregister = (_id: string): void => {};
 const EMPTY_SET: ReadonlySet<string> = new Set();

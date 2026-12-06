@@ -1,4 +1,3 @@
-// src/components/SettingsModal.tsx
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
@@ -28,15 +27,6 @@ import type { Settings } from '../../shared/types';
 import type { ProtectionSummary } from '../lib/protectionSummary';
 import type { AdblockState } from '../../shared/types';
 
-// These six tabs used to be `lazy(() => import(...))` behind a `<Suspense>` boundary, each its
-// own chunk loaded on first selection. That was dropped deliberately: with the React Compiler
-// enabled, a tab's FIRST mount suspended and then never re-rendered after the dynamic import
-// resolved, so the panel committed nothing and every element inside it stayed unreachable. That
-// broke 5 interaction specs outright and made a 6th (`vault.create.submit`) surface a
-// pre-existing first-mount ordering dependency. The tabs are small and the whole renderer is
-// ~114 KB gzipped against a 512 KB (non-blocking) CI threshold, so six extra eager chunks cost
-// little and buy a tab panel that is present the instant it is selected.
-
 export type SettingsTab =
   | 'appearance'
   | 'search'
@@ -47,10 +37,6 @@ export type SettingsTab =
   | 'allowlist'
   | 'downloads'
   | 'sitePermissions'
-  // `security` is the Security section's OVERVIEW. The id was deliberately kept (and only
-  // the label changed) so `openSettings('security')` — the padlock menu's "Privacy
-  // settings" in both shells — keeps landing on the protection summary with no call-site
-  // change. The three controls that used to share this tab now have their own ids.
   | 'security'
   | 'https'
   | 'webrtc'
@@ -115,8 +101,6 @@ export const TAB_GROUPS: SettingsGroup[] = [
   { title: 'Security', tabs: ['security', 'https', 'webrtc', 'fingerprint'] },
   { title: 'Blocking', tabs: ['filterLists', 'myFilters', 'allowlist'] },
   { title: 'Network', tabs: ['proxy', 'sync'] },
-  // Passwords live here rather than under Privacy: a credential store is not a privacy
-  // control, and leaving it filed under a privacy heading mislabels what it holds.
   { title: 'Data', tabs: ['downloads', 'data', 'vault'] },
 ];
 
@@ -161,7 +145,6 @@ export interface SettingsModalProps {
   initialTab?: SettingsTab;
   quickActions?: ReactNode;
 
-  // Light tabs — eagerly rendered, passed as ReactNode
   appearance: ReactNode;
   search: ReactNode;
   home: ReactNode;
@@ -171,7 +154,6 @@ export interface SettingsModalProps {
   sitePermissions: ReactNode;
   data: ReactNode;
 
-  // Data-driven tabs — need these props, rendered only when selected
   filterLists: FilterListsTabProps;
   myFilters: MyFiltersTabProps;
   security: SecurityTabProps;
@@ -235,8 +217,6 @@ export function SettingsModal({
     }
   }, [tab, visibleTabOrder]);
 
-  // Roving arrow-key navigation across the (grouped) tab rail. Up/Left and Down/Right
-  // move + activate the previous/next tab; Home/End jump to the ends.
   const tabRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
   const moveTab = (delta: number): void => {
     const order = visibleTabOrder.length > 0 ? visibleTabOrder : TAB_ORDER;
@@ -274,7 +254,6 @@ export function SettingsModal({
     }
   };
 
-  // Stable id pairs (tab control id + panel id) per section, for aria wiring.
   const appearanceTabId = useId();
   const searchTabId = useId();
   const homeTabId = useId();

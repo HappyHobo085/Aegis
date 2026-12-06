@@ -2,14 +2,6 @@
 //! The Tauri layer reads `default_uri()` and `bypass_hosts` to configure the content
 //! webview's proxy on every platform.
 
-// NOTE: this module used to carry a crate-wide `#![allow(dead_code)]` on the grounds that
-// "Tasks 2-6 consume this module; suppress dead-code warnings until they are wired in". They
-// are wired in — the dispatch arms, the boot seed and the per-platform `apply_to_tab` are all
-// live — so the suppression only served to hide genuinely unreachable items (a dead helper is
-// indistinguishable from a used one once the lint is off). It was removed; if a target-specific
-// build turns up something only one platform calls, that gets a narrow `#[cfg]` + `allow`
-// with a reason, not a blanket one.
-
 use serde_json::Value;
 use std::net::ToSocketAddrs;
 use std::sync::Mutex;
@@ -68,15 +60,12 @@ impl ProxyConfig {
             .unwrap_or("")
             .trim()
             .to_string();
-        // Blank (not keep) an invalid host: `is_active()` requires a non-empty host, so
-        // a bad value deactivates the proxy instead of being applied.
         let host = if is_valid_proxy_host(&host) {
             host
         } else {
             String::new()
         };
 
-        // Accept both integer and float JSON numbers; clamp to u16 range.
         let port_raw = v.get("port").and_then(|p| p.as_u64()).unwrap_or(0);
         let port: u16 = if (1..=65535).contains(&port_raw) {
             port_raw as u16
@@ -84,15 +73,6 @@ impl ProxyConfig {
             0
         };
 
-        // Canonical key is "bypassHosts" (array of strings) — matches settings.json default,
-        // state_json, and the TS ProxyConfig interface. The old "bypass" comma-string key is
-        // removed; all persisted data uses the array form via the serde rename above.
-        //
-        // Each entry is dropped unless it is a well-formed bypass token. These are joined
-        // with ';' into a single `--proxy-bypass-list=` switch, so an entry carrying a
-        // space, '=', a quote, or the ';' separator itself would split into extra switches
-        // or extra rules. `*` (e.g. `*.example.com`), `/` (CIDR), and `<local>` are all real
-        // Chromium bypass syntax and are allowed.
         let bypass_hosts = v
             .get("bypassHosts")
             .and_then(|b| b.as_array())
@@ -136,8 +116,6 @@ impl ProxyConfig {
     }
 }
 
-// ─── Input validation ────────────────────────────────────────────────────────
-
 /// True for a hostname/IP literal we are willing to interpolate into a proxy URI.
 ///
 /// The value reaches `default_uri()` and from there, on Windows, a Chromium/WebView2
@@ -177,10 +155,6 @@ fn is_valid_bypass_host(s: &str) -> bool {
                 )
         })
 }
-
-// ---------------------------------------------------------------------------
-// Tauri layer — Tasks 2-6 (managed state, IPC dispatch, apply stub, probe).
-// ---------------------------------------------------------------------------
 
 /// Managed proxy state. Seeded from `settings::proxy_config` at boot;
 /// updated on `proxy.setConfig` / `proxy.clear`.
@@ -248,15 +222,8 @@ pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let cfg = current(app);
     #[cfg(target_os = "linux")]
     crate::linux_layout::apply_proxy_label(app, &crate::nav::content_label(id), &cfg);
-    // macOS: documented no-op — direct connection. Network.framework binding deferred
-    // to a Mac-developer follow-up; see the doc-comment above (the original
-    // implementation guide was deleted in commit 58d2c4b and is not recoverable).
     #[cfg(target_os = "macos")]
     let _ = (id, cfg);
-    // Windows: spawn-time only (see doc-comment above).
-    // Android: proxy is applied via the AegisAndroid bridge + ProxyController at boot
-    // and on every proxy.setConfig / proxy.clear call via apply() → note_config().
-    // Neither platform has a live per-tab setter here.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = (id, cfg);
 }
@@ -311,11 +278,6 @@ pub fn note_config(cfg: &ProxyConfig) {
 /// boundary causes SIGABRT (see the Android JNI crash gotcha in the project memory).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeProxy_proxyConfig<'a>(
     env: jni::JNIEnv<'a>,
@@ -352,18 +314,6 @@ pub fn dispatch<R: Runtime>(
             } else {
                 ProxyConfig::from_value(payload.get("config").unwrap_or(&Value::Null))
             };
-            // Persist into settings.json's `proxy` key (exported/imported with data.export)
-            // through the SHARED local-edit region rather than a private load-mutate-write.
-            // That buys this arm three things it did not have:
-            //   * the settings store lock, so a concurrent settings form save, the sync
-            //     worker's `merge_remote`, or a `data.import` cannot revert the proxy write;
-            //   * `validate_setting`, so a non-object `proxy` is refused rather than stored;
-            //   * a per-key sync projection record, so the config reaches the user's other
-            //     paired devices like every other non-local-only setting.
-            // And a failed write comes back as `Err`: Tauri does not `catch_unwind` a command
-            // body, so the `.expect` this replaced aborted the process (a full disk, a
-            // read-only mount, or a directory at settings.json — reachable from the Apply,
-            // Turn-off and Test buttons in `ProxySettingsTab.tsx`).
             let cfg_value = serde_json::to_value(&cfg).unwrap_or(Value::Null);
             if let Err(e) = crate::settings::apply_local(
                 app,
@@ -455,7 +405,6 @@ fn await_probe<T: Send + 'static>(
 ) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // A send failure just means the caller already hit its budget.
         let _ = tx.send(work());
     });
     rx.recv_timeout(budget).ok()
@@ -507,11 +456,9 @@ mod tests {
         assert_eq!(c.scheme, "socks5");
         assert_eq!(c.host, "10.0.0.9");
         assert_eq!(c.port, 1080);
-        // Missing object → all defaults, OFF.
         let d = ProxyConfig::from_value(&serde_json::json!({}));
         assert_eq!(d.mode, "off");
         assert!(!d.is_active());
-        // Out-of-range / zero port on an ON config → not active (won't be applied).
         let bad = ProxyConfig::from_value(
             &serde_json::json!({ "mode": "proxy", "host": "h", "port": 0 }),
         );
@@ -570,23 +517,18 @@ mod tests {
         );
     }
 
-    // Additional coverage beyond the brief's required cases.
-
     #[test]
     fn port_boundary_values() {
-        // Port 1 is valid.
         let c = ProxyConfig::from_value(
             &serde_json::json!({ "mode": "proxy", "scheme": "http", "host": "h", "port": 1 }),
         );
         assert!(c.is_active());
         assert_eq!(c.port, 1);
-        // Port 65535 is valid.
         let c = ProxyConfig::from_value(
             &serde_json::json!({ "mode": "proxy", "scheme": "http", "host": "h", "port": 65535 }),
         );
         assert!(c.is_active());
         assert_eq!(c.port, 65535);
-        // Port 65536 is out of range → stored as 0 → not active.
         let c = ProxyConfig::from_value(
             &serde_json::json!({ "mode": "proxy", "scheme": "http", "host": "h", "port": 65536 }),
         );
@@ -596,7 +538,6 @@ mod tests {
 
     #[test]
     fn bypass_parsing_splits_and_trims() {
-        // Canonical form: "bypassHosts" as a JSON array of strings.
         let v = serde_json::json!({
             "mode": "proxy", "scheme": "http", "host": "h", "port": 8080,
             "bypassHosts": ["localhost", " 127.0.0.1 ", "::1", "", "internal.corp"]
@@ -629,9 +570,7 @@ mod tests {
             port: 3128,
             bypass_hosts: vec!["localhost".into(), "192.168.0.0/24".into(), "*.corp".into()],
         };
-        // Simulate what proxy.setConfig does: serialize to Value (written to settings.json).
         let serialized = serde_json::to_value(&original).expect("serialize");
-        // Confirm the key is "bypassHosts", not "bypass_hosts" or "bypass".
         assert!(
             serialized.get("bypassHosts").is_some(),
             "serde must write 'bypassHosts' key, got: {serialized}"
@@ -640,7 +579,6 @@ mod tests {
             serialized.get("bypass_hosts").is_none(),
             "serde must NOT write 'bypass_hosts'"
         );
-        // Simulate what proxy_config + from_value does at boot: deserialize back.
         let reloaded = ProxyConfig::from_value(&serialized);
         assert_eq!(
             reloaded.bypass_hosts, original.bypass_hosts,
@@ -697,7 +635,6 @@ mod tests {
 
     #[test]
     fn test_connection_unreachable() {
-        // Bind briefly to get a free port, then drop so it's closed.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -726,14 +663,6 @@ mod tests {
         assert_eq!(result.get("ok").and_then(|v| v.as_bool()), Some(false));
     }
 
-    // ── The UI thread must not be hostage to the resolver ────────────────────
-    //
-    // `test_connection` calls `to_socket_addrs()`, which has no timeout of its own. Because
-    // `ipc` is a synchronous command these run on the UI thread, so an unbounded lookup
-    // froze the whole window. `await_probe` is the seam that makes that wait bounded, and
-    // the work is injected here so the timing is deterministic rather than dependent on a
-    // real resolver.
-
     #[test]
     fn a_probe_that_finishes_in_time_returns_its_value() {
         let got = await_probe(|| 41u32 + 1, Duration::from_secs(30));
@@ -742,8 +671,6 @@ mod tests {
 
     #[test]
     fn a_probe_that_overruns_its_budget_is_dropped_rather_than_waited_on() {
-        // 500 ms of work against a 20 ms budget: the slow direction, so this is the case that
-        // reproduces the freeze (a fast probe would pass even if the budget were ignored).
         let started = std::time::Instant::now();
         let got = await_probe(
             || {
@@ -753,7 +680,6 @@ mod tests {
             Duration::from_millis(20),
         );
         assert_eq!(got, None);
-        // The point of the fix: the CALLER is released at the budget, not at 500 ms.
         assert!(
             started.elapsed() < Duration::from_millis(400),
             "await_probe blocked for {:?}, so the UI thread would still be frozen",
@@ -763,10 +689,6 @@ mod tests {
 
     #[test]
     fn a_timed_out_probe_reports_a_distinct_error_not_a_bare_failure() {
-        // A slow probe that would otherwise report "Connection refused": the bounded entry
-        // point must report the TIMEOUT instead. This is the decisive guard — the timing test
-        // above proves only that the wait RETURNS, not that the probe's own diagnosis is
-        // discarded rather than passed off as the answer.
         let out = test_connection_within(
             || {
                 std::thread::sleep(Duration::from_millis(400));
@@ -791,8 +713,6 @@ mod tests {
 
     #[test]
     fn the_budget_outlasts_the_connect_timeout_but_stays_short() {
-        // A budget at or below `test_connection`'s own 3 s connect timeout would report
-        // "timed out" for a proxy that is merely slow, which is a worse lie than a long wait.
         assert!(
             PROBE_BUDGET > Duration::from_secs(3),
             "budget must outlast the probe's 3s connect timeout"
@@ -815,8 +735,6 @@ mod tests {
             port,
             bypass_hosts: vec![],
         };
-        // End to end through the worker thread — the reachable path must not be broken by
-        // the very change that rescues the slow one.
         let result = test_connection_bounded(cfg);
         assert_eq!(result.get("ok").and_then(|v| v.as_bool()), Some(true));
         assert!(result.get("latencyMs").is_some());
@@ -844,12 +762,6 @@ mod tests {
             assert!(out.get("latencyMs").is_some());
         });
     }
-    // ── Host / bypass validation (command-line injection) ────────────────────
-    //
-    // A proxy host is interpolated into ` --proxy-server={uri}` inside Chromium's
-    // `additional_browser_args` on Windows, and bypass entries are joined with ';' into
-    // ` --proxy-bypass-list=`. Both are command lines, so a stray space turns the rest
-    // of the value into extra browser switches. These pin the fix at the parse point.
 
     #[test]
     fn accepts_ordinary_hosts() {
@@ -919,7 +831,6 @@ mod tests {
             ],
             "real bypass tokens survive; anything with a space or a ';' is dropped"
         );
-        // The whole joined list must still be a single, space-free argument.
         let joined = c.bypass_hosts.join(";");
         assert!(
             !joined.contains(' '),
@@ -927,15 +838,6 @@ mod tests {
         );
         assert!(!joined.contains(';') || joined.matches(';').count() == 4);
     }
-
-    // ── `proxy.setConfig` / `proxy.clear` persistence ─────────────────────────
-    //
-    // The arm used to do its own `load` -> mutate -> `write` of the whole settings snapshot,
-    // outside the store lock, with no sync projection record, and ending in
-    // `settings::write(app, &s).expect("settings fixture write")` — a TEST-FIXTURE panic
-    // message left behind when the call site was mechanically converted when `settings::write`
-    // was flipped to `Result`. These four pin the replacement: route through
-    // `settings::apply_local`, the one documented locked local-edit region.
 
     /// The regression: a settings write that cannot land used to panic.
     ///
@@ -961,7 +863,6 @@ mod tests {
                                      "host": "127.0.0.1", "port": 8080 } }),
             )
             .expect("proxy.setConfig must be owned by this module");
-            // Unblock before asserting so a failure cannot leak the blocking directory.
             crate::test_support::unblock_store_file(&blocked);
 
             let err = out.expect_err(

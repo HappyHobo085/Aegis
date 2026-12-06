@@ -38,7 +38,7 @@ pub fn init_session_salt() {
             Ok(()) => {}
             Err(e) => {
                 eprintln!("[farble] Warning: getrandom failed with {e}, using fallback randomness");
-                rand::fill(&mut b); // the thread-local CSPRNG
+                rand::fill(&mut b);
             }
         }
         b
@@ -54,7 +54,7 @@ fn salt() -> [u8; 32] {
             Ok(()) => {}
             Err(e) => {
                 eprintln!("[farble] Warning: getrandom failed with {e}, using fallback randomness");
-                rand::fill(&mut b); // the thread-local CSPRNG
+                rand::fill(&mut b);
             }
         }
         b
@@ -106,10 +106,8 @@ pub fn shim_for(level: &str, host_allowlisted: bool) -> String {
     let js = match level {
         "standard" => STANDARD_JS,
         "strict" => STRICT_JS,
-        _ => return String::new(), // "off" or any unrecognised level → no interference
+        _ => return String::new(),
     };
-    // Substitute the placeholder with the real seed inside the IIFE argument.
-    // The emitted script has NO top-level var and NO window.* seed assignment.
     js.replace("'__AEGIS_FARBLE_SEED__'", &format!("'{}'", seed_hex()))
 }
 
@@ -204,30 +202,19 @@ pub fn android_host_allowlisted(host: &str) -> bool {
 /// Returns null jstring on failure (Kotlin skips registration).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeFarble_farbleScript<'a>(
     mut env: jni::JNIEnv<'a>,
     _this: jni::objects::JObject<'a>,
     host: jni::objects::JString<'a>,
 ) -> jni::sys::jstring {
-    // Defensive catch_unwind: any panic (including the HKDF expand expect in
-    // public_seed(), however unreachable at 16-byte output) must not unwind
-    // across the FFI boundary into Java — that is UB. `env` is kept OUTSIDE the
-    // closure because JNIEnv is !UnwindSafe; only UnwindSafe types (String) cross.
     let host_str: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default();
     let result = std::panic::catch_unwind(|| {
-        // Clamp the stored level: only "standard" and "strict" are valid; anything else → off.
         let raw = android_level();
         let clamped = match raw.as_str() {
             "standard" | "strict" => raw.as_str(),
             _ => "off",
         };
-        // Check the per-site fp-allowlist: an allowlisted host gets no shim (fail-open).
         shim_for(clamped, android_host_allowlisted(&host_str))
     });
     match result {
@@ -238,8 +225,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeFarble_farbleScript<'a>(
         Err(_) => std::ptr::null_mut(),
     }
 }
-
-// ── Per-site farble allowlist (fp-allowlist syncable store) ───────────────────────────────
 
 /// The in-memory farble allowlist cache.
 #[derive(Default)]
@@ -339,8 +324,6 @@ fn reseed_fp_inner<R: Runtime>(app: &AppHandle<R>) {
     if let Some(s) = app.try_state::<FarbleState>() {
         s.0.lock().unwrap_or_else(|e| e.into_inner()).allowlist = hosts.clone();
     }
-    // Android: mirror into the JNI-global so the per-tab farble getter can
-    // check whether a host is allowlisted (no AppHandle on the JNI thread).
     #[cfg(target_os = "android")]
     note_fp_allowlist(&hosts);
 }
@@ -396,12 +379,10 @@ pub fn dispatch<R: Runtime>(
                 .map(normalize_fp_host)
                 .unwrap_or_default();
             if !host.is_empty() {
-                // Propagate a failed write instead of reporting a success that never landed —
-                // a farbling escape hatch the user just removed must not silently come back.
                 let saved = if load_fp_allowlist_hosts(app).iter().any(|h| h == &host) {
-                    remove_every_fp_spelling(app, &host) // toggle off
+                    remove_every_fp_spelling(app, &host)
                 } else {
-                    add_fp_host(app, &host) // toggle on
+                    add_fp_host(app, &host)
                 };
                 if let Err(e) = saved {
                     return Some(Err(e));
@@ -441,20 +422,14 @@ pub fn dispatch<R: Runtime>(
     }
 }
 
-// The shipped standard shim JS, single-sourced so the vitest runtime test
-// (src/lib/farbleShim.test.ts) executes the EXACT bytes shipped here.
 const STANDARD_JS: &str = include_str!("farble.standard.js");
 
-// The shipped strict shim JS — extends standard with WebGL fingerprint perturbation.
-// Single-sourced so the vitest runtime test executes the exact shipped bytes.
 const STRICT_JS: &str = include_str!("farble.strict.js");
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Helper: derive a seed from an explicit salt (bypasses the OnceLock so tests are
-    // independent of each other's salt state).
     fn derive_seed_from(salt: &[u8; 32]) -> [u8; 16] {
         let mut out = [0u8; 16];
         Hkdf::<Sha256>::new(None, salt)
@@ -463,20 +438,14 @@ mod tests {
         out
     }
 
-    // ── T1: init_session_salt is idempotent and salt is non-zero ──────────────────────────
     #[test]
     fn init_is_idempotent_and_salt_is_non_zero() {
-        // May or may not be the first call in this test binary — both cases must be safe.
         init_session_salt();
-        init_session_salt(); // second call must be a no-op, not a panic
+        init_session_salt();
         let s = salt();
-        // A CSPRNG-filled 32-byte array is overwhelmingly non-zero; a zero salt would only
-        // occur on a catastrophically broken RNG (in which case farbling degrades gracefully).
-        // We assert non-zero as a sanity check that getrandom actually ran.
         assert_ne!(s, [0u8; 32], "salt should be non-zero after init");
     }
 
-    // ── T2: public_seed() is deterministic for a given salt and is exactly 16 bytes ───────
     #[test]
     fn seed_is_deterministic_and_16_bytes() {
         let salt_a = [0x42u8; 32];
@@ -486,7 +455,6 @@ mod tests {
         assert_eq!(seed1.len(), 16);
     }
 
-    // ── T3: public_seed differs for two different salts ───────────────────────────────────
     #[test]
     fn different_salts_produce_different_seeds() {
         let salt_a = [0x11u8; 32];
@@ -496,14 +464,10 @@ mod tests {
         assert_ne!(seed_a, seed_b, "different salts must yield different seeds");
     }
 
-    // ── T4: one-way assertion — seed is NOT a copy/slice of the salt ──────────────────────
-    // This proves the exposed value is a derived HKDF output, not the raw secret.
-    // If someone replaced HKDF with `salt[..16]` this test would catch it immediately.
     #[test]
     fn seed_is_not_a_slice_of_the_salt() {
         let known_salt = [0xABu8; 32];
         let seed = derive_seed_from(&known_salt);
-        // The seed must NOT be the first 16 bytes of the salt.
         assert_ne!(
             &seed[..],
             &known_salt[..16],
@@ -511,10 +475,8 @@ mod tests {
         );
     }
 
-    // ── T5: seed_hex() produces 32 lowercase hex chars ───────────────────────────────────
     #[test]
     fn seed_hex_is_32_hex_chars() {
-        // Call public_seed() / seed_hex() via the OnceLock path (session salt).
         let h = seed_hex();
         assert_eq!(h.len(), 32, "16 bytes hex-encoded = 32 chars");
         assert!(
@@ -523,53 +485,29 @@ mod tests {
         );
     }
 
-    // ── T6: salt-never-persisted structural check ─────────────────────────────────────────
-    // The session salt is held in a `OnceLock<[u8;32]>` — a plain byte array with NO
-    // serde::Serialize impl, so it cannot be accidentally written to disk via serde_json
-    // or any other serialization path. This test documents + guards that property by
-    // verifying the type has no Serialize impl (compile-time via trait-bound absence).
-    // The negative: if `[u8;32]` were wrapped in a serializable struct, the test below
-    // would need to change — making the regression visible.
     #[test]
     fn salt_bytes_are_not_serializable_to_json() {
-        // `serde_json::to_string` on a plain `[u8; 32]` DOES work (serde treats it as an
-        // array of u8 numbers), so the guarantee is STRUCTURAL: the salt is NEVER passed
-        // to any serde call. We assert here that the OnceLock's contained value is the
-        // primitive type `[u8; 32]` (not a wrapper struct with Serialize), confirming that
-        // any future accidental `#[derive(Serialize)]` wrapper would require a code change
-        // that reviewers can catch.
-        //
-        // The real enforcement is: grep the module for "serde", "Serialize", "to_string",
-        // "jsonstore" — none appear. The OnceLock is module-private; `salt()` returns a
-        // value copy (not a reference), so callers can't store it through any serde path
-        // without an explicit conversion.
         let s: [u8; 32] = salt();
-        // Just touching the value; the assertion is that we got here without any persist call.
         assert_eq!(s.len(), 32);
     }
 
-    // ── T7: level() reader returns "off" by default and the stored value when set ──────────
     #[test]
     fn level_returns_default_and_stored_value() {
         use crate::test_support::with_tmp_app;
         use serde_json::json;
-        // Default: no stored setting → "off".
         with_tmp_app(|app| {
             assert_eq!(super::level(app), "off");
         });
-        // After writing "standard": returns "standard".
         with_tmp_app(|app| {
             crate::settings::write(app, &json!({"antiFingerprint": "standard"}))
                 .expect("settings fixture write");
             assert_eq!(super::level(app), "standard");
         });
-        // After writing "strict": returns "strict".
         with_tmp_app(|app| {
             crate::settings::write(app, &json!({"antiFingerprint": "strict"}))
                 .expect("settings fixture write");
             assert_eq!(super::level(app), "strict");
         });
-        // Unknown stored value is clamped to "off".
         with_tmp_app(|app| {
             crate::settings::write(app, &json!({"antiFingerprint": "bogus"}))
                 .expect("settings fixture write");
@@ -577,36 +515,27 @@ mod tests {
         });
     }
 
-    // ── T8: shim_for emits the right artifact per level ───────────────────────────────────
     #[test]
     fn shim_for_emits_the_right_artifact_per_level() {
-        // off / unknown / allowlisted → no interference.
         assert_eq!(shim_for("off", false), "");
         assert_eq!(shim_for("nonsense", false), "");
-        assert_eq!(shim_for("standard", true), ""); // allowlisted host
+        assert_eq!(shim_for("standard", true), "");
         assert_eq!(shim_for("strict", true), "");
 
-        // standard → the emitted JS has the placeholder REPLACED with the real seed,
-        // baked into the IIFE argument — no top-level var, no window.* assignment.
         let js = shim_for("standard", false);
 
-        // Placeholder must be gone — the real seed is substituted in.
         assert!(
             !js.contains("'__AEGIS_FARBLE_SEED__'"),
             "placeholder must be replaced in standard shim"
         );
-        // The IIFE must be called with the real 32-char hex seed as its argument.
-        // The real seed is 32 hex chars; the call ends the script as })('<seed>');
         assert!(
             js.contains("})('") && js.trim_end().ends_with("');"),
             "IIFE must be called with seed arg: {js:.80}..."
         );
-        // No top-level var seed assignment and no window.* seed.
         assert!(
             !js.contains("var __aegisFarbleSeed"),
             "emitted JS must not have a top-level var __aegisFarbleSeed"
         );
-        // A comment mentioning "window.__aegisFarbleSeed" is harmless; check for an assignment.
         assert!(
             !js.contains("window.__aegisFarbleSeed ="),
             "SEED must not be assigned to window.*"
@@ -619,7 +548,7 @@ mod tests {
             "hardwareConcurrency",
             "userAgentData",
             "sha256",
-            "xoshiro128",
+            "0x9e3779b9",
         ] {
             assert!(
                 js.contains(marker),
@@ -627,7 +556,6 @@ mod tests {
             );
         }
 
-        // strict → the STRICT_JS artifact (includes WebGL block).
         let js_strict = shim_for("strict", false);
         assert!(
             !js_strict.contains("'__AEGIS_FARBLE_SEED__'"),
@@ -637,7 +565,6 @@ mod tests {
             !js_strict.contains("var __aegisFarbleSeed"),
             "strict shim must not have a top-level var __aegisFarbleSeed"
         );
-        // Strict must include WebGL-specific markers.
         for marker in [
             "getParameter",
             "readPixels",
@@ -652,49 +579,35 @@ mod tests {
                 "strict shim missing WebGL marker: {marker}"
             );
         }
-        // Standard must NOT patch WebGL (the gradient between levels is real).
         assert!(
             !js.contains("WebGLRenderingContext"),
             "standard shim must NOT contain WebGL patches (level gradient)"
         );
     }
 
-    // ── T9: note_level / android_level round-trip (Android-only, cfg'd out elsewhere) ──────
     #[test]
     fn note_level_and_android_level_round_trip() {
-        // ANDROID_LEVEL is process-global and this test writes every one of its values, so
-        // it must take the ONE interlock (`test_support::lock()`, the same mutex every
-        // `with_tmp_app` holds) — a second, module-local mutex would not exclude them.
         let _guard = crate::test_support::lock();
-        // Default (empty global) → "off".
-        // (This may be non-empty if another test ran first in the same process; clear it.)
         super::note_level("");
         assert_eq!(super::android_level(), "off");
 
-        // After note_level("standard") → "standard".
         super::note_level("standard");
         assert_eq!(super::android_level(), "standard");
 
-        // After note_level("strict") → "strict".
         super::note_level("strict");
         assert_eq!(super::android_level(), "strict");
 
-        // After note_level("off") → "off".
         super::note_level("off");
         assert_eq!(super::android_level(), "off");
     }
 
-    // ── T10: note_fp_allowlist / android_host_allowlisted round-trip (Android-only) ────────
     #[test]
     fn note_fp_allowlist_and_android_host_allowlisted_round_trip() {
-        // ANDROID_FP_ALLOWLIST is process-global; same interlock as the test above.
         let _guard = crate::test_support::lock();
-        // Default (empty global) → nothing is allowlisted.
         super::note_fp_allowlist(&[]);
         assert!(!super::android_host_allowlisted("example.com"));
         assert!(!super::android_host_allowlisted(""));
 
-        // After note_fp_allowlist with ["example.com"]:
         super::note_fp_allowlist(&["example.com".to_string()]);
         assert!(
             super::android_host_allowlisted("example.com"),
@@ -713,7 +626,6 @@ mod tests {
             "superdomain must not match"
         );
 
-        // Multiple entries:
         super::note_fp_allowlist(&["a.test".to_string(), "b.test".to_string()]);
         assert!(super::android_host_allowlisted("a.test"));
         assert!(super::android_host_allowlisted("b.test"));
@@ -721,27 +633,11 @@ mod tests {
         assert!(super::android_host_allowlisted("sub.a.test"));
     }
 
-    // ── Fingerprint allowlist tests ───────────────────────────────────────────────────────
-
-    // ── Boot must seed the app-free JNI globals ───────────────────────────────────────────
-    //
-    // `ANDROID_LEVEL` is the ONLY farble-level source the `NativeFarble` document-start
-    // getter can read: that getter runs on a JNI thread with no `AppHandle`, so it cannot
-    // call `farble::level()`. `settings.rs` pushes the global on `settings.set` and on
-    // `apply_synced`, but a boot is a third, separate event — and if nothing pushes there,
-    // the global keeps its `String::new()` default, which `android_level()` reports as
-    // "off". The user-visible result is that farbling works until the app is restarted and
-    // then silently stops for the rest of the session, even though the setting still reads
-    // "strict" in the UI and is still on disk.
-
     #[test]
     fn boot_seeds_the_android_level_global_from_settings() {
         use crate::test_support::with_tmp_app;
         use serde_json::json;
         with_tmp_app(|app| {
-            // Write the setting with the LOW-LEVEL writer, which touches only the settings
-            // file and pushes no JNI global. So the only thing that can move the global
-            // afterwards is the farble boot hook itself.
             crate::settings::write(app, &json!({ "antiFingerprint": "strict" }))
                 .expect("settings fixture write");
             assert_eq!(
@@ -750,11 +646,9 @@ mod tests {
                 "precondition: setting is on disk"
             );
 
-            // Stand in for a fresh process: the global sits at its default.
             super::note_level("");
             assert_eq!(super::android_level(), "off", "precondition: cold global");
 
-            // …then run the farble boot hook that lib.rs's setup() calls.
             super::seed_from_disk(app);
 
             assert_eq!(
@@ -773,10 +667,6 @@ mod tests {
         use crate::test_support::with_tmp_app;
         use serde_json::json;
         with_tmp_app(|app| {
-            // A corrupt/future stored value (hand-edited file, or a peer-synced record from
-            // a newer build). `settings.set` pushes this value RAW into the global; the boot
-            // hook must instead push the CLAMPED reader, so the two paths cannot disagree
-            // about what a junk value means.
             crate::settings::write(app, &json!({ "antiFingerprint": "bogus" }))
                 .expect("settings fixture write");
             assert_eq!(
@@ -816,7 +706,6 @@ mod tests {
     fn fp_toggle_adds_then_removes_and_persists() {
         use crate::test_support::with_tmp_app;
         with_tmp_app(|app| {
-            // Toggle on — host should appear in state and in the persisted store.
             let on = super::dispatch(
                 app,
                 "fingerprint.toggleAllowlist",
@@ -840,7 +729,6 @@ mod tests {
                 vec!["fp.example.com".to_string()],
                 "persisted store reflects the added host"
             );
-            // Toggle off — host should be gone.
             let off = super::dispatch(
                 app,
                 "fingerprint.toggleAllowlist",
@@ -924,7 +812,6 @@ mod tests {
             .unwrap();
             assert_eq!(state["allowlistedHosts"], json!(["example.com"]));
             assert!(super::host_allowlisted(app, "www.example.com"));
-            // The other spelling toggles the SAME entry off.
             let state = super::dispatch(
                 app,
                 "fingerprint.toggleAllowlist",
@@ -940,7 +827,6 @@ mod tests {
     fn fp_remove_allowlist_removes_host() {
         use crate::test_support::with_tmp_app;
         with_tmp_app(|app| {
-            // Add via toggle, then remove via removeAllowlist.
             super::dispatch(
                 app,
                 "fingerprint.toggleAllowlist",

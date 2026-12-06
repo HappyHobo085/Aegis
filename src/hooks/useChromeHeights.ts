@@ -1,4 +1,3 @@
-// src/hooks/useChromeHeights.ts
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { TOOLBAR_H, FAVBAR_H, TABSTRIP_H, WORKSPACE_BAR_H, FIND_BAR_H } from '../lib/layout';
@@ -53,9 +52,6 @@ const INITIAL: ChromeHeights = {
   findBarH: FALLBACKS.findbar,
   workspaceBarH: FALLBACKS.workspacebar,
   // BUG(F33): this used to add FIND_BAR_H, but the MEASURED `topInset` (below) adds
-  // `findBarH`, which is 0 whenever `.find-bar` is absent from the DOM. The fallback
-  // was therefore always 40px larger than the first measured value, so the very first
-  // `view.setContentInset` always reported a wrong number. Keep the two formulas identical.
   topInset: TABSTRIP_H + TOOLBAR_H + FAVBAR_H + WORKSPACE_BAR_H,
 };
 
@@ -88,9 +84,6 @@ export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): C
   const measured = useRef(false);
   const presence = useRef('');
 
-  // Deliberately NO dependency array (BUG F1 above): it must run after every commit and bails
-  // on an unchanged presence signature, so `setHeights` cannot loop. `[containerRef]` — what
-  // the rule suggests — is exactly the run-once regression F1 fixed.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -98,9 +91,6 @@ export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): C
 
     const keys = Object.keys(SELECTORS) as ChromeKey[];
 
-    // Which chrome elements are currently in the DOM. Re-measure only when this
-    // flips; the heights themselves are CSS-fixed, so this is the only input
-    // that can change the answer.
     const signature = keys
       .map((key) => (container.querySelector(SELECTORS[key]) ? '1' : '0'))
       .join('');
@@ -112,9 +102,6 @@ export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): C
       const el = container.querySelector<HTMLElement>(SELECTORS[key]);
       const h = el ? el.getBoundingClientRect().height : 0;
       const rounded = Math.round(h);
-      // Use the measured value only if it's > 0 (element present and laid out).
-      // Otherwise fall back to the constant (element present but not yet painted)
-      // or 0 (element absent from DOM).
       const value = rounded > 0 ? rounded : el ? FALLBACKS[key] : 0;
       (next as Record<keyof ChromeHeights, number>)[KEY_MAP[key]] = value;
     }
@@ -125,7 +112,6 @@ export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): C
     measured.current = true;
     setHeights(next);
     // BUG(F1): no dependency array — see the doc comment. Keying this on
-    // `[containerRef]` made the body run once and only once.
   });
 
   return heights;

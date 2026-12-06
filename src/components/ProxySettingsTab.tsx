@@ -1,7 +1,3 @@
-// src/components/ProxySettingsTab.tsx
-//
-// The "Proxy" Settings tab.  Configures the content-webview proxy.
-// IMPORTANT: This is NOT a VPN.  Honest limits are surfaced in-UI.
 import { useEffect, useRef, useState } from 'react';
 import type { ProxyConfig, ProxyState } from '../../shared/types';
 import { saveErrorText } from '../lib/saveError';
@@ -28,8 +24,6 @@ export function ProxySettingsTab({
   test,
   onReloadActiveTab,
 }: ProxySettingsTabProps) {
-  // Local draft — mirrors the persisted state but lets the user edit without
-  // auto-saving on every keystroke.
   const [mode, setModeLocal] = useState<'off' | 'proxy'>(state.mode);
   const [scheme, setScheme] = useState<'http' | 'socks5'>(state.scheme);
   const [host, setHost] = useState(state.host);
@@ -38,9 +32,6 @@ export function ProxySettingsTab({
   const [testStatus, setTestStatus] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Re-sync the draft when the applied state changes externally (a `proxy.state` event, or a
-  // clear() elsewhere) — but only if the user hasn't edited any field, so in-progress edits are
-  // never clobbered. Without this the form (and the dirty hint) can show stale values.
   const lastStateRef = useRef(state);
   useEffect(() => {
     const prev = lastStateRef.current;
@@ -79,10 +70,6 @@ export function ProxySettingsTab({
     setModeLocal(newMode);
     setTestStatus('');
     if (newMode === 'off') {
-      // Turning off must NOT commit unsaved host/port/bypass drafts — base the write on
-      // the last-applied state (the parent's `state`), flipping only the mode.
-      // A refused turn-off puts the mode back: the core is still proxying, and the status
-      // line that reports the refusal only renders in proxy mode.
       if (
         !(await commit({
           mode: 'off',
@@ -96,14 +83,9 @@ export function ProxySettingsTab({
       return;
     }
     const cfg = { ...currentCfg(), mode: newMode };
-    // Turning ON keeps the selector on "proxy" even when refused: that is where the status line
-    // reporting the refusal renders, and the form is what the user needs to fix it.
     await commit(cfg);
   }
 
-  // A refused write must be SAID, not dropped: every caller is a `void` click handler, so a
-  // rejection escaping here was an unhandled promise rejection and a button that did nothing.
-  // Returns whether the core accepted the config.
   async function commit(cfg: ProxyConfig): Promise<boolean> {
     try {
       await setConfig(cfg);
@@ -115,7 +97,6 @@ export function ProxySettingsTab({
   }
 
   async function handleApply() {
-    // Reject an invalid port (clearing the number field yields Number('') === 0).
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       setTestStatus('Port must be between 1 and 65535.');
       return;
@@ -123,9 +104,6 @@ export function ProxySettingsTab({
     if (await commit(currentCfg())) setTestStatus('');
   }
 
-  // The draft (local edit state) differs from what is currently applied (the
-  // hook's `state`). Compares the user-editable fields; the bypass list is
-  // normalised both sides so cosmetic spacing/commas don't read as dirty.
   const draftBypass = bypassRaw
     .split(/[\n,]+/)
     .map((s) => s.trim())
@@ -253,9 +231,7 @@ export function ProxySettingsTab({
             <div className="settings-row settings-row--inline settings-row--between">
               <span className="settings-hint">
                 {state.active
-                  ? // The chrome can't reliably tell desktop OSes apart because the browser UA is
-                    // intentionally normalized. Give a conservative platform-parity hint.
-                    typeof window !== 'undefined' && 'AegisAndroid' in window
+                  ? typeof window !== 'undefined' && 'AegisAndroid' in window
                     ? 'Applies to all tabs (and the app).'
                     : 'Active. Linux applies live; Windows needs a tab reload; macOS saves this for future proxy support.'
                   : 'Not active yet — click Apply.'}
@@ -290,9 +266,6 @@ export function ProxySettingsTab({
         </>
       )}
 
-      {/* ── Honest limits copy ──
-          `ProxySettingsTab.test.tsx` asserts the FIRST `h3` in the container is the Proxy
-          heading, so the mode section's title stays the first heading in the panel. */}
       <section className="settings-section" role="note" aria-label="Proxy honest limits notice">
         <h3 className="settings-section__title">What this does not cover</h3>
         <p className="settings-hint">

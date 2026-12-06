@@ -1,4 +1,3 @@
-// src/components/AppearanceTab.tsx
 import type { Settings } from '../../shared/types';
 
 export interface AppearanceTabProps {

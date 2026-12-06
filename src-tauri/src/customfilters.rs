@@ -139,7 +139,6 @@ pub fn merge_remote_for_sync<R: Runtime>(
     let node = crate::sync_identity::node_id(app);
     let now = crate::jsonstore::now_ms();
     crate::sync_envelope::observe(&node, now, &rhlc);
-    // A far-future stamp would out-rank every later local edit (audit 2.1).
     if !crate::sync_envelope::within_remote_skew(rhlc.wall_ms, now) {
         eprintln!("[aegis] deferring a peer custom-filter record: its stamp is too far ahead");
         return Ok(false);
@@ -160,25 +159,10 @@ pub fn merge_remote_for_sync<R: Runtime>(
     } else {
         remote.get("text").and_then(Value::as_str).unwrap_or("")
     };
-    // This arm writes the `.txt` DIRECTLY, so it does not pass through `write` and
-    // needs the cap of its own — a peer is the one party that can push a text this
-    // device would never have typed, and it would then be re-parsed by the engine on
-    // every refresh, forever. Refusing leaves the local text and the local record
-    // exactly as they were, so the peer's record simply loses on the next pull
-    // against the unchanged local HLC. Reporting `false` is honest: nothing changed.
-    //
-    // The check is placed AFTER `observe`, so the peer's HLC is still recorded and a
-    // later, smaller edit from that peer is not re-fetched forever; it is before any
-    // write, so nothing lands.
     if let Err(e) = check_size(text) {
         eprintln!("[aegis] refusing a peer custom-filter record: {e}");
         return Ok(false);
     }
-    // The `.txt` FIRST, and the record only once it landed. The record is what says "we have
-    // this peer's HLC", so persisting it after a failed `.txt` write told the next merge the
-    // text was already here when it is not — and the peer's own text then lost to that stale
-    // HLC on every later pull, in both directions, forever. Order matters as much as checking.
-    // No `.txt` path means the text cannot land, so the record must not be stamped either.
     let p = path(app).ok_or("no app data directory for custom filters")?;
     if let Err(e) = crate::jsonstore::write_atomic(&p, text.as_bytes()) {
         eprintln!("[aegis] custom filters did not land, leaving the sync record where it was: {e}");
@@ -187,10 +171,6 @@ pub fn merge_remote_for_sync<R: Runtime>(
     if let Some(sp) = sync_path(app) {
         if let Ok(t) = serde_json::to_string_pretty(remote) {
             if let Err(e) = crate::jsonstore::write_atomic(&sp, t.as_bytes()) {
-                // The `.txt` DID change, so this must still count as a change (reporting `false`
-                // would tell the sync engine nothing happened when the engine's rules just
-                // changed). The only cost is that the next pull re-applies the same text, which
-                // is idempotent — the self-healing direction again.
                 eprintln!("[aegis] failed to persist custom filter sync record: {e}");
             }
         }
@@ -210,14 +190,7 @@ pub fn merge_remote_for_sync<R: Runtime>(
 /// text this device does not have, in both directions, with no error anywhere. The stamp is
 /// now the second step, not the second half of an unconditional pair.
 pub fn write<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(), String> {
-    // Before the write AND before the stamp, so an over-cap text is rejected without
-    // disturbing the sync record — otherwise the record would advance its HLC for
-    // text that is not on disk, and the peer's own text would then lose to it on
-    // every later pull, in both directions. That is the exact failure
-    // `a_filter_write_that_fails_does_not_stamp_the_sync_record` guards for a write
-    // error, and it applies identically to a refused size.
     check_size(text)?;
-    // No path means no write happened, so it must not be stamped as one.
     let p = path(app).ok_or_else(|| "no app data directory for custom filters".to_string())?;
     crate::jsonstore::write_atomic(&p, text.as_bytes()).map_err(|e| {
         eprintln!("[aegis] failed to persist custom filters: {e}");
@@ -227,8 +200,6 @@ pub fn write<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-// Generic over `R: Runtime` so the `MockRuntime` app `test_support::with_tmp_app`
-// builds can drive it — every other module's dispatcher is generic for this reason.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -238,13 +209,8 @@ pub fn dispatch<R: Runtime>(
         "customFilters.get" => Some(Ok(json!(load(app)))),
         "customFilters.set" => {
             let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
-            // write() persists the .txt durably AND stamps the sync record. It reports whether
-            // the `.txt` landed, because this arm echoing the text back as `Ok` is the renderer
-            // saying "saved": returning `Ok(json!(text))` for a file that does not contain it
-            // is a lie the user finds out about only after a restart loses the rules.
             match write(app, text) {
                 Ok(()) => {
-                    // Re-apply ad-block so the new rules take effect — on every platform.
                     crate::adblock_refresh::refresh(app);
                     Some(Ok(json!(text)))
                 }

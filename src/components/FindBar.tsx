@@ -29,7 +29,6 @@ export function FindBar({
 }): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Auto-focus the input when the bar mounts, like a real browser find bar.
   useEffect(() => {
     inputRef.current?.focus();
   }, []);

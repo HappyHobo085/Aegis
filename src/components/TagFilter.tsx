@@ -1,4 +1,3 @@
-// src/components/TagFilter.tsx
 export interface TagFilterProps {
   tagUnion: string[];
   activeTags: string[];

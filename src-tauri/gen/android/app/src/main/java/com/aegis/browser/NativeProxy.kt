@@ -19,7 +19,6 @@ object NativeProxy {
     try {
       System.loadLibrary("app_lib")
     } catch (_: Throwable) {
-      // already loaded by the Tauri runtime; ignore
     }
   }
 

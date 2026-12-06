@@ -21,20 +21,15 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use std::sync::LazyLock;
 
-// Cache entry for storing recently accessed data
 #[derive(Clone)]
 struct CacheEntry {
     data: Vec<Value>,
     timestamp: Instant,
-    // Used to hold a cached next-id. That field is gone with `next_id_optimized` (see
-    // `next_id`): the cache answered from here while ignoring the items it was given, which
-    // handed out the same id repeatedly and wiped the user's saved pages.
 }
 
-// Global cache for recent store accesses
 static CACHE: LazyLock<::parking_lot::RwLock<HashMap<String, CacheEntry>>> =
     LazyLock::new(|| ::parking_lot::RwLock::new(HashMap::new()));
-const CACHE_TTL_SEC: u64 = 30; // seconds
+const CACHE_TTL_SEC: u64 = 30;
 const MAX_CACHE_SIZE: usize = 5;
 
 /// Clear all process-global caches. Called from `test_support::with_tmp_app`
@@ -95,9 +90,6 @@ impl Drop for TempGuard {
 fn refresh_backup(path: &Path) -> std::io::Result<()> {
     let bak = bak_path(path);
     fs::copy(path, &bak)?;
-    // `File::open` on the copy can fail (it was just created, so this is near-impossible
-    // — but a reported error beats a silent one). `sync_all` on an already-closed or
-    // exotic handle likewise.
     File::open(&bak)?.sync_all()
 }
 
@@ -113,13 +105,6 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], backup: bool) -> std::io::Resul
         fs::create_dir_all(dir)?;
     }
     if backup && path.exists() {
-        // Deliberately NOT fatal for the caller to act on. Bailing out of the write
-        // would make a store permanently unwritable for anything that blocks the copy
-        // but not the write — a directory sitting at the `.bak` path, say — trading a
-        // degraded recovery point (the copy from two writes ago) for lost writes on the
-        // primary. The write itself is still temp → fsync → rename, so the PRIMARY is
-        // never at risk here; only the sidecar is. The error is still REPORTED rather
-        // than discarded, so a silently backup-less store is visible in the log.
         if let Err(e) = refresh_backup(path) {
             eprintln!(
                 "[aegis] could not refresh the recovery copy for {}: {e}",
@@ -127,14 +112,6 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], backup: bool) -> std::io::Resul
             );
         }
     }
-    // The temp file must be unique per write so two concurrent writers (e.g. the sync
-    // thread and the IPC thread in later phases) can never share one — a shared temp
-    // would let one writer's rename pull the file out from under the other, silently
-    // dropping a write. pid+nanos alone is NOT enough: two threads in THIS process share
-    // the pid and can read the same nanosecond, so we add a process-global monotonic
-    // counter (guarantees distinct names within the process) and create the file with
-    // O_EXCL (`create_new`) so a stale leftover temp from a prior run can never be reused
-    // — retrying with a fresh name if one ever exists.
     let (mut f, tmp) = {
         let mut attempt = 0;
         loop {
@@ -149,13 +126,6 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], backup: bool) -> std::io::Resul
             ));
             let mut opts = File::options();
             opts.write(true).create_new(true);
-            // 0600, not the default. These stores hold the vault (sealed records +
-            // the Argon2id salt), the Argon2id-wrapped sync root, the per-device
-            // salt, settings and full browsing history. `File::options` creates with
-            // 0666 & ~umask, which under the near-universal umask 022 lands at 0644 —
-            // world-readable. Because we rename the temp over the target, setting the
-            // mode here also repairs any pre-existing store that an older build left
-            // at 0644, on its next write.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -171,13 +141,6 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], backup: bool) -> std::io::Resul
             }
         }
     };
-    // Three steps below can fail with the temp already on disk (`write_all` on a full
-    // disk, `sync_all` on a filesystem that refuses it, `rename` when the target is a
-    // non-empty directory). A bare `?` on any of them used to strand the temp: the
-    // success path renames it away, so the leak only ever happened on the paths that
-    // had ALREADY failed — exactly when the store is in trouble and a pile of
-    // `<name>.<pid>.<nanos>.<seq>.tmp` siblings in the data dir is the last thing
-    // anyone needs. `TempGuard` removes it on every exit that is not the rename.
     let mut guard = TempGuard {
         path: tmp.clone(),
         armed: true,
@@ -187,8 +150,6 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], backup: bool) -> std::io::Resul
     drop(f);
     rename_over(&tmp, path)?;
     guard.armed = false;
-    // Best-effort dir fsync so the rename is durable. Opening a directory as a File
-    // fails on Windows — swallow the error there.
     if let Some(dir) = path.parent() {
         if let Ok(d) = File::open(dir) {
             let _ = d.sync_all();
@@ -278,27 +239,21 @@ pub fn read_text_with_backup(path: &Path) -> Option<String> {
 /// Load a collection (empty if missing/corrupt). A corrupt primary recovers from the
 /// `.bak` written on the last good save instead of silently zeroing the store.
 pub fn load<R: Runtime>(app: &AppHandle<R>, name: &str) -> Vec<Value> {
-    // Check cache first
     let cached_entry = {
         let cache = CACHE.read();
         cache.get(name).cloned()
     };
     if let Some(entry) = cached_entry {
         if elapsed_secs(&entry.timestamp) < CACHE_TTL_SEC {
-            // We have a fresh cache entry
             return entry.data;
         }
     }
-    // If we get here, either cache miss or expired
 
-    // Parse once (read_value_with_backup) and move the array out, instead of validating as
-    // a Value then re-parsing the same text into Vec<Value>.
     let data = match path(app, name).and_then(|p| read_value_with_backup(&p)) {
         Some(Value::Array(arr)) => arr,
         _ => Vec::new(),
     };
 
-    // Update the cache with the data we just read
     cache_data(name, data.clone());
 
     data
@@ -348,7 +303,6 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, name: &str, items: &[Value]) -> Resu
     let txt = serde_json::to_string(items).map_err(|e| e.to_string())?;
     write_atomic(&p, txt.as_bytes()).map_err(|e| e.to_string())?;
 
-    // Update cache
     cache_data(name, Vec::from(items));
 
     Ok(())
@@ -418,15 +372,6 @@ pub fn now_ms() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
-
-// ---------------------------------------------------------------------------
-// Syncable-record layer (F2a). Every syncable store record carries three extra
-// fields — `uuid` (stable id), `hlc` (Hybrid Logical Clock timestamp), `deleted`
-// (tombstone). Renderer-facing reads filter tombstones via `live()`; deletes set
-// `deleted=true` (kept on disk) so the removal propagates to peers. The pure helpers
-// take `node: &str` so they're AppHandle-free unit-testable; the thin wrappers fetch
-// the node + clock. See sync_envelope.rs (the HLC) and sync_stores.rs (the merge).
-// ---------------------------------------------------------------------------
 
 /// A record's stable sync id, if assigned.
 pub fn uuid_of(item: &Value) -> Option<&str> {
@@ -535,9 +480,6 @@ pub fn restamp_after_import(item: &mut Value, node: &str) -> bool {
         obj.insert("deleted".into(), json!(false));
         changed = true;
     }
-    // Read the flag back out of the object we just mutated: a row that arrived *without* a
-    // `deleted` key is live (the default we just inserted), and a row that arrived with
-    // `deleted: true` must be left alone.
     if obj.get("deleted").and_then(Value::as_bool) != Some(true) {
         obj.insert("hlc".into(), fresh_hlc(node));
         changed = true;
@@ -580,22 +522,12 @@ pub fn load_synced<R: Runtime>(app: &AppHandle<R>, name: &str) -> Vec<Value> {
         }
     }
     if changed {
-        // A failed migration write is logged, not propagated: the in-memory `items` still
-        // carry the assigned sync metadata, so the sync path is correct for this session and
-        // the next read retries the migration. Unlike the mutators above there is no user
-        // action to report against here — nothing was "rejected", so an `eprintln!` is the
-        // honest signal rather than turning every read into a potential error.
         if let Err(e) = save(app, name, &items) {
             eprintln!("[aegis] failed to persist {name} sync-metadata migration: {e}");
         }
     }
     items
 }
-
-// --- Host-keyed allowlist stores (ad-block `allowlist`, farble `fp-allowlist`) ---
-// Both are arrays of `{ host, uuid, hlc, deleted }` and their CRUD is identical save for
-// the store NAME, so it lives here once rather than duplicated per owning module. The
-// in-memory cache reseed stays in each module (it touches a different managed state).
 
 /// The live (non-tombstoned) `host` strings in a host-keyed store.
 pub fn live_hosts<R: Runtime>(app: &AppHandle<R>, name: &str) -> Vec<String> {
@@ -690,17 +622,12 @@ fn with_host_store_lock<T>(name: &str, f: impl FnOnce() -> T) -> T {
     with_store_lock(name, f)
 }
 
-// Cache management functions
-
 fn cache_data(name: &str, data: Vec<Value>) {
     let mut cache = CACHE.write();
 
-    // Remove expired entries
     cache.retain(|_, entry| elapsed_secs(&entry.timestamp) < CACHE_TTL_SEC);
 
-    // Enforce size limit
     if cache.len() >= MAX_CACHE_SIZE {
-        // Remove oldest entry (simple approach - not true LRU but good enough)
         let oldest_key = cache
             .iter()
             .min_by_key(|(_, entry)| entry.timestamp)

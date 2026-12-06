@@ -1,4 +1,3 @@
-// src/hooks/useNav.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NavState, ViewId } from '../../shared/types';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
@@ -35,26 +34,18 @@ export function useNav(viewId: ViewId): {
   useEffect(() => {
     let active = true;
     // BUG(F2): subscribe BEFORE the seed fetch. `nav.onState` registers its backend listener
-    // only once the `listen` IPC is processed, and both requests ride the same transport — so
-    // fetching first meant a navigation that completed while `nav.getState` was still in flight
-    // was lost with nothing to refetch it, leaving the address bar on the page the user just
-    // left.
     let sawEvent = false;
     const unsubscribe = aegis.nav.onState((s) => {
       if (s.viewId !== viewId) return;
       sawEvent = true;
       setState(s);
     });
-    // Audit 5.3: once a live event has landed, the seed result is OLDER than what is on screen
-    // (an event is emitted for every later change), so a seed that resolves late is dropped.
     void aegis.nav.getState(viewId).then((s) => {
       if (active && !sawEvent) setState(s);
     });
     void aegis.settings.get().then((s) => {
       if (active) setSearchTemplate(s.defaultSearchTemplate);
     });
-    // Keep the address-bar search template current when the user changes their default
-    // search engine (or it syncs from another device) — without waiting for a reload.
     const offSettings = onSettingsChange((s) => {
       if (active) setSearchTemplate(s.defaultSearchTemplate);
     });
@@ -75,12 +66,7 @@ export function useNav(viewId: ViewId): {
         void aegis.nav.reloadOrStop(viewId);
       } else if (result.kind === 'navigate') {
         void aegis.nav.navigate(viewId, result.url);
-      } else if (result.kind === 'noop') {
-        // Empty field: a real browser does nothing, and neither do we.
-      } else {
-        // result.kind === 'rejected': do not navigate (main also rejects the scheme
-        // defensively in nav.navigate). Surface the reason to the user so the address
-        // bar isn't a silent dead-end, and log it for diagnostics.
+      } else if (result.kind === 'rejected') {
         console.warn('Address rejected:', result.reason);
         toast.error(result.reason || "That address can't be opened.");
       }
@@ -101,8 +87,6 @@ export function useNav(viewId: ViewId): {
     void aegis.nav.home(viewId);
   }, [viewId]);
 
-  // `searchTemplate` is exposed so the omnibox can build its "Search for …" row
-  // with the SAME engine/settings the address bar itself would use.
   return { state, navigate, back, forward, reloadOrStop, home, searchTemplate };
 }
 

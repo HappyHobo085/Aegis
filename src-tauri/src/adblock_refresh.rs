@@ -20,20 +20,15 @@ use tauri::{AppHandle, Manager, Runtime};
 
 /// Re-apply the full ad-block config across every platform after a filter-list change.
 pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
-    // Linux: the declarative WebKit content filters (cached by hash → fast on a no-op).
     #[cfg(target_os = "linux")]
     crate::install_adblock(app.clone());
 
-    // The Chromium-side matching engine (pop-under check on desktop, request interception
-    // on Android/Windows). Compiled on every desktop + Android.
     #[cfg(any(desktop, target_os = "android", test))]
     {
-        // Re-mirror the live on/off + allowlist policy.
         if let Some(s) = app.try_state::<crate::adblock::AdblockState>() {
             let g = s.0.lock().unwrap_or_else(|e| e.into_inner());
             crate::adblock_engine::set_policy(g.enabled, &g.allowlist);
         }
-        // Rebuild the engine FilterSet = bundled lists + enabled subs + custom filters.
         let extra = vec![
             crate::subs::enabled_text(app),
             crate::customfilters::load(app),

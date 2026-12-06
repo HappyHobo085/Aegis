@@ -1,11 +1,3 @@
-// src/lib/saveError.ts
-//
-// The settings-shaped save paths (Home URL, custom filters, search engines) all have
-// the same failure mode: the core REFUSES the write, and the component is left looking
-// like nothing happened. Every one of them swallowed that, so a user who hit a
-// validator rejection (there are ~20 in `settings.rs::validate_setting` alone) saw a
-// button that did nothing at all.
-
 /**
  * Turn a rejected save into a sentence for the user.
  *

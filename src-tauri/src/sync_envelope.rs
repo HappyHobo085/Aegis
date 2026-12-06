@@ -56,7 +56,6 @@ pub fn from_value(v: &serde_json::Value) -> Option<Hlc> {
     serde_json::from_value(v.get("hlc")?.clone()).ok()
 }
 
-// Process-global clock: only (wall_ms, counter) matter for ordering; `node` is per-event.
 static CLOCK: OnceLock<Mutex<(i64, u32)>> = OnceLock::new();
 fn clock() -> &'static Mutex<(i64, u32)> {
     CLOCK.get_or_init(|| Mutex::new((0, 0)))
@@ -80,9 +79,6 @@ fn clock() -> &'static Mutex<(i64, u32)> {
 fn bump(wall: i64, counter: u32) -> (i64, u32) {
     match counter.checked_add(1) {
         Some(c) => (wall, c),
-        // `saturating_add` on the wall: only reachable if the wall is already `i64::MAX`, which
-        // the observe-path clamp rules out, but a panic here would be a worse failure than a
-        // stuck counter.
         None => (wall.saturating_add(1), 0),
     }
 }
@@ -209,9 +205,6 @@ pub(crate) fn within_remote_skew_from(wall_ms: i64, now_ms: i64, local_wall_ms: 
 /// Rejection falls back to the wire `hlc`, which IS authenticated (it is bound into the AEAD
 /// associated data), so a refused `ord` costs a tie-break and nothing else.
 pub fn ord_is_adoptable(ord: &serde_json::Value, now_ms: i64) -> bool {
-    // Deserializing into `Hlc` is itself the second check: `counter` is a `u32`, and serde ERRORS
-    // on an out-of-range integer rather than truncating, so a malformed or over-wide stamp simply
-    // does not parse and is refused here.
     match serde_json::from_value::<Hlc>(ord.clone()) {
         Ok(h) => h.wall_ms <= now_ms.saturating_add(MAX_REMOTE_SKEW_MS),
         Err(_) => false,

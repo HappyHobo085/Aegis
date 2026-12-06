@@ -206,16 +206,9 @@ impl Registry {
                 url: p.url,
                 title: p.title,
                 pinned: p.pinned,
-                live: p.id == active_id, // only the active tab is eagerly live
+                live: p.id == active_id,
                 last_active: 0,
-                private: false, // restored tabs are never private
-                // For restored tabs, we don't know the original creation time
-                // or whether they were background-created, so we use safe defaults:
-                // - created_at set to 1 (non-zero to differ from last_active=0 below)
-                // - background_creation set to false (assume not from on_new_window)
-                // This prevents the background timeout from applying to restored tabs
-                // unless/until they are actually background-created and never activated
-                // in the current session.
+                private: false,
                 created_at: 1,
                 background_creation: false,
                 workspace_id: if p.workspace_id.is_empty() {
@@ -226,8 +219,6 @@ impl Registry {
             })
             .collect();
 
-        // Restore workspaces from session, or create the default "General" workspace
-        // for old-format sessions that have no workspace data.
         let (workspaces, active_workspace_id) = if session.workspaces.is_empty() {
             (
                 vec![Workspace {
@@ -265,7 +256,6 @@ impl Registry {
             workspaces,
             active_workspace_id,
         };
-        // Guard against a saved active_id that isn't present.
         if r.idx(active_id).is_none() {
             r.active_id = r.tabs[0].id;
             r.tabs[0].live = true;
@@ -327,7 +317,7 @@ impl Registry {
             tabs: self
                 .tabs
                 .iter()
-                .filter(|t| !t.private) // never persist a private tab
+                .filter(|t| !t.private)
                 .map(|t| PersistedTab {
                     id: t.id,
                     url: t.url.clone(),
@@ -457,32 +447,20 @@ impl Registry {
         if id == self.active_id {
             return None;
         }
-        // Resolved ONCE and carried down. This used to be a guard
-        // (`self.idx(id).is_none()`) followed by `self.idx(id).unwrap()` several
-        // lines later, so a production `.unwrap()` was safe only because nothing
-        // between the two mutated `self.tabs` — an invariant this function does
-        // not state and a future edit could break silently. Neither `idx` below
-        // nor the `last_active` write nor the `active_id` assignment touches a
-        // tab's `id`, so hoisting the lookup is behaviour-identical.
         let i = self.idx(id)?;
-        // Update the previously active tab's last_active
         if let Some(prev_i) = self.idx(self.active_id) {
             self.tabs[prev_i].last_active = now_ms;
         }
         self.active_id = id;
         let tab = &mut self.tabs[i];
-        // Mark this tab as now active: update its last_active and clear background_creation flag
-        // (if it was a background-created tab, after first activation it becomes a normal tab)
         let was_background = tab.background_creation;
         tab.last_active = now_ms;
         if was_background {
-            // After first activation, it is no longer considered a "never-activated" background tab
             tab.background_creation = false;
         }
         if tab.live {
             None
         } else {
-            // This tab was asleep (background-created and not yet activated) -> need to spawn its webview
             tab.live = true;
             Some(tab.url.clone())
         }
@@ -497,7 +475,6 @@ impl Registry {
             };
         };
         let t = self.tabs.remove(i);
-        // Private tabs are never recoverable — don't record them in the reopen stack.
         if !t.private {
             self.closed_stack.push(ClosedTab {
                 url: t.url.clone(),
@@ -516,10 +493,6 @@ impl Registry {
         if id == self.active_id {
             let ni = i.min(self.tabs.len() - 1);
             self.active_id = self.tabs[ni].id;
-            // No last_active update here: the active tab is exempt from the idle
-            // sweep, and a tab's last_active is (re)stamped when it STOPS being
-            // active (activate/create/reopen), so the neighbor's idle clock is
-            // already correct by the time it could ever be swept.
             if !self.tabs[ni].live {
                 self.tabs[ni].live = true;
                 let url = self.tabs[ni].url.clone();
@@ -567,14 +540,6 @@ impl Registry {
             t.history.truncate(t.hist_index + 1);
             t.history.push(url.to_string());
             t.hist_index = t.history.len() - 1;
-            // The one collection in the crate that grew without a bound. Every other
-            // long-lived list caps itself (`MAX_ENTRIES` 5000 in history.rs,
-            // `MAX_DOWNLOAD_ENTRIES` 1000 in downloads.rs, `MAX_FILTER_BYTES` in
-            // picker.rs), and this one is per tab, so a user who leaves one tab open
-            // for a week of clicking adds a `String` per navigation for as long as the
-            // process lives. Nothing reads the trimmed entries — `can_go_back` is
-            // `hist_index > 0`, so a dropped-back-to-zero index reads as "no history"
-            // rather than as a wrong URL.
             trim_history(&mut t.history, &mut t.hist_index);
             t.url = url.to_string();
         }
@@ -646,8 +611,6 @@ impl Registry {
     ) -> Vec<ViewId> {
         let mut to_close = Vec::new();
         let active = self.active_id;
-        // When tabs exceed the threshold, halve both timeouts for aggressive memory
-        // reclaim.  saturating_sub ensures 0 stays 0 (disabled).
         let (eff_timeout, eff_bg_timeout) = if self.tabs.len() > aggressive_threshold {
             (
                 timeout_ms.saturating_div(2),
@@ -657,30 +620,15 @@ impl Registry {
             (timeout_ms, background_timeout_ms)
         };
         for t in self.tabs.iter_mut() {
-            // Skip active, pinned, private tabs
             if t.id == active || t.pinned || t.private {
                 continue;
             }
             let expired = if t.background_creation {
-                // Timed out due to being background-created and never activated.
                 now_ms.saturating_sub(t.created_at) >= eff_bg_timeout
             } else {
-                // Normal idle timeout (only applies to tabs that are not background-created).
                 eff_timeout != 0 && now_ms.saturating_sub(t.last_active) >= eff_timeout
             };
             if expired {
-                // Both arms mark the tab non-live. The background-created arm used to only push
-                // the id, which was *mostly* invisible rather than an active bug: `create` sets
-                // `live: !background` and `activate` clears `background_creation`, so a tab that
-                // is `live` and `background_creation` at the same time is barely reachable. It
-                // still left `sweep_idle` returning an id whose row claimed to be live, so a
-                // caller could close a webview under a live row. Setting it in both arms keeps
-                // the postcondition "everything I return is non-live" true by construction
-                // instead of by argument about which combinations can occur.
-                //
-                // Note: `sweep_discards_background_never_activated_tabs_after_30_seconds`
-                // asserted `!live` here and passed *before* this fix, because the tab was born
-                // non-live — it was verifying the birth value, not the sweep.
                 t.live = false;
                 to_close.push(t.id);
             }
@@ -706,7 +654,6 @@ impl Registry {
                 background_creation: false,
                 history: vec![c.url.clone()],
                 hist_index: 0,
-                // reopened tabs are never private
                 private: false,
                 workspace_id: String::new(),
             },
@@ -719,8 +666,6 @@ impl Registry {
         self.resort_pinned();
         Some((id, c.url))
     }
-
-    // ── workspace methods ──────────────────────────────────────────────────────
 
     /// Returns the list of workspaces.
     pub fn workspace_list(&self) -> Vec<Workspace> {
@@ -762,7 +707,6 @@ impl Registry {
 
     /// Create a new workspace. Returns the newly created workspace.
     pub fn create_workspace(&mut self, name: &str, color: &str) -> Workspace {
-        // Generate a unique ID by finding the max numeric suffix across existing workspace IDs.
         let id = self.alloc_workspace_id();
         let ws = Workspace {
             id: id.clone(),
@@ -809,14 +753,12 @@ impl Registry {
         if self.workspaces.len() <= 1 {
             return false;
         }
-        // Move tabs from the removed workspace to "default"
         for tab in self.tabs.iter_mut() {
             if tab.workspace_id == id {
                 tab.workspace_id = "default".into();
             }
         }
         self.workspaces.retain(|ws| ws.id != id);
-        // If the removed workspace was active, fall back to "default"
         if self.active_workspace_id == id {
             self.active_workspace_id = "default".into();
         }
@@ -832,7 +774,6 @@ impl Registry {
                 reordered.push(self.workspaces.remove(pos));
             }
         }
-        // Append any remaining workspaces not in the ids list
         reordered.append(&mut self.workspaces);
         self.workspaces = reordered;
     }

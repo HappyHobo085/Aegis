@@ -1,4 +1,3 @@
-// src/components/HistoryPanel.tsx
 import { useEffect, useId, useRef } from 'react';
 import { Clock, Trash2, X } from 'lucide-react';
 import type { HistoryEntry } from '../../shared/types';
@@ -31,11 +30,6 @@ export function HistoryPanel({
   const searchId = useId();
   const groupBaseId = useId();
 
-  // Search as you type. The caller owns the query, so re-run the (already
-  // blank-aware) search whenever it settles; a blank query falls back to the
-  // full list inside the hook, so clearing the box restores everything without
-  // any special case here. `search` is read through a ref so a caller that
-  // re-creates the callback on every render doesn't restart the timer.
   const searchRef = useRef(search);
   searchRef.current = search;
   useEffect(() => {
@@ -57,8 +51,6 @@ export function HistoryPanel({
 
   const trimmed = query.trim();
   const groups = groupByDay(entries, (entry) => entry.visitedAt);
-  // "142 visits" while browsing, "7 results for “cat”" while filtering — the count is
-  // announced politely so a screen reader hears the list shrink as results narrow.
   const countLabel = trimmed
     ? `${entries.length} result${entries.length === 1 ? '' : 's'} for “${trimmed}”`
     : `${entries.length} visit${entries.length === 1 ? '' : 's'}`;

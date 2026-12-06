@@ -1,12 +1,3 @@
-// src/components/OmniboxDropdown.tsx
-//
-// The address-bar suggestion list. Purely presentational: it renders whatever
-// rows `useOmnibox` produced and reports picks/hovers back.
-//
-// Accessibility: this is the ARIA 1.2 *combobox with a popup listbox* pattern —
-// the input keeps DOM focus at all times and points at the highlighted row with
-// `aria-activedescendant`, so arrow keys move a virtual cursor without the focus
-// ever leaving the text field (no focus trap, unlike the `useDialog` popovers).
 import { useEffect, useRef } from 'react';
 import type { Ref } from 'react';
 import { Bookmark, Clock, Globe, Search, Star } from 'lucide-react';
@@ -104,11 +95,8 @@ export function OmniboxDropdown({
 }: OmniboxDropdownProps) {
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
 
-  // Keep the keyboard cursor in view — arrow-keying past the fold is disorienting
-  // otherwise. `nearest` avoids yanking the list when the row is already visible.
   useEffect(() => {
     if (activeIndex < 0) return;
-    // Not implemented in jsdom; a real browser always has it.
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
   }, [activeIndex]);
 
@@ -133,8 +121,6 @@ export function OmniboxDropdown({
             role="option"
             aria-selected={selected}
             className={`omnibox__row${selected ? ' omnibox__row--active' : ''}`}
-            // mousedown, not click: the input must not lose focus (and the list
-            // must not close) before the pick is handled.
             onMouseDown={(e) => {
               e.preventDefault();
               onPick(s, index);

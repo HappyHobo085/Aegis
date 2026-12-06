@@ -18,9 +18,7 @@ function label(t: TabMeta): string {
   try {
     const h = new URL(t.url).hostname;
     if (h.length > 0) return h;
-  } catch {
-    /* ignore */
-  }
+  } catch {}
   return t.url || 'New tab';
 }
 

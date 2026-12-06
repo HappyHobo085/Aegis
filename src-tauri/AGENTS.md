@@ -1854,7 +1854,7 @@ syncEnabled}` (`undecryptable` = on-disk records that failed to decrypt; preserv
     Plaintext credentials live only in `Inner.records` (in-process, while unlocked) and
     transiently in the serde_json `Zeroizing` buffer during seal/open.
   - **The content webview DOES get an autofill script** — this older claim ("no page bridge")
-    was wrong. `adblock_inject.rs:103` appends `vault_inject::script()` (from
+    was wrong. `adblock_inject.rs:120` appends `vault_inject::script()` (from
     `vault_inject.js`) to the document-start injection, and on Android
     `NativeFormDetect.formDetectionScript` returns the same script. It emits
     `form:formStateChanged` / `form:willSubmit` / `vault:requestFill` and listens for
@@ -2845,7 +2845,7 @@ npm run android:build -- --target aarch64      # arm64-only APK (smaller; for a 
     the declaration, the `ipcClient` wrapper, the `App.tsx` subscription and the Android
     `window` bridge are all deleted. The destination is opened NATIVELY, by
     `redirect_guard::on_blocked_redirect_to_new_tab` → `tabs::open_redirect_background`
-    (`linux_layout.rs:434`, `nav_policy_win.rs:74`), so there is no event to emit, no grace
+    (`linux_layout.rs:375`, `nav_policy_win.rs:66`), so there is no event to emit, no grace
     period, and no second open path to double-open. Other platforms keep
     Tauri's `on_navigation` + their own native top-frame hooks (Windows `NavigationStarting`,
     macOS `WKNavigationDelegate`, Android `shouldOverrideUrlLoading`). **The scripted-redirect
@@ -3636,13 +3636,13 @@ find/findNext/findPrev/findClose` → `WebView.findAllAsync`/`findNext`) and the
       renderer's `aegis.find.*` routes to `androidBridge()` **first** — so the Kotlin path
       is the normal one and `find::emit_state`'s android allow was honest. What this
       hypothesis missed is that `ipcClient` attaches the bridge _slightly AFTER module
-      load_ (its own comment at `ipcClient.ts:366` says so), and `useFind.ts` calls
+      load_ (the `androidBridge()` accessor at `ipcClient.ts:310` says so), and `useFind.ts` calls
       `aegis.find.start/next/prev/close` with NO platform branch. A query typed in
       that window therefore falls through to `find::dispatch` on a phone, which
       answered "done" for a session it never started — no highlight, no error. All four
       channels now end in `refuse_without_native(native_find())`, whose message reaches
       the user as the same on-screen error as any other `AegisIpcError`
-      (`main.tsx:28`). The reachability is pinned by a renderer test that drives the
+      (`main.tsx:17`). The reachability is pinned by a renderer test that drives the
       four channels with no bridge installed.
     - **Android's block counter is NOT missing.** `MainActivity.noteBlocked(id)` is the Android
       mirror of `adblock::note_blocked`, called from the `shouldInterceptRequest` path; the JNI
@@ -3799,7 +3799,7 @@ contract and absent from the code, or present in the code and wrong in the label
   so it is the owner's call, not a silent fix. (d) **CLOSED — the Android per-page ad count
   IS reset on navigation.** `MainActivity.kt`'s `onPageStarted` calls `resetPageBlocked(id)`,
   the Android mirror of `adblock::reset_page`, so the count covers one page load instead of
-  the tab's whole lifetime. `nav.rs:556` is the DESKTOP caller; the Kotlin→Rust call that
+  the tab's whole lifetime. `nav.rs:636` is the DESKTOP caller; the Kotlin→Rust call that
   this paragraph called a hard stop was never needed.
 
 28. **★ A sync URL that is a `*.mesh.localhost` HOSTNAME cannot reach a Meshnode gateway from a

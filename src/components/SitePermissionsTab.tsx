@@ -1,4 +1,3 @@
-// src/components/SitePermissionsTab.tsx
 import { useState } from 'react';
 import type { SitePermission } from '../../shared/types';
 import { confirm } from '../lib/toast';
@@ -50,12 +49,6 @@ export interface SitePermissionsTabProps {
 }
 
 export function SitePermissionsTab({ permissions, remove, clear }: SitePermissionsTabProps) {
-  // The core REFUSES a revoke or a clear whose save did not land (it used to answer
-  // `ok` from its in-memory list and throw the write's Result away, so a revoked
-  // permission came back on the next start with no word to the user). These handlers were
-  // `void remove(...)` / `void clear()`, so the refusal became an unhandled rejection and
-  // the row simply stayed — indistinguishable from a click that did nothing. Report it,
-  // and keep the list driven by the core rather than by optimism.
   const [error, setError] = useState<string | null>(null);
 
   const handleClear = async (): Promise<void> => {

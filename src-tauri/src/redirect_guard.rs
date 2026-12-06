@@ -49,7 +49,7 @@ fn is_cross_origin_http(current: &str, target: &str) -> bool {
         return false;
     };
     if !matches!(tgt.scheme(), "http" | "https") {
-        return false; // about:, data:, blob:, javascript:, mailto:, custom schemes
+        return false;
     }
     cur.origin() != tgt.origin() && !same_site_hop(&cur, &tgt)
 }
@@ -66,9 +66,6 @@ fn same_site_hop(cur: &Url, tgt: &Url) -> bool {
     if !scheme_ok || !matches!(cur.scheme(), "http" | "https") {
         return false;
     }
-    // Explicit ports are compared as written-or-default per scheme EXCEPT across the upgrade,
-    // where the defaults (80 vs 443) necessarily differ: there, both must be implicit, or the
-    // same explicit port.
     let ports_ok = if cur.scheme() == tgt.scheme() {
         cur.port_or_known_default() == tgt.port_or_known_default()
     } else {
@@ -145,13 +142,9 @@ fn same_target(a: &str, b: &str) -> bool {
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub struct ChainStart {
     pub from: String,
-    // Read only by Linux's `decide_at_response`, which matches PendingNavs against the chain's
-    // ORIGIN target (the URL the app asked for) rather than the post-redirect `final_url`.
-    // Windows' `block_at_start` matches against `target` directly at each hop instead.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub origin_target: String,
     pub scripted: bool,
-    // Read only on Windows (`block_at_start`); Linux resolves app-initiated in `decide_at_response`.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub app_initiated: bool,
 }
@@ -174,7 +167,7 @@ pub fn should_block_pred(scripted: bool, from: &str, target: &str, app_initiated
 /// decision point, because WebKit fires `NavigationAction` repeatedly (and for subframes) and the
 /// PendingNavs match is one-shot. Used by Linux's two-phase hook (`decide_at_response` decides).
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux-only phase; Windows uses `block_at_start`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn note_nav<R: tauri::Runtime>(
     app: &AppHandle<R>,
     tab: u32,
@@ -214,7 +207,7 @@ pub fn note_nav<R: tauri::Runtime>(
 /// redirected). Doing it at the single committed Response (not per NavigationAction) makes it
 /// robust to WebKit firing NavigationAction several times for one navigation.
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux's committed-Response phase; Windows decides at NavigationStarting.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn decide_at_response<R: Runtime>(
     app: &AppHandle<R>,
     tab: u32,
@@ -287,7 +280,7 @@ pub fn chain_origin<R: tauri::Runtime>(app: &AppHandle<R>, tab: u32) -> Option<C
 
 /// Drop a tab's in-flight chain once its top-frame load resolves.
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux clears the chain at its Response; Windows never seeds one it must clear.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn clear_chain<R: Runtime>(app: &AppHandle<R>, tab: u32) {
     if let Some(s) = app.try_state::<Chains>() {
         s.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&tab);
@@ -360,7 +353,6 @@ impl RedirectBudget {
     pub fn admit(&self, from: &str, to: &str) -> bool {
         let now = std::time::Instant::now();
         let mut g = self.inner();
-        // Expire first, or `recent` grows for the life of the process.
         g.recent.retain(|_, at| {
             now.checked_duration_since(*at)
                 .is_some_and(|d| d < REDIRECT_DEDUP_WINDOW)
@@ -413,9 +405,6 @@ fn open_blocked_redirect_tab<R: Runtime>(
     if !budget.admit(from, to) {
         return None;
     }
-    // The reopened tab inherits the OPENER's privateness (audit 3.2). It used to be always
-    // normal, so a redirect blocked inside a private session left a history row, cookies and
-    // a persisted session entry for the very page the guard intercepted.
     let private = crate::tabs::is_private(app, tab);
     let new_id = crate::tabs::open_redirect_background(app, to, private);
     budget.occupy(new_id);
@@ -430,45 +419,20 @@ pub fn on_blocked_redirect_to_new_tab(app: &AppHandle, tab: u32, from: &str, to:
         return false;
     };
     let app = app.clone();
-    // `budget` is a `State<'_, _>`; clone the `Arc` out of it so the timer thread gets a handle
-    // with no borrow of `app` (see `RedirectBudget`'s doc).
     let budget: RedirectBudget = (*budget).clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(30));
-        // Only close if the tab still exists AND hasn't been activated (i.e. the
-        // user never switched to it). Once activated, background_creation is cleared
-        // and the tab becomes a normal tab the user chose to keep.
-        //
-        // The registry read is safe here: it is lock-protected plain state, no engine
-        // object involved. The CLOSE is not — see below.
         let should_close = {
             let tabs = app.try_state::<crate::tabs::Tabs>();
             match tabs {
                 None => false,
                 Some(t) => {
                     let reg = t.reg.lock().unwrap_or_else(|e| e.into_inner());
-                    // The tab must still exist and still be marked as background-created
-                    // (never activated by the user).
                     reg.is_background_tab(new_id) && reg.active_id() != new_id
                 }
             }
         };
         if should_close {
-            // `close_tab` reaches `Webview::close()`, the window-layout bookkeeping
-            // (`linux_layout::remove_webview_label`, which touches the native window's
-            // GtkOverlay) and `view::apply_inset` (which sets webview bounds). All of
-            // those are main-thread-only on EVERY platform — on Linux the WebKitGTK
-            // objects behind them are not `Send` at all, so calling them from a worker
-            // thread is undefined behaviour, not merely a warning. WebView2 is STA and
-            // WKWebView is main-thread-only for the same reason.
-            //
-            // On mobile there is no native child webview to tear down (`close_webview`
-            // is a no-op there), and `apply_inset` only touches the main window's
-            // geometry, so `close_tab` is safe to run on this worker thread directly.
-            // Routing it through `run_on_main_thread` there never executes the close
-            // (the Android main thread is not Tauri's event loop the way desktop's is),
-            // so the tab row was never removed and the tab stayed in the strip forever.
-            // So hop to the main thread only on desktop; on mobile, close inline.
             #[cfg(desktop)]
             {
                 let app_close = app.clone();
@@ -481,10 +445,6 @@ pub fn on_blocked_redirect_to_new_tab(app: &AppHandle, tab: u32, from: &str, to:
                 crate::tabs::close_tab(&app, new_id);
             }
         }
-        // Released OUTSIDE the hop on purpose: if the event loop is already gone
-        // (shutdown) `run_on_main_thread` refuses the closure and the tab is never
-        // closed — the redirect budget slot must still come back, or a burst of
-        // redirects during teardown would wedge the budget for the next launch.
         budget.release(new_id);
     });
     true
@@ -516,8 +476,6 @@ pub type ActionRecord = (ChainStart, bool, u64);
 /// tab exceeds [`MAX_ACTIONS_PER_TAB`]; it is never a decision.
 #[derive(Default)]
 #[cfg_attr(target_os = "android", allow(dead_code))]
-// The Linux (tab, url) -> action correlation map. Registered unconditionally in lib.rs so the
-// state shape is identical everywhere, but only the Linux two-phase path ever reads it.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub struct NavActions(pub Mutex<HashMap<(u32, String), ActionRecord>>);
 
@@ -547,7 +505,7 @@ static ACTION_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Normalize a URL into a stable correlation key (ignore fragment / trailing slash, since the
 /// NavigationAction target and the Response URL can differ in those).
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux correlation key; Windows has one signal, not two to correlate.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn norm_key(url: &str) -> String {
     match Url::parse(url) {
         Ok(u) => format!(
@@ -577,7 +535,7 @@ fn norm_key(url: &str) -> String {
 /// `NavActions`' doc describes the intent of the format rather than a distinction the Linux
 /// caller can currently make. Reads `false` only from a test that supplies one directly.
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux-only; only `note_nav` (Linux) records.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn record_action<R: tauri::Runtime>(
     app: &AppHandle<R>,
     tab: u32,
@@ -588,12 +546,9 @@ pub fn record_action<R: tauri::Runtime>(
     if let Some(s) = app.try_state::<NavActions>() {
         let key = (tab, norm_key(target));
         let mut m = s.0.lock().unwrap_or_else(|e| e.into_inner());
-        // A subframe must not clobber a main-frame entry that is still awaiting its Response.
         if !main_frame && m.get(&key).is_some_and(|(_, mf, _)| *mf) {
             return;
         }
-        // Re-recording an existing key REPLACES its stamp, so the freshest decision is also the
-        // last to be evicted — which is the same preference `insert` already gave it.
         m.insert(
             key,
             (
@@ -602,14 +557,8 @@ pub fn record_action<R: tauri::Runtime>(
                 ACTION_SEQ.fetch_add(1, Ordering::Relaxed),
             ),
         );
-        // Bound THIS tab (see `MAX_ACTIONS_PER_TAB`), not the map: `clear_tab_actions` already
-        // removes a tab wholesale, so a global cap would let one noisy tab evict another tab's
-        // in-flight decisions. Counting per tab is a full scan of the map, which is fine
-        // because this runs once per NavigationAction on a map bounded at
-        // (tabs x MAX_ACTIONS_PER_TAB).
         let held = m.keys().filter(|(t, _)| *t == tab).count();
         if held > MAX_ACTIONS_PER_TAB {
-            // Oldest-first. Ties are impossible: the stamp comes from a monotonic counter.
             let mut aged: Vec<(String, u64)> = m
                 .iter()
                 .filter_map(|((t, k), (_, _, seq))| {
@@ -634,7 +583,7 @@ pub fn record_action<R: tauri::Runtime>(
 /// consuming it would strip the main frame's decision (fail-open), and this is only ever called
 /// from the main-frame Response path, so `None` is the correct answer for a subframe-only key.
 #[cfg_attr(target_os = "android", allow(dead_code))]
-#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux-only; only `decide_at_response` (Linux) consumes.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn take_action<R: Runtime>(app: &AppHandle<R>, tab: u32, target: &str) -> Option<ChainStart> {
     let s = app.try_state::<NavActions>()?;
     let key = (tab, norm_key(target));
@@ -704,11 +653,6 @@ pub fn clear_tab_actions<R: Runtime>(app: &AppHandle<R>, tab: u32) {
 /// URLs; this applies the shared cross-origin predicate. Lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeRedirectGuard_shouldBlock(
     mut env: jni::JNIEnv,
@@ -726,7 +670,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeRedirectGuard_shouldBlock(
         .get_string(&target)
         .map(|s| s.into())
         .unwrap_or_default();
-    // Fails OPEN on a panic, matching `should_block`'s own contract.
     match crate::ffi_guard(|| should_block(&current, &target, scripted != 0, main_frame != 0)) {
         Some(blocked) => blocked as jni::sys::jboolean,
         None => {
@@ -762,26 +705,15 @@ pub extern "system" fn Java_com_aegis_browser_NativeRedirectGuard_openBlockedRed
     from: jni::objects::JString,
     to: jni::objects::JString,
 ) -> jni::sys::jboolean {
-    // Both strings are read into owned `String`s BEFORE the guard: `jni::JNIEnv` is not
-    // `UnwindSafe`, so it must not be captured by the `ffi_guard` closure. Same
-    // constraint as every other JNI entry point in this crate.
     let from: String = env.get_string(&from).map(|s| s.into()).unwrap_or_default();
     let to: String = env.get_string(&to).map(|s| s.into()).unwrap_or_default();
-    // The budget's dedup key is the (from, to) PAIR, so half a pair is not a
-    // redirect: opening on it would bypass dedup entirely.
     if from.is_empty() || to.is_empty() {
         return 0;
     }
-    // A panic in the redirect path must not leave Kotlin with a half-opened tab, so
-    // this FAILS CLOSED (0 = nothing was opened) rather than open, unlike
-    // `shouldBlock` above, which fails OPEN by contract because a drop there is a
-    // navigation the user asked for.
     let Some(app) = crate::android_app() else {
         eprintln!("[aegis-redirect] no app handle yet; refusing to open {to}");
         return 0;
     };
-    // The REAL opener tab id (Kotlin's tab ids are the registry's), so the reopened tab can
-    // inherit its privateness — `0` matched no tab and always opened a normal one.
     let tab = u32::try_from(tab).unwrap_or(0);
     match crate::ffi_guard(|| on_blocked_redirect_to_new_tab(app, tab, &from, &to)) {
         Some(opened) => opened as jni::sys::jboolean,

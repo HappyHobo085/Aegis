@@ -1,4 +1,3 @@
-// src/hooks/useTabTitleSync.ts
 import { useEffect, useRef } from 'react';
 import type { ViewId } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -37,16 +36,12 @@ import { aegis } from '../lib/ipcClient';
  * write each time.
  */
 export function useTabTitleSync(): void {
-  // Survives re-renders without re-subscribing. A ref, not state: this is a
-  // de-duplication cache, not something anything renders.
   const last = useRef(new Map<ViewId, string>());
 
   useEffect(() => {
     const seen = last.current;
     const unsubscribe = aegis.nav.onState((s) => {
       const title = s.title?.trim() ?? '';
-      // An empty title is not information: a page mid-load reports one, and
-      // clearing the tab's title would make the strip fall back to the URL.
       if (!title || seen.get(s.viewId) === title) return;
       seen.set(s.viewId, title);
       void aegis.tabs.setTitle(s.viewId, title);

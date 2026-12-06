@@ -1,7 +1,6 @@
 export type ViewId = number;
 
 export const PRIMARY_VIEW_ID: ViewId = 1;
-// Debounce window for deduplication in milliseconds
 export const DEDUP_WINDOW_MS = 300;
 
 /** https/http are full-navigation schemes; about:blank handled explicitly. */
@@ -21,26 +20,22 @@ export const IPC = {
   viewSetFullscreen: 'view.setFullscreen',
   settingsGet: 'settings.get',
   settingsSet: 'settings.set',
-  // adblock + lists (chrome -> main)
   adblockSetEnabled: 'adblock.setEnabled',
   adblockToggleAllowlist: 'adblock.toggleAllowlist',
   adblockGetState: 'adblock.getState',
   listsUpdateNow: 'lists.updateNow',
   evtListsUpdateResult: 'lists.updateResult',
   evtDataBulkDone: 'data.bulkDone',
-  // favorites (chrome -> main)
   favoritesList: 'favorites.list',
   favoritesAdd: 'favorites.add',
   favoritesUpdate: 'favorites.update',
   favoritesRemove: 'favorites.remove',
   favoritesReorder: 'favorites.reorder',
-  // history (chrome -> main)
   historyList: 'history.list',
   historySearch: 'history.search',
   historyRemove: 'history.remove',
   historyRemoveForOrigin: 'history.removeForOrigin',
   historyClear: 'history.clear',
-  // saved list + tags (chrome -> main)
   savedList: 'saved.list',
   savedAdd: 'saved.add',
   savedRemove: 'saved.remove',
@@ -49,60 +44,48 @@ export const IPC = {
   savedRenameTag: 'saved.renameTag',
   savedDeleteTag: 'saved.deleteTag',
   savedTagUnion: 'saved.tagUnion',
-  // subscriptions (chrome -> main, Phase 4)
   subsList: 'subs.list',
   subsSetEnabled: 'subs.setEnabled',
   subsAdd: 'subs.add',
   subsRemove: 'subs.remove',
-  // custom filters (chrome -> main, Phase 4)
   customFiltersGet: 'customFilters.get',
   customFiltersSet: 'customFilters.set',
-  // allowlist management (chrome -> main, Phase 4)
   adblockRemoveAllowlist: 'adblock.removeAllowlist',
   adblockClearAllowlist: 'adblock.clearAllowlist',
-  // events (main -> chrome renderer)
   evtNavState: 'nav.state',
   evtViewFullscreen: 'view.fullscreen',
   evtNavFailed: 'nav.failed',
   evtNavCrashed: 'nav.crashed',
   evtAdblockBlockedCount: 'adblock.blockedCount',
   evtHistoryChanged: 'history.changed',
-  // downloads (Phase 5, chrome -> main)
   downloadsList: 'downloads.list',
   downloadsRemove: 'downloads.remove',
   downloadsClear: 'downloads.clear',
   downloadsOpenFile: 'downloads.openFile',
   downloadsShowInFolder: 'downloads.showInFolder',
   downloadsCancel: 'downloads.cancel',
-  // permissions (Phase 5, chrome <-> main)
   permissionsList: 'permissions.list',
   permissionsRemove: 'permissions.remove',
   permissionsClear: 'permissions.clear',
   permissionsResolve: 'permissions.resolve',
-  // data export/import (Phase 5, chrome -> main)
   dataExport: 'data.export',
   dataImport: 'data.import',
-  // element picker (Phase 5, chrome -> main)
   pickerStart: 'picker.start',
   pickerStop: 'picker.stop',
-  // events (Phase 5, main -> chrome renderer)
   evtPickerPicked: 'picker.picked',
   evtPickerState: 'picker.state',
   evtSubsChanged: 'subs.changed',
   evtDownloadsChanged: 'downloads.changed',
   evtPermissionsPrompt: 'permissions.prompt',
-  // auto-update (Phase S1, chrome <-> main)
   updateGetState: 'update.getState',
   updateCheckNow: 'update.checkNow',
   updateRestartToInstall: 'update.restartToInstall',
   evtUpdateState: 'update.state',
-  // safety interstitial (Phase 3a, chrome <-> main)
   safetyGetState: 'safety.getState',
   safetyProceed: 'safety.proceed',
   safetyListExceptions: 'safety.listExceptions',
   safetyRemoveException: 'safety.removeException',
   evtSafetyInterstitial: 'safety.interstitial',
-  // tabs (chrome -> main)
   tabsCreate: 'tabs.create',
   tabsClose: 'tabs.close',
   tabsActivate: 'tabs.activate',
@@ -112,10 +95,8 @@ export const IPC = {
   tabsList: 'tabs.list',
   tabsSetTitle: 'tabs.setTitle',
   tabsRecordNav: 'tabs.recordNav',
-  // events (main -> chrome): the tab list + which is active
   evtTabsState: 'tabs.state',
   evtTabsShortcut: 'tabs.shortcut',
-  // sync (E2E-encrypted cross-platform sync)
   syncGetState: 'sync.getState',
   syncEnableNew: 'sync.enableNew',
   syncEnableFromPhrase: 'sync.enableFromPhrase',
@@ -127,30 +108,19 @@ export const IPC = {
   syncListDevices: 'sync.listDevices',
   syncRemoveDevice: 'sync.removeDevice',
   syncApproveDevice: 'sync.approveDevice',
-  // events (main -> chrome): engine state + a targeted post-merge change notice
   evtSyncState: 'sync.state',
   evtSyncChanged: 'sync.changed',
-  // event (main -> chrome): a sync peer tried to write a vault record that did not
-  // authenticate under this device's vault key, so it was QUARANTINED and never written.
-  // A rejected forgery, not a sync failure — reported separately so it can never fail the
-  // other namespaces or surface as a scary sync error. See `src-tauri/AGENTS.md`.
   evtSyncVaultQuarantined: 'sync.vaultQuarantined',
-  // form detection (main <- chrome)
   formDetectLoginForm: 'form.detectLoginForm',
   evtFormDetectResult: 'form.detectionResult',
-  // find-in-page (chrome -> main; Task 9+ wires the Rust/Kotlin back-ends)
   findStart: 'find.start',
   findNext: 'find.next',
   findPrev: 'find.prev',
   findClose: 'find.close',
-  // event (main -> chrome): live match count / active index
   evtFindState: 'find.state',
-  // page zoom (chrome <-> main)
   zoomGet: 'zoom.get',
   zoomSet: 'zoom.set',
-  // event (main -> chrome): a tab's zoom factor changed
   evtZoomChanged: 'zoom.changed',
-  // password vault (Phase A — manage only, NO autofill)
   vaultGetState: 'vault.getState',
   vaultCreate: 'vault.create',
   vaultUnlock: 'vault.unlock',
@@ -160,15 +130,12 @@ export const IPC = {
   vaultUpdate: 'vault.update',
   vaultRemove: 'vault.remove',
   vaultSearch: 'vault.search',
-  // Phase B — autofill + sync
   vaultAutofill: 'vault.autofill',
   vaultAutofillSuggestions: 'vault.autofillSuggestions',
   evtVaultState: 'vault.state',
   evtVaultChanged: 'vault.changed',
-  // form detection events (Phase B)
   evtFormState: 'form.state',
   evtFormWillSubmit: 'form.willSubmit',
-  // fingerprint per-site allowlist (chrome -> main)
   fingerprintGetState: 'fingerprint.getState',
   fingerprintToggleAllowlist: 'fingerprint.toggleAllowlist',
   fingerprintRemoveAllowlist: 'fingerprint.removeAllowlist',
@@ -177,13 +144,11 @@ export const IPC = {
   webrtcToggleExempt: 'webrtc.toggleExempt',
   webrtcRemoveExempt: 'webrtc.removeExempt',
   webrtcClearExempt: 'webrtc.clearExempt',
-  // proxy (content-webview proxy: mode/scheme/host/port/bypass)
   proxyGetState: 'proxy.getState',
   proxySetConfig: 'proxy.setConfig',
   proxyClear: 'proxy.clear',
   proxyTestConnection: 'proxy.testConnection',
   evtProxyState: 'proxy.state',
-  // workspaces (chrome -> main)
   workspaceList: 'workspace.list',
   workspaceCreate: 'workspace.create',
   workspaceSwitch: 'workspace.switch',
@@ -191,16 +156,9 @@ export const IPC = {
   workspaceSetColor: 'workspace.setColor',
   workspaceRemove: 'workspace.remove',
   workspaceReorder: 'workspace.reorder',
-  // event (main -> chrome): workspace list + active workspace
   evtWorkspaceState: 'workspace.state',
-  // popover surface. `popover.set` positions + fills the surface webview (see
-  // src-tauri/src/popover.rs); `popover.picked` is what the surface reports back.
   popoverSet: 'popover.set',
-  // main -> surface: the payload for whichever popover is open. Sent with a TARGETED emit,
-  // never broadcast: it carries browsing-history titles.
   evtPopoverPayload: 'popover.payload',
-  // surface -> main: what the user picked. Rust re-validates it before re-emitting to the
-  // chrome, so `onPicked` only ever sees a pick that matched the open popover.
   evtPopoverPicked: 'popover.picked',
 } as const;
 
@@ -289,7 +247,6 @@ export interface NavCrashed {
   reason: string;
 }
 
-// ---- tabs data model ----
 /** One row in the tab strip. `live` is false for a discarded ("asleep") tab. */
 export interface TabMeta {
   id: ViewId;
@@ -310,7 +267,6 @@ export interface TabsState {
   activeId: ViewId;
 }
 
-// ---- workspace data model ----
 export interface Workspace {
   id: string;
   name: string;
@@ -338,7 +294,6 @@ export type TabShortcut =
   | 'jump8'
   | 'jumpLast';
 
-// ---- places data model (Phase 3) ----
 export interface Favorite {
   id: number;
   name: string;
@@ -358,7 +313,6 @@ export interface SavedItem {
   tags: string[];
   savedAt: number;
 }
-// ---- downloads / permissions data model (Phase 5) ----
 export interface DownloadEntry {
   id: number;
   url: string;
@@ -366,7 +320,7 @@ export interface DownloadEntry {
   savePath: string;
   state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';
   receivedBytes: number;
-  totalBytes: number; // 0 when unknown
+  totalBytes: number;
   startedAt: number;
 }
 export interface SitePermission {
@@ -457,10 +411,10 @@ export interface ContentInset {
  * disk store + a main-frame-origin re-apply hook WITHOUT changing this IPC surface. */
 export interface ZoomState {
   viewId: ViewId;
-  factor: number; // clamped to [0.5, 3.0]
+  factor: number;
 }
 export interface FingerprintState {
-  level: string; // 'off' | 'standard' | 'strict'
+  level: string;
   allowlistedHosts: string[];
 }
 
@@ -558,17 +512,16 @@ export interface AutofillResult {
   password: string;
 }
 
-// ---- adblock data model ----
 export interface AdblockState {
-  enabled: boolean; // global on/off
-  allowlistedHosts: string[]; // hosts where blocking is suppressed
-  sessionBlocked: number; // monotonic session total
-  pageBlocked?: number; // active tab's current-page count (recovers it on mount/tab-switch when live events were missed)
+  enabled: boolean;
+  allowlistedHosts: string[];
+  sessionBlocked: number;
+  pageBlocked?: number;
 }
 export interface BlockedCount {
   viewId: ViewId;
-  page: number; // resets each top-frame, non-same-document navigation
-  session: number; // monotonic
+  page: number;
+  session: number;
 }
 export interface ListSourceResult {
   listId: string;
@@ -577,15 +530,15 @@ export interface ListSourceResult {
 }
 export interface ListUpdateResult {
   perSource: ListSourceResult[];
-  lastUpdated: number; // epoch ms of this refresh attempt
+  lastUpdated: number;
 }
 
 export interface UpdateState {
   status:
     'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
-  version: string | null; // available/downloaded version, else null
-  percent: number; // download progress 0..100
-  error: string | null; // last error message, else null
+  version: string | null;
+  percent: number;
+  error: string | null;
 }
 
 /**
@@ -618,16 +571,16 @@ export interface Subscription {
 export interface SearchEngine {
   id: string;
   name: string;
-  template: string; // contains %s
+  template: string;
 }
 
 export interface Settings {
   homeUrl: string;
   primaryColor: string;
-  defaultSearchTemplate: string; // e.g. https://duckduckgo.com/?q=%s
-  searchEngines: SearchEngine[]; // editable in Settings → Search; validated by settings.rs
+  defaultSearchTemplate: string;
+  searchEngines: SearchEngine[];
   hideChromeByDefault: boolean;
-  downloadDir: string; // '' → main resolves to app.getPath('downloads')
+  downloadDir: string;
   httpsOnly: boolean;
   /** Minutes a background tab may sit idle before it is discarded (reloaded on
    * return). 0 disables time-based discard. */

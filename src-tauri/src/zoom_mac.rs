@@ -18,7 +18,6 @@ pub fn set(pw: &tauri::webview::PlatformWebview, factor: f64) {
     }
     // SAFETY: ptr is non-null and is a valid WKWebView owned by wry.
     if let Some(webview) = unsafe { Retained::retain(ptr) } {
-        // setPageZoom takes CGFloat (= f64 on all Apple targets); pass factor directly.
         unsafe { webview.setPageZoom(factor) };
     }
 }

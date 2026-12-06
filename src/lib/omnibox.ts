@@ -1,17 +1,3 @@
-// src/lib/omnibox.ts
-//
-// Pure ranking logic for the address-bar suggestion list (the "omnibox").
-// No React, no IPC — everything here is a deterministic function of the query plus
-// the caller-supplied stores, so it is unit-testable and reused by both shells
-// (the desktop AddressBar and the Android MobileTopBar).
-//
-// Ordering contract, highest priority first:
-//   1. "Go to …"      — only when the typed text is an address, not a phrase.
-//   2. Favorites      — user-pinned, so they outrank equally-good history hits.
-//   3. Saved pages    — explicitly kept by the user.
-//   4. History        — best match wins; ties break toward the more recent visit.
-//   5. "Search for …" — always last, as the escape hatch for a phrase.
-
 import type { Favorite, HistoryEntry, SavedItem } from '../../shared/types';
 import { addressParse, isUrlLikeInput } from './addressParse';
 import { fuzzyMatch } from './fuzzySearch';
@@ -39,8 +25,6 @@ export const OMNIBOX_LIMIT = 8;
 /** Rows shown for an empty query (the "Recent" jump-back list). */
 export const OMNIBOX_RECENT_LIMIT = 6;
 
-// Source weights. A favorite the user pinned outranks an identical history hit;
-// a saved page sits between the two.
 const FAVORITE_WEIGHT = 30;
 const SAVED_WEIGHT = 14;
 const HISTORY_WEIGHT = 0;
@@ -78,8 +62,6 @@ function scoreCandidate(
 ): { score: number; titleMatches: number[]; urlMatches: number[] } {
   const titleHit = fuzzyMatch(query, title);
   const urlHit = url.length > 0 ? fuzzyMatch(query, url) : null;
-  // Rank on the better of the two, but remember where it came from so the caller
-  // can highlight the right string. A title hit always wins the highlight.
   const useTitle = titleHit !== null && (urlHit === null || titleHit.score >= urlHit.score);
   const score = useTitle ? titleHit!.score : (urlHit?.score ?? 0);
   return {
@@ -128,7 +110,6 @@ export function buildOmniboxSuggestions(input: OmniboxInput): OmniboxSuggestion[
   const query = input.query.trim();
   const limit = input.limit ?? OMNIBOX_LIMIT;
 
-  // ── Empty query: recent history, newest first ──────────────────────────
   if (query.length === 0) {
     const recentLimit = Math.min(limit, OMNIBOX_RECENT_LIMIT);
     return [...history]
@@ -190,8 +171,6 @@ export function buildOmniboxSuggestions(input: OmniboxInput): OmniboxSuggestion[
     });
   }
 
-  // Rank, then drop duplicate URLs keeping the strongest (a bookmarked page should
-  // not also appear as a bare history row).
   candidates.sort((a, b) => b.score - a.score);
   const seen = new Set<string>();
   const ranked: Candidate[] = [];
@@ -202,8 +181,6 @@ export function buildOmniboxSuggestions(input: OmniboxInput): OmniboxSuggestion[
     ranked.push(candidate);
   }
 
-  // A direct host hit floats to the very top, above favorites with a weaker
-  // textual match — typing the address you want should never be out-ranked.
   if (queryHost.length > 0) {
     const exact = ranked.find((c) => normalizeForDedupe(c.url).split('/')[0] === queryHost);
     if (exact) {
@@ -212,15 +189,8 @@ export function buildOmniboxSuggestions(input: OmniboxInput): OmniboxSuggestion[
     }
   }
 
-  // The "Search for …" row is the escape hatch for a phrase — but only when
-  // there is a real template to build it from. A missing/blank template (the
-  // AddressBar renders without stores, unit tests) would otherwise produce a row
-  // that navigates to the empty string, so the row is dropped and its reserved
-  // slot goes to the store rows instead.
   const canSearch = searchTemplate.includes('%s');
 
-  // Reserve the last row for the "Search for …" escape hatch, so at most
-  // `limit - 1` store rows precede it.
   const head: OmniboxSuggestion[] = [];
   if (isUrlLikeInput(query)) {
     const parsed = addressParse(query, { currentUrl: '', searchTemplate });

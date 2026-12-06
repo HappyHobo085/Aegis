@@ -1,12 +1,3 @@
-// WebRTC "public-only" document-start shim — wraps RTCPeerConnection to drop local/
-// private ICE candidates (keeping TURN/relay + public reflexive) so a page can't read
-// the user's LAN/loopback IP, while calls still work. FAIL-OPEN throughout: any error
-// keeps the candidate / returns data unchanged, so a shim bug never breaks a page's JS.
-//
-// This file is the SHIPPED artifact: Rust includes it verbatim via include_str! and the
-// vitest runtime test (src/lib/webrtcShim.test.ts) executes it against a fake
-// RTCPeerConnection. The Rust fns in webrtc_shim.rs are a parallel reference (also tested)
-// — isLocalAddr below MUST match Rust is_local_address.
 (function(){
   try {
     var OrigPC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
@@ -14,22 +5,22 @@
     function isLocalAddr(a){
       if(!a) return false;
       a = String(a).toLowerCase();
-      if(a.endsWith('.local')) return true;                 // mDNS host (suffix, matches Rust)
-      if(a.indexOf(':') >= 0){                               // IPv6 (or IPv4-mapped IPv6)
-        if(a === '::1') return true;                         // loopback
+      if(a.endsWith('.local')) return true;
+      if(a.indexOf(':') >= 0){
+        if(a === '::1') return true;
         var c = a.lastIndexOf(':');
-        if(a.indexOf('.') > c){ a = a.slice(c+1); }          // ::ffff:192.168.1.5 → classify the IPv4
+        if(a.indexOf('.') > c){ a = a.slice(c+1); }
         else return a.indexOf('fc')===0||a.indexOf('fd')===0||a.indexOf('fe8')===0||a.indexOf('fe9')===0||a.indexOf('fea')===0||a.indexOf('feb')===0;
       }
-      var p = a.split('.');                                  // IPv4 dotted-quad (or a mapped ::ffff:x.x.x.x)
+      var p = a.split('.');
       if(p.length !== 4) return false;
       var n0 = parseInt(p[0],10), n1 = parseInt(p[1],10);
       if(isNaN(n0)||isNaN(n1)) return false;
-      if(n0===10) return true;                               // 10/8
-      if(n0===127) return true;                              // loopback 127/8
-      if(n0===192 && n1===168) return true;                  // 192.168/16
-      if(n0===169 && n1===254) return true;                  // link-local 169.254/16
-      if(n0===172 && n1>=16 && n1<=31) return true;          // 172.16/12
+      if(n0===10) return true;
+      if(n0===127) return true;
+      if(n0===192 && n1===168) return true;
+      if(n0===169 && n1===254) return true;
+      if(n0===172 && n1>=16 && n1<=31) return true;
       return false;
     }
     function keepCand(c){
@@ -41,8 +32,8 @@
         if(t.length < 8) return true;
         var ti = t.indexOf('typ');
         if(ti < 0 || ti+1 >= t.length) return true;
-        if(t[ti+1] === 'relay') return true;                 // TURN relay → keep
-        return !isLocalAddr(t[4]);                           // drop local host/srflx
+        if(t[ti+1] === 'relay') return true;
+        return !isLocalAddr(t[4]);
       } catch (e) { return true; }
     }
     function filterSdp(sdp){
@@ -63,11 +54,6 @@
         }).join(nl);
       } catch (e) { return sdp; }
     }
-    // Every filter is installed ONCE, on the PROTOTYPE (audit 4.6). They used to be own
-    // properties of each instance while the prototype kept the originals, so a page could read
-    // the private address straight off the prototype — `RTCPeerConnection.prototype.createOffer
-    // .call(pc)`, the prototype's `localDescription` getter, `EventTarget.prototype
-    // .addEventListener.call(pc, 'icecandidate', …)` — with no shim in the way.
     var proto = OrigPC.prototype;
     function filteredIce(fn){
       return function(ev){
@@ -75,8 +61,6 @@
         return fn.call(this, ev);
       };
     }
-    // One wrapper per listener, remembered on the listener, so removeEventListener(fn) can
-    // find and detach the closure that was actually registered.
     function iceWrap(fn){
       if(!fn.__aegisIceWrap){
         try { Object.defineProperty(fn, '__aegisIceWrap', { value: filteredIce(fn), configurable: true }); } catch (e) { return filteredIce(fn); }
@@ -84,7 +68,6 @@
       return fn.__aegisIceWrap;
     }
     function isPC(o){ try { return o instanceof OrigPC; } catch (e) { return false; } }
-    // The REAL add/remove, resolved before anything is patched (usually EventTarget's).
     var baseAdd = proto.addEventListener;
     var baseRemove = proto.removeEventListener;
     function addFor(add){
@@ -107,12 +90,6 @@
         Object.defineProperty(proto, 'removeEventListener', { configurable: true, writable: true, value: removeFor(baseRemove) });
       }
     } catch (e) {}
-    // NOT patched: EventTarget.prototype. Doing so (to also filter
-    // `EventTarget.prototype.addEventListener.call(pc, 'icecandidate', …)`) replaced a method every
-    // script on every page calls, and pages whose anti-tamper code checks it reloaded forever.
-    // That one bypass is the accepted cost; the SDP and getStats filters still apply to it.
-    // onicecandidate: EventHandler REPLACE semantics — detach the prior wrapper before
-    // attaching a new one; assigning null detaches (no accumulation, no zombie listener).
     try {
       Object.defineProperty(proto, 'onicecandidate', {
         configurable: true,
@@ -124,7 +101,6 @@
         }
       });
     } catch (e) {}
-    // createOffer/createAnswer: filter the returned SDP (belt-and-suspenders).
     ['createOffer','createAnswer'].forEach(function(m){
       try {
         var orig = proto[m];
@@ -138,7 +114,6 @@
         };
       } catch (e) {}
     });
-    // localDescription getters: filter SDP on read (closes the direct-read bypass).
     ['localDescription','currentLocalDescription','pendingLocalDescription'].forEach(function(p){
       try {
         var d = Object.getOwnPropertyDescriptor(proto, p);
@@ -150,10 +125,6 @@
         }});
       } catch (e) {}
     });
-    // getStats: the stats report's local/remote-candidate entries carry .address/.ip,
-    // exposing the LAN IP even when the event + SDP are filtered. Return a sanitized
-    // copy (a Map, which mirrors RTCStatsReport's forEach/get/iteration) with private
-    // host/srflx addresses nulled; keep relay. Fail-open: any error → original report.
     try {
       var origStats = proto.getStats;
       if(typeof origStats === 'function'){
@@ -188,8 +159,6 @@
     function Patched(){ return wrap(new OrigPC(...arguments)); }
     Patched.prototype = OrigPC.prototype;
     try { Patched.prototype.constructor = Patched; } catch (e) {}
-    // Preserve the original constructor's static methods (generateCertificate, etc.) so a
-    // page that calls them doesn't throw (FAIL-OPEN: a wrapped constructor must not break JS).
     try {
       Object.getOwnPropertyNames(OrigPC).forEach(function(k){
         if(!(k in Patched)){

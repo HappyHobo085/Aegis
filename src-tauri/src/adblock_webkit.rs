@@ -1,36 +1,3 @@
-// Linux ad-blocking via WebKit content filters + cosmetic injection.
-//
-// WebKit exposes no external-request interception, so network blocking uses
-// declarative content filters (Safari content-blocker JSON) loaded into the
-// content webview's UserContentManager. The safe webkit2gtk binding stubs
-// `add_filter`, so we compile + add each filter via `webkit2gtk-sys` FFI.
-//
-// Compiling ~78k rules takes many seconds, so we cache: `WebKitUserContentFilterStore`
-// stores compiled filters by identifier on disk. First run compiles (`save`); later
-// runs load the pre-compiled bytecode (`load`, fast). A version-marker file (keyed on
-// the source hash) selects load-vs-save. Both are async (GAsyncReadyCallback); the
-// filter is added to the UserContentManager in the callback.
-//
-// Converted rules already include cosmetic `css-display-none`, so the content filters
-// cover element hiding too.
-//
-// The per-host ad-block allowlist rides along as `ignore-previous-rules` exceptions
-// compiled INTO these rules (`adblock_convert::allowlist_exemptions`) — WebKit has no
-// per-request interception to consult at filter-compile time. Because `ignore-previous-
-// rules` only reaches rules in the SAME content filter, and each chunk here is its own
-// filter, the converter appends a copy of the exceptions to EVERY chunk. An allowlist
-// change therefore has to rebuild and re-apply the filters, which `adblock.rs` does via
-// `install_adblock` (the result is hash-cached on the lists + the allowlist).
-//
-// Mechanism proven (a content filter blocks a target URL; verified 2026-06-13).
-//
-// There is deliberately NO `#![allow(dead_code)]` here, and that is worth stating: this
-// module is declared `#[cfg(target_os = "linux")]` (lib.rs), so it is compiled on exactly
-// one platform, and a blanket allow would suppress that platform's real dead-code
-// diagnostics without silencing anything on the platforms where the module does not
-// exist at all. Every item here has a caller on Linux; if one loses it, the warning that
-// appears is the correct one. The sibling module `adblock_convert` needed a cfg gate on
-// its DECLARATION for the same reason — see the note on that `mod` in lib.rs.
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,17 +21,6 @@ fn filters_cell() -> &'static Mutex<Option<CachedFilters>> {
     FILTERS.get_or_init(|| Mutex::new(None))
 }
 
-// --- Deferred ready-marker (fixes a stale-cache race) ---
-// Compiling a chunk persists it to the on-disk store ASYNCHRONOUSLY (the
-// `webkit_user_content_filter_store_save` callback). The "these filters are
-// compiled" marker must therefore be written only AFTER every save callback has
-// fired — writing it up front (as install_adblock used to) races a mid-compile
-// exit: the marker survives but the blobs are partial/stale, so the next launch
-// does `cached=true` and loads incomplete filters → silent under-blocking.
-// `arm_ready_marker` records how many compiles to wait for; each `save_done`
-// decrements, and the last one writes the marker. Callbacks run on the single GTK
-// main loop, so plain atomics (no real concurrency) are enough. Armed only on the
-// compile path (`cached=false`); loads leave the count at 0 and never write.
 static SAVES_PENDING: AtomicUsize = AtomicUsize::new(0);
 static READY_MARKER: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 fn ready_marker_cell() -> &'static Mutex<Option<PathBuf>> {
@@ -101,7 +57,7 @@ pub fn arm_ready_marker(expected: usize, marker: PathBuf) {
 /// completes, write the ready-marker. No-op when not armed (the load path).
 fn note_save_complete() {
     if SAVES_PENDING.load(Ordering::SeqCst) == 0 {
-        return; // not armed (load path, or already written)
+        return;
     }
     if SAVES_PENDING.fetch_sub(1, Ordering::SeqCst) == 1 {
         if let Some(marker) = ready_marker_cell()
@@ -170,7 +126,7 @@ fn is_content_label(label: &str) -> bool {
 }
 
 /// Install `chunks` as WebKit content filters on one webview's UserContentManager.
-#[allow(clippy::ptr_arg)] // store_dir is cloned into an async closure that must be 'static; &Path can't be moved into it
+#[allow(clippy::ptr_arg)]
 fn install_on<R: Runtime>(
     content: tauri::Webview<R>,
     chunks: &[String],
@@ -185,17 +141,11 @@ fn install_on<R: Runtime>(
             eprintln!("[aegis-cf] no user content manager");
             return;
         };
-        // Drop whatever filters this webview already has. A previous, LONGER compile left
-        // `aegis-{N..}` installed on every open tab, and those stale rules would keep applying
-        // alongside the new set (audit 4.2). Clearing first also makes the outcome independent
-        // of whether WebKit replaces a same-id filter on add.
         ucm.remove_all_filters();
         let _ = std::fs::create_dir_all(&store_dir);
         let Ok(dir_c) = CString::new(store_dir.to_string_lossy().as_bytes()) else {
             return;
         };
-        // One store handle (to the on-disk cache dir), shared by all chunks and
-        // intentionally leaked (it must outlive the async callbacks; app lifetime).
         let store =
             unsafe { webkit2gtk::ffi::webkit_user_content_filter_store_new(dir_c.as_ptr()) };
         if store.is_null() {
@@ -301,8 +251,6 @@ unsafe extern "C" fn save_done(
     let filter =
         webkit2gtk::ffi::webkit_user_content_filter_store_save_finish(store, res, &mut err);
     add_and_finish(filter, err, user_data as *mut FilterCtx, "compiled+added");
-    // A compile finished — only now is this chunk safely on disk. Write the marker
-    // once the last one lands (avoids the stale-cache race; see arm_ready_marker).
     note_save_complete();
 }
 

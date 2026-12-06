@@ -1,4 +1,3 @@
-// src/components/BookmarkButton.tsx
 import { Bookmark } from 'lucide-react';
 
 export interface BookmarkButtonProps {

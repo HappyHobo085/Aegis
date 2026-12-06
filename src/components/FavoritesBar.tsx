@@ -1,4 +1,3 @@
-// src/components/FavoritesBar.tsx
 import type { Favorite } from '../../shared/types';
 import { useHorizontalWheel } from '../hooks/useHorizontalWheel';
 

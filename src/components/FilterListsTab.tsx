@@ -1,4 +1,3 @@
-// src/components/FilterListsTab.tsx
 import { useState } from 'react';
 import type { Subscription, ListUpdateResult, ListSourceResult } from '../../shared/types';
 import { normalizeSavedUrl } from '../lib/addressParse';
@@ -25,12 +24,6 @@ export function FilterListsTab({ subs, setEnabled, add, remove, updateNow }: Fil
       setAddError(result.reason);
       return;
     }
-    // `normalizeSavedUrl` above already refused a non-http(s) URL, so what is left that the
-    // core can still refuse is the cache id: `subs.rs::safe_list_id` rejects a URL whose
-    // last path segment is `.` or `..`. The draft is the user's work, so — as in
-    // `SearchTab`'s engine form — it is cleared only once the write is ACCEPTED. Wiping it on
-    // dispatch destroyed typing that was never stored, and because the promise was floating
-    // the refusal never reached the user at all: an unhandled rejection.
     void (async () => {
       try {
         await add(result.url);
@@ -46,11 +39,6 @@ export function FilterListsTab({ subs, setEnabled, add, remove, updateNow }: Fil
     setUpdating(true);
     void updateNow()
       .then((r) => setResults(r.perSource))
-      // `updateNow` can now REJECT — it used to be a promise that could only resolve or
-      // hang, and its only settlement path was a one-shot event from a detached core
-      // thread. Without a handler here a rejection would surface as an unhandled promise
-      // rejection while `finally` silently re-enabled the button, so the user would see
-      // the control recover with no explanation of why the refresh produced nothing.
       .catch((e: unknown) => toast.error(saveErrorText(e)))
       .finally(() => setUpdating(false));
   };
@@ -78,8 +66,6 @@ export function FilterListsTab({ subs, setEnabled, add, remove, updateNow }: Fil
             <span className="filter-lists-tab__id">{s.listId}</span>
             <span className="filter-lists-tab__url">{s.url}</span>
             {s.builtin ? (
-              // Built-in defaults are toggleable but not removable (disable, don't delete)
-              // — re-seeding respects a removal, so hiding Remove keeps them present.
               <span className="filter-lists-tab__builtin" title="Default list (toggle to disable)">
                 Built-in
               </span>

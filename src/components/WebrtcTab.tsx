@@ -1,11 +1,3 @@
-// src/components/WebrtcTab.tsx
-//
-// The "WebRTC" settings tab — one third of what used to be the single Security tab.
-// Owns the local-IP-leak policy and the per-site exemption list.
-//
-// The exemption list is a SEPARATE, NEVER-SYNCED store from the ad-block allowlist
-// (see `src/lib/url.ts`'s `hostCovered` note and `src/AGENTS.md`), which is why it
-// needs its own three props rather than sharing the allowlist's.
 import { useState } from 'react';
 import type { Settings, WebrtcExemptState } from '../../shared/types';
 
@@ -87,14 +79,6 @@ export function WebrtcTab({
             disabled={exemptHost.trim() === ''}
             onClick={() => {
               const h = exemptHost.trim();
-              // No `if (!h) return;` here, and that is deliberate: the button's
-              // `disabled={exemptHost.trim() === ''}` is the SINGLE enforcement point, and a
-              // second guard inside the handler is unreachable — a disabled button never
-              // dispatches, so the branch could never run and no test could ever cover it.
-              // It was written once, measured as 0% covered, and deleted rather than kept
-              // as decorative defence.
-              // "Add" must only ADD. toggleExempt would REMOVE an already-exempt host, so
-              // guard against the host already being present (idempotent add).
               if (!webrtcExempt.exemptHosts.includes(h)) {
                 toggleWebrtcExempt(h);
               }

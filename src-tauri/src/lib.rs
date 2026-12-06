@@ -1,69 +1,20 @@
-// `unsafe` is denied crate-wide. Every site we have is FFI glue to a platform
-// API (WebKitGTK, WebView2, WKWebView, the OS keychain, JNI), and each such
-// module opts back in with a bare `#[allow(unsafe_code)]` on its `mod`
-// declaration above — so the unsafe surface is an explicit, reviewable list of
-// 12 modules rather than something you have to grep for. Adding a new `unsafe`
-// now requires deliberately saying so, and CI's `clippy -D warnings` enforces
-// it. Keep the allow list as small as the platform demands.
 #![deny(unsafe_code)]
 
 mod adblock;
-// The bundled filter lists (EasyList + EasyPrivacy + Peter Lowe's), single-sourced so
-// every ad-block tier blocks from the identical set across all platforms.
-// WebKit content-blocker conversion. Its only caller is `install_adblock`, which is
-// `#[cfg(target_os = "linux")]`, so on every other platform the whole module is dead. The
-// `test` arm keeps its unit tests running everywhere; that is why the module carries no
-// `#![allow(dead_code)]` -- a blanket allow would suppress Linux's real diagnostics too.
 #[cfg(any(target_os = "linux", test))]
 mod adblock_convert;
-mod adblock_lists;
-// Form detection for autofill triggering
-mod form;
-// Chromium-side network ad-blocking engine (`should_block`). Used by Android (JNI
-// export) and Windows (WebView2 interception, adblock_win) for full request blocking,
-// and by ALL desktop platforms to drop ad/tracker pop-unders in nav::on_new_window.
 #[cfg(any(desktop, target_os = "android", test))]
 mod adblock_engine;
-// Scripted cross-origin top-frame redirect blocker (anti-malvertising). Pure
-// policy (should_block) + per-tab app-initiated nav registry; each platform's
-// native nav-policy hook derives the inputs and cancels. The design is recorded in
-// `redirect_guard`'s own module header and in `src-tauri/AGENTS.md` (gotcha 14) —
-// the spec this used to cite was deleted in commit 58d2c4b and is not recoverable.
-#[cfg(any(desktop, target_os = "android", test))]
-mod redirect_guard;
-// Cross-platform post-change ad-block re-apply (WebKit reinstall on Linux + engine policy
-// mirror + engine FilterSet reload everywhere). Replaces the Linux-only install_adblock
-// calls so sub/custom-filter changes take effect on Win/macOS/Android too.
-mod adblock_refresh;
-// Windows full network ad-block: our own WebView2 WebResourceRequested interceptor.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod adblock_win;
-// Address-bar URL tracking for same-document (History-API/hash) navigations — the
-// per-platform analog of Linux's WebKitGTK notify::uri (linux_layout::connect_url_tracker):
-// WebView2 SourceChanged on Windows, WKWebView `URL` KVO on macOS.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod nav_url_win;
-// Windows scripted cross-origin top-frame redirect guard: WebView2 NavigationStarting.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod nav_policy_win;
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod nav_url_mac;
-// Injected (document-start) ad/tracker blocker for the content webview — the ad-block
-// layer on Windows/macOS (wry can't intercept their requests), verifiable on Linux where
-// it supplements the WebKit content filters, and on Android it provides the pop-under
-// guard + injected ad-block tier via the NativeInject JNI getter (Android injected
-// nothing before this). Gated like adblock_engine so the JNI export links on Android.
 #[cfg(any(desktop, target_os = "android", test))]
 mod adblock_inject;
-// WebRTC IP-leak defense: the document-start shim builder + reference filter rules.
-// Gated like adblock_engine so the NativeWebrtc JNI export links on Android.
+mod adblock_lists;
+mod adblock_refresh;
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
+#[allow(unsafe_code)]
 mod adblock_webkit;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod adblock_win;
 /// Linux-only webview container (`AegisFixed`, a `GtkFixed` subclass). Gated on the OS, not
 /// on `test`: unlike `aegis_layout` below it cannot even be COMPILED off Linux (every item in
 /// it is a gtk-rs subclass), and CI builds the Windows and macOS targets with `-D warnings`,
@@ -77,6 +28,23 @@ mod aegis_container;
 /// keeps its unit tests running on every platform, the same shape `adblock_convert` uses.
 #[cfg(any(target_os = "linux", test))]
 mod aegis_layout;
+mod crypto;
+mod customfilters;
+mod data;
+mod downloads;
+mod farble;
+mod find;
+#[cfg(target_os = "linux")]
+mod find_linux;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod find_mac;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod find_win;
+mod form;
+mod history;
+mod jsonstore;
 /// Link gestures (Ctrl/Cmd+click, middle-click, Shift+click -> new background tab), injected
 /// at document-start on EVERY platform and AHEAD of the ad-block layer: it reads the native
 /// `window.open` that `adblock_inject`'s pop-under guard would otherwise replace, which is
@@ -84,86 +52,62 @@ mod aegis_layout;
 /// doc for why the layer needs no IPC channel.
 mod link_gestures;
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
+#[allow(unsafe_code)]
 mod linux_layout;
+mod nav;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod nav_policy_win;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod nav_url_mac;
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod nav_url_win;
+mod permissions;
+#[allow(unsafe_code)]
+mod picker;
+mod places;
 /// The popover surface (spec `docs/superpowers/specs/2026-10-04-popover-surface-design.md`).
 /// Compiled on EVERY platform, though only DESKTOP uses it: `create_surface`/`place_webview`
 /// are no-ops on mobile, and `popover.set` there is accepted and ignored. That is deliberate —
 /// it lets a chrome component call the hook unconditionally instead of branching on platform,
 /// and Android's in-chrome popovers keep working exactly as before.
 mod popover;
-/// Per-host WebRTC IP-leak exemptions. LOCAL-ONLY store — see the module doc for why
-/// this is not the ad-block allowlist.
-mod webrtc_exempt;
+mod proxy;
 #[cfg(any(desktop, target_os = "android", test))]
-mod webrtc_shim;
-// Sync engine (F2b) crypto: key tree + recovery phrase + record seal/open. Ungated — the
-// crypto deps build on every target (the cross-compile gate confirmed this), incl. Android.
-mod crypto;
-// Anti-fingerprinting (farbling): one-way session salt + per-session public SEED derivation.
-// Ungated — the HKDF/getrandom deps build on every target.
-mod farble;
-// Per-device Ed25519 signed-token auth for the sync server (F2b).
-mod customfilters;
-mod data;
-mod downloads;
-mod history;
-mod jsonstore;
-mod nav;
-mod permissions;
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod picker;
-mod places;
+mod redirect_guard;
 mod safety;
 mod settings;
 mod subs;
+mod sync;
 mod sync_auth;
-// Sync data-layer (F2a): the HLC envelope + stable device node id that timestamp every
-// syncable record. Pure/ungated — the sync engine (F2b) builds on this frozen contract.
 mod sync_envelope;
 mod sync_identity;
-// Sync seed at rest (F2b): OS keychain (desktop) / passphrase-wrapped fallback + the
-// per-install device salt. Android hardware-Keystore path wired in the Android-parity step.
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
+#[allow(unsafe_code)]
 mod sync_keystore;
-// The merge seam F2b consumes: SYNCABLE stores + read_all/merge_into (HLC last-writer-wins).
 mod sync_stores;
-// The sync ENGINE (F2b): enable/disable, device pairing, the encrypted pull/merge/push loop.
-mod sync;
-// The vault's half of sync: publishes/adopts the account's shared Argon2 salt (so records are
-// portable between paired devices at all) and merges records that authenticate under the local
-// vault key. Gated on the separate `syncVault` opt-in; see the module docs for the two halves.
 mod sync_vault;
 mod tab_registry;
 mod tabs;
 #[cfg(test)]
 mod test_support;
 mod update;
+mod vault;
+mod vault_inject;
 mod view;
-// Find-in-page dispatcher + per-platform native implementations.
-mod find;
-#[cfg(target_os = "linux")]
-mod find_linux;
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod find_mac;
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
-mod find_win;
-// Page zoom (zoom.* IPC): session-only per-tab factor, per-platform native setter.
+/// Per-host WebRTC IP-leak exemptions. LOCAL-ONLY store — see the module doc for why
+/// this is not the ad-block allowlist.
+mod webrtc_exempt;
+#[cfg(any(desktop, target_os = "android", test))]
+mod webrtc_shim;
 mod zoom;
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
+#[allow(unsafe_code)]
 mod zoom_mac;
 #[cfg(target_os = "windows")]
-#[allow(unsafe_code)] // FFI/platform glue; see the deny(unsafe_code) in lib.rs
+#[allow(unsafe_code)]
 mod zoom_win;
-// Local encrypted-at-rest password vault (Phase A — manage only, NO autofill, NO page bridge).
-mod vault;
-// In-page autofill badge + form detection JS injection (Phase B).
-mod vault_inject;
-// Content-webview-scoped proxy: pure parse/validate/URI core (Tasks 1-6).
-mod proxy;
 
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -195,9 +139,6 @@ pub fn emit_event<R: tauri::Runtime, S: serde::Serialize + Clone>(
 ///
 /// Also serves as the grep-able inventory of guarded exports: every `extern "system" fn
 /// Java_*` body should route its fallible work through here.
-// Only CALLED from the `#[cfg(target_os = "android")]` JNI exports, so every other
-// target would see it as dead code. The `tests` module below exercises it on every
-// platform, so this is scoped to non-Android rather than a blanket allow.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn ffi_guard<T>(f: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
@@ -325,26 +266,10 @@ fn ipc(app: tauri::AppHandle, channel: String, payload: Value) -> Result<Value, 
     }
     match channel.as_str() {
         "lists.updateNow" => {
-            // Non-blocking: starts a background refresh, result arrives via lists.updateResult.
             subs::update_now(&app);
             Ok(Value::Null)
         }
 
-        // Nothing handled this channel. Every real channel — including the fire-and-forget
-        // actions (history.remove/clear, permissions.resolve, downloads.openFile/showInFolder,
-        // update.*, safety.proceed/removeException), which resolve to `null` (Promise<void>) —
-        // is claimed by one of the `dispatch` calls above, so reaching here means the channel
-        // does not exist: a typo, a stale build, or a channel declared in `shared/types.ts`
-        // with no Rust arm behind it.
-        //
-        // This used to return `Ok(Value::Null)`, which was the worst of the possible answers:
-        // a rejected promise is visible, but a promise that RESOLVES to `null` is
-        // indistinguishable from a channel that legitimately has no result, so the caller
-        // renders `null` as data and the mismatch is invisible in both release and dev. The
-        // real instance was `vault.autofill` — declared and typed in `shared/types.ts` and
-        // tested against the IPC mock, but never implemented in Rust, so it silently
-        // resolved to `null` in a release build and the declared `Promise<VaultRecord[]>`
-        // was a lie. A misspelled channel arm has the same failure mode. So: say so.
         _ => {
             #[cfg(debug_assertions)]
             eprintln!("[aegis] unrecognized IPC channel: {channel}");
@@ -353,9 +278,6 @@ fn ipc(app: tauri::AppHandle, channel: String, payload: Value) -> Result<Value, 
     }
 }
 
-// Test-only: `install_adblock` threads still running. They are DETACHED, so without this a
-// test's teardown deleted its temp dir while one was still about to re-create
-// `<tmp>/content-filters` in it (audit 7.8). `with_tmp_app` waits for zero before cleanup.
 #[cfg(all(test, target_os = "linux"))]
 static ADBLOCK_INSTALLS_IN_FLIGHT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -397,26 +319,15 @@ pub fn install_adblock<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         .join("content-filters");
     let custom = customfilters::load(&app);
     let subs_text = subs::enabled_text(&app);
-    // The per-host allowlist becomes `ignore-previous-rules` exemptions INSIDE the converted
-    // rules (adblock_convert::allowlist_exemptions), so it is part of the filter content and
-    // must be part of the cache key — otherwise a stale compiled filter is reused across an
-    // allowlist change and the exemption silently never appears. Read from the persisted
-    // store (not the in-memory cache) so this is correct even if the two are briefly out of
-    // step, and so the hash matches what `adblock::dispatch` re-applies through.
     let allowlist = adblock::load_allowlist_hosts(&app);
     #[cfg(test)]
     ADBLOCK_INSTALLS_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
-        // Decrements on every exit path, a panic included.
         #[cfg(test)]
         let _in_flight = InstallInFlight;
         let _serial = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::hash::{Hash, Hasher};
-        // Convert EVERY bundled list (ads + trackers + Peter Lowe's), not just EasyList,
-        // so the WebKit content filters match the same set as the engine/inject tiers.
         let bundled = adblock_lists::ALL;
-        // Cache key = source hash (all bundled lists + custom rules + enabled subscriptions
-        // + the allowlist the exemptions are generated from).
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for list in bundled {
             list.hash(&mut hasher);
@@ -437,9 +348,6 @@ pub fn install_adblock<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                     "[aegis-cf] filter lists -> {} chunks (cached={cached})",
                     chunks.len()
                 );
-                // Arm the marker BEFORE kicking off the (async) compiles, so it's written
-                // only after the last chunk actually persists — not up front, which would
-                // race a mid-compile exit into a stale partial cache. See adblock_webkit.
                 if !cached {
                     adblock_webkit::arm_ready_marker(chunks.len(), marker.clone());
                 }
@@ -471,11 +379,6 @@ fn install_tab_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
     let menu = MenuBuilder::new(app).item(&tabs_menu).build()?;
     app.set_menu(menu)?;
-    // Windows: hide the lone "Tabs" menu bar — the tab strip below already shows the open
-    // tabs, so it's redundant. (macOS keeps it: there it lives in the system menu bar at
-    // the top of the screen, not in the window, so it isn't redundant.) Hiding it drops the
-    // menu's keyboard accelerators on Windows, so the chrome re-implements the tab
-    // shortcuts in JS there (see the Windows keydown handler in App.tsx).
     #[cfg(target_os = "windows")]
     if let Some(w) = app.get_window("main") {
         let _ = w.hide_menu();
@@ -514,9 +417,9 @@ const GST_SCANNER_CANDIDATES: [&str; 4] = [
 /// `is_dir()` — `is_dir()` is what let the wrong-architecture set onto the search path.
 #[cfg(target_os = "linux")]
 const HOST_GST_PLUGIN_DIRS: [&str; 3] = [
-    "/usr/lib64/gstreamer-1.0",                // Fedora/RHEL/SUSE x86_64
-    "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", // Debian/Ubuntu x86_64
-    "/usr/lib/gstreamer-1.0",                  // Arch, and the i686 dir on Fedora multilib
+    "/usr/lib64/gstreamer-1.0",
+    "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+    "/usr/lib/gstreamer-1.0",
 ];
 
 /// Whether `dir` is a GStreamer plugin directory this process can actually use, i.e. it
@@ -613,14 +516,11 @@ fn repoint_gst_plugin_scanner() -> bool {
         .map(|s| std::path::Path::new(&s).exists())
         .unwrap_or(false);
     if honoured {
-        // Already a real file. The `no` below still has to be undone: linuxdeploy set it on
-        // the same launch regardless of what we then found.
         std::env::set_var("GST_REGISTRY_REUSE_PLUGIN_SCANNER", "yes");
         return true;
     }
     for scanner in GST_SCANNER_CANDIDATES {
         if std::path::Path::new(scanner).exists() {
-            // Both names: `_1_0` wins, the plain one keeps non-1.0 lookups consistent.
             std::env::set_var("GST_PLUGIN_SCANNER_1_0", scanner);
             std::env::set_var("GST_PLUGIN_SCANNER", scanner);
             std::env::set_var("GST_REGISTRY_REUSE_PLUGIN_SCANNER", "yes");
@@ -632,46 +532,20 @@ fn repoint_gst_plugin_scanner() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // webkit2gtk's DMABUF renderer paints a blank/white window on many Linux GPU
-    // drivers (common on Wayland, Nvidia, and VMs). Disable it before GTK/WebKit
-    // initializes so the app renders out of the box — no env var needed at launch.
-    // Set only if the user hasn't overridden it. Must run before any WebView spawns.
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
             std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
-        // Even with DMABUF and compositing disabled, WebKit still tries to create a GL
-        // context, and on this class of machine Mesa cannot get a DRI2 screen: it logs
-        // "pci id for fd N: 10de:..., driver (null)" then "egl: failed to create dri2 screen"
-        // and "DRI2: failed to create screen", repeatedly, once per context. That is real
-        // wasted work, not just console noise. Point GL at llvmpipe instead of letting it
-        // fail — measured on the built AppImage, those warnings drop from ~8 to 1. Since
-        // the app already forces software rendering (WEBKIT_DISABLE_COMPOSITING_MODE), this
-        // gives up no acceleration that was ever actually in use. Guarded, so a user whose
-        // GL works — or who wants to try the accelerated path — keeps control.
         if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
             std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
         }
-        // The bundled GTK ignores the system theme, and the prefer-dark hint is a no-op
-        // on themes (e.g. KDE Breeze) whose dark form is a *separate* theme — so native
-        // file choosers (import/export) and <select> popups render white. Force a
-        // guaranteed-present dark GTK theme so they match Aegis's dark UI. User-overridable.
         if std::env::var_os("GTK_THEME").is_none() {
             std::env::set_var("GTK_THEME", "Adwaita:dark");
         }
-        // Force GTK's own (in-process, themeable) file chooser instead of delegating to
-        // the xdg-desktop-portal one, which renders with the portal's own light theme and
-        // ignores GTK_THEME above — that's why the import/export dialogs stayed white.
         if std::env::var_os("GTK_USE_PORTAL").is_none() {
             std::env::set_var("GTK_USE_PORTAL", "0");
         }
-        // The proprietary NVIDIA driver's Wayland EGL/GBM path crashes the WebKit web
-        // process (a libstdc++ assertion deep in libnvidia-egl-*); disabling DMABUF or
-        // compositing does NOT prevent it. Force the app onto XWayland (X11/GLX) — the
-        // traditional, stable NVIDIA path — when we detect NVIDIA + a Wayland session.
-        // X11 sessions and non-NVIDIA GPUs are untouched; guarded so the user can still
-        // override GDK_BACKEND. Also keeps compositing as a belt-and-suspenders disable.
         let nvidia = std::path::Path::new("/proc/driver/nvidia").exists()
             || std::path::Path::new("/dev/nvidia0").exists();
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -686,26 +560,10 @@ pub fn run() {
                 std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             }
         }
-        // WebKitGTK plays HTML5 <video>/<audio> through GStreamer, which dlopens its
-        // plugins — `appsink` (how WebKit pulls decoded frames) plus the codecs — from
-        // GST_PLUGIN_SYSTEM_PATH_1_0. A bundle that ships a HOST-ARCH plugin set under
-        // usr/lib/gstreamer-1.0 (on LD_LIBRARY_PATH) is version-matched with the bundled
-        // libgstreamer, so use THOSE and nothing else: the host's system plugins are built
-        // against the host's libgstreamer, not the bundled one, so adding them there only
-        // adds failed loads. When the bundle ships the WRONG architecture — which is what
-        // `bundleMediaFramework` does on a multilib build host, because
-        // linuxdeploy-plugin-gstreamer pulls the i686 set — those plugins are dead weight
-        // (every one rejected with "wrong ELF class", one scanner process each) and the
-        // host's own arch-correct dirs are the only usable ones. The same holds outside the
-        // AppImage (.deb / `tauri dev`), where nothing is bundled at all.
-        // choose_gst_plugin_dirs is the whole policy; measured on the built AppImage.
         {
             let bundled = std::env::var_os("LD_LIBRARY_PATH").and_then(|ld| {
                 std::env::split_paths(&ld)
                     .map(|d| d.join("gstreamer-1.0"))
-                    // libgstcoreelements is in every GStreamer, so this both proves the dir
-                    // is a plugin dir at all and picks the host arch (multilib
-                    // LD_LIBRARY_PATH lists the 32-bit dir first).
                     .find(|d| is_gst_plugin_dir(d))
             });
             let inherited = std::env::var("GST_PLUGIN_SYSTEM_PATH_1_0").unwrap_or_default();
@@ -716,11 +574,6 @@ pub fn run() {
                     std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &joined);
                 }
             }
-            // `GST_PLUGIN_PATH_1_0` is the *app's own* plugin path and the same linuxdeploy
-            // hook points it at the very directory the search path just rejected, so
-            // GStreamer scans the whole wrong-architecture set a SECOND time (measured: 253
-            // rejected plugins become 506, and 253 scanner processes become 506). Nothing in
-            // the bundle ships an app-private plugin dir, so clearing it is the honest fix.
             std::env::remove_var("GST_PLUGIN_PATH_1_0");
             eprintln!(
                 "[aegis] GStreamer plugin path -> {} ({} bundled)",
@@ -732,25 +585,13 @@ pub fn run() {
             );
             repoint_gst_plugin_scanner();
         }
-        // glib's TLS backend — glib-networking's `libgiognutls.so` GIO module — is what
-        // lets the webview speak HTTPS. The AppImage bundles it, but the bundled glib
-        // looks for GIO modules at its compiled-in (build-distro) path, which doesn't
-        // exist on other distros: an ubuntu-built AppImage run on Fedora loads NO TLS
-        // backend (GLib "invalid (NULL) pointer instance" criticals) and every https page
-        // comes up blank — which looks like a network error. $APPDIR isn't set, but
-        // AppRun puts the bundle's lib dirs on LD_LIBRARY_PATH and the gio/modules dir
-        // sits under one of them; point GIO at the bundled module. No-op outside the
-        // AppImage (the module isn't found there, so glib's system default is used).
         if std::env::var_os("GIO_MODULE_DIR").is_none() {
             if let Some(ld) = std::env::var_os("LD_LIBRARY_PATH") {
                 for dir in std::env::split_paths(&ld) {
-                    // Pick the HOST-arch module: on multilib LD_LIBRARY_PATH lists the
-                    // 32-bit dir before the 64-bit one, and pointing glib at a wrong-arch
-                    // module fails ("wrong ELF class: ELFCLASS32"), leaving TLS broken.
                     if is_host_elf64(&dir.join("gio/modules/libgiognutls.so")) {
                         let mods = dir.join("gio/modules");
                         std::env::set_var("GIO_MODULE_DIR", &mods);
-                        std::env::set_var("GIO_EXTRA_MODULES", &mods); // older glib
+                        std::env::set_var("GIO_EXTRA_MODULES", &mods);
                         eprintln!(
                             "[aegis] GIO_MODULE_DIR -> {} (bundled TLS backend)",
                             mods.display()
@@ -762,10 +603,6 @@ pub fn run() {
         }
     }
 
-    // Install the process-global rustls crypto provider once, up front: reqwest is
-    // built with `rustls-no-provider` (via the updater plugin), so every TLS client
-    // — the updater's and our filter-list fetcher's — needs a provider in the global
-    // slot before it builds, or it panics ("No rustls crypto provider is configured").
     match rustls::crypto::aws_lc_rs::default_provider().install_default() {
         Ok(()) => eprintln!("[aegis] rustls aws-lc-rs provider installed"),
         Err(_) => eprintln!("[aegis] rustls provider was already installed"),
@@ -773,14 +610,6 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // No dialog plugin, deliberately. `tauri-plugin-dialog` was registered here
-        // with no caller, no `dialog:*` grant in `capabilities/default.json` and no
-        // JS package, so nothing could ever have reached it. Separately, `data.rs`
-        // records that the native save dialog is not wanted: it renders in the OS's
-        // light theme and clashes with the dark UI, so a backup is written to a fixed
-        // location and never named by a dialog. `DataTab` picks a file to IMPORT with
-        // the webview's own `<input type="file">`, which needs no permission at all.
-        // `tests::no_dialog_plugin_is_registered_or_declared` keeps it gone.
         .manage(view::ContentInset::default())
         .manage(update::UpdateState::default())
         .manage(adblock::AdblockState::default())
@@ -797,15 +626,8 @@ pub fn run() {
         .manage(settings::SettingsCache::default())
         .manage(history::HistoryStore::default())
         .manage(downloads::DownloadsStore::default())
-        // What the chrome last told the surface it was showing. Registered HERE, at builder
-        // time, not in `setup()`: `popover.set` can arrive from the renderer before
-        // `setup()` has finished, and `set()` returns an Err rather than panicking on a
-        // missing state — but an Err would mean the surface silently never opens.
         .manage(popover::Registry::default());
 
-    // Tab keyboard shortcuts arrive as menu events on Win/macOS (Linux uses a GTK key
-    // hook). Menus are a desktop-only Tauri feature, so this handler is desktop-gated;
-    // mobile has no menu bar (and tabs are a single-webview stub there).
     #[cfg(desktop)]
     let builder = builder.on_menu_event(|app, event| {
         let s = match event.id().0.as_str() {
@@ -831,81 +653,35 @@ pub fn run() {
             )?;
         }
 
-        // Android: seed the WebRTC document-start shim's policy from settings (its JNI
-        // getter has no AppHandle). Kept fresh on settings change in settings.rs.
-        // NOTE: the farble level is an app-free JNI global too, and it is seeded by
-        // `farble::seed_from_disk` further down — which is also where the fp-allowlist is
-        // seeded, so the two farble globals are seeded in one place. If you add a THIRD
-        // app-free global for a JNI getter, seed it here or in its owning module's boot
-        // hook; the getters have no other way to read settings.
         #[cfg(target_os = "android")]
         crate::webrtc_shim::note_policy(&crate::settings::webrtc_policy(app.handle()));
 
-        // The HTTPS-Only policy, mirrored into the app-free global `MainActivity.secureUrl`
-        // reads so Android honours the setting instead of hardcoding the upgrade. Same
-        // obligation as the two lines above, and the same reason: `secureUrl` is the single
-        // chokepoint for every Android navigation decision and has no `AppHandle` to read
-        // the store with. `settings::write` keeps it current on every change.
-        //
-        // The cfg matches `ANDROID_HTTPS_ONLY`'s own exactly, so the global and the only
-        // thing that seeds it can never disagree about which platforms have it.
         #[cfg(any(target_os = "android", test))]
         {
             crate::settings::note_https_only(crate::settings::https_only(app.handle()));
         }
 
-        // The WebRTC IP-leak exemptions, mirrored into the app-free global the JNI
-        // document-start getter reads — same obligation as the policy line above, and for
-        // the same reason: that getter runs on a JNI thread with no AppHandle. Unconditional
-        // (the fn is a no-op off Android) so the boot path is the one place to look.
         crate::webrtc_exempt::seed_from_disk(app.handle());
 
-        // Anti-fingerprinting: generate the per-session salt from the OS CSPRNG. Idempotent.
-        // The salt is NEVER persisted — it resets on every launch (Brave-style farbling seed).
         crate::farble::init_session_salt();
 
-        // Seed the ad-block allowlist from disk (the managed AdblockState was created
-        // empty at builder time) + mirror it into the engine — so allowlisted hosts
-        // survive a restart on every platform.
         crate::adblock::seed_from_disk(app.handle());
 
-        // Seed the fingerprint per-site allowlist from disk (the managed FarbleState was
-        // created empty at builder time) — so allowlisted hosts survive a restart.
         crate::farble::seed_from_disk(app.handle());
 
-        // Seed the HLC clock from the stamps already on disk. MUST run before anything can stamp
-        // a record (or any sync pass can observe a remote one). The clock is a process-global
-        // that starts at (0, 0) and is never persisted, so without this the first local edit
-        // after a restart is stamped below any record already holding a later wall — loses
-        // last-writer-wins, is silently reverted by the next merge, and can never be won back.
-        // See `sync_envelope::seed_clock` for the full failure mode. This is a no-op on a device
-        // with nothing stamped, and it never moves the clock backwards.
         crate::sync_stores::seed_hlc_clock(app.handle());
 
-        // Seed the built-in default filter-list subscriptions (EasyList, EasyPrivacy,
-        // Peter Lowe's) on first run so they show in the Filter Lists UI and are
-        // refreshable. Idempotent + tombstone-aware (never resurrects a default the user
-        // removed). Seeds ROWS only (no boot fetch — the baked-in adblock_lists copies
-        // already block, and a boot fetch would re-apply the WebKit content filters
-        // mid-launch); the defaults refresh on "Update all" or an off→on toggle.
         crate::subs::seed_defaults(app.handle());
 
-        // Seed ProxyState from persisted settings so a saved proxy config is live on the
-        // first tab spawn (Tasks 3-6 apply it to the content webview).
         {
             let cfg =
                 crate::proxy::ProxyConfig::from_value(&crate::settings::proxy_config(app.handle()));
             if let Some(st) = app.handle().try_state::<crate::proxy::ProxyState>() {
                 *st.0.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
             }
-            // Apply the persisted proxy immediately so a saved ON config is live from the
-            // first navigation (no-op now; Tasks 3-6 fill apply() with per-platform setters).
             crate::proxy::apply(app.handle());
         }
 
-        // Initialize the tab registry: restore from tabs.json if it exists,
-        // otherwise start fresh with the configured home page.  Only the active
-        // tab gets an eager webview; the rest lazy-spawn on activation.
         #[cfg(debug_assertions)]
         let t_session = std::time::Instant::now();
         let home = crate::settings::home_url(app.handle()).to_string();
@@ -928,12 +704,6 @@ pub fn run() {
             .url_of(active)
             .map(str::to_string);
         if let Some(url) = active_url {
-            // `tabs.json` is attacker-influenced input: it is written from URLs the
-            // content webview reported loading, and it persists across upgrades. A
-            // `file:` entry written before `nav::is_navigable` existed would otherwise
-            // be re-loaded as a tab on every single launch. Refuse and start on a blank
-            // tab — a poisoned session file must not be able to abort `setup`, which
-            // would take the whole app down.
             match nav::parse_navigable(&url) {
                 Ok(u) => {
                     nav::spawn_tab(app.handle(), active, u, false)?;
@@ -950,67 +720,23 @@ pub fn run() {
         );
         tabs::start_idle_sweep(app.handle());
 
-        // The popover surface: one webview created ONCE at boot, parked and zero-sized so it
-        // cannot paint over anything until the first `popover.set`. Created here — after the
-        // first tab, so it is registered LAST and therefore paints on top (child order is
-        // z-order on X11, spec §6.4) — and not lazily, because a webview's first paint is the
-        // expensive part and paying it on the first omnibox keystroke is the stall this whole
-        // design exists to remove.
         if let Err(e) = popover::create_surface(app.handle()) {
             log::warn!("[aegis] popover surface could not be created: {e}");
         }
 
-        // Sync: auto-unlock from the OS keychain if a seed is stored, and start syncing.
-        //
-        // ORDERING: this MUST run after every `.manage()` above — in particular after
-        // `tabs::Tabs`. Tauri builds the configured windows/webviews (app.rs
-        // `setup()`: the `WebviewWindowBuilder::from_config` loop) BEFORE it invokes
-        // this `setup` closure, so the renderer's first IPCs are already in flight
-        // while we are still registering state. Any IPC that reaches a
-        // `.state::<Tabs>()` in that window panics, and because it unwinds through a
-        // `extern "system"` JNI frame it cannot be caught — the whole process aborts
-        // with SIGABRT ("state() called before manage() for app_lib::tabs::Tabs").
-        // The boot restore does real blocking work (a JNI round-trip into the
-        // hardware keystore, ~100ms+ on a StrongBox device) which used to sit *before*
-        // `manage(Tabs)` and reliably lost that race, killing the app on every launch
-        // once the seed finally started persisting. Restoring the root is also more
-        // correct with the registry live, since the restore kicks off a sync pass.
         crate::sync::start(app.handle());
 
-        // Coalesce per-navigation history writes into a periodic background flush (the
-        // live history lives in an in-memory cache; see history.rs "Write batching").
         history::start_flush(app.handle());
-        // Android only: publish the handle the JNI entry points need. On desktop a page
-        // load is recorded from wry's `on_page_load` (nav.rs) and a download from the
-        // content webview's on_download handler; Android's content view is a native
-        // Kotlin WebView, so Kotlin has to report both down to us, and both need
-        // managed state. Must come after every `.manage()` above — see the ordering note
-        // on `sync::start`.
         #[cfg(target_os = "android")]
         set_android_app(app.handle());
-        // Same batching for downloads (per-event full-file fsync → periodic flush).
         downloads::start_flush(app.handle());
 
-        // Form detection: install the event listener that bridges detection
-        // results from the content webview's JS emit back to waiting IPC calls.
         form::install_listener(app.handle());
 
-        // Tauri child-webview auto-resize is incomplete; recompute bounds on
-        // window resize so the content view keeps filling the area below the chrome.
-        // Linux: the content/chrome webviews are sized by the AegisFixed container from each
-        // child's ROLE (not set_size_request, which pins the window's minimum to its current
-        // size so it can't shrink — see linux_layout's SIZING note). The insets now live on
-        // the container itself, so there is no managed state to register here any more.
         if let Some(window) = app.get_window("main") {
-            // A sane floor so the window can shrink (the bug was it couldn't at all) without
-            // collapsing to an unusable size. Effective now that the webviews no longer pin it.
             let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 320.0)));
             let handle = app.handle().clone();
             window.on_window_event(move |event| {
-                // `on_window_resized` — not `apply_inset` — because tao emits `Resized` for
-                // EVERY configure, including the pure moves a window DRAG is made of, so an
-                // unguarded handler re-ran the whole GTK layout once per drag frame. See
-                // `view::on_window_resized`.
                 if let tauri::WindowEvent::Resized(size) = event {
                     view::on_window_resized(&handle, (size.width, size.height));
                 }
@@ -1018,8 +744,6 @@ pub fn run() {
         }
         view::apply_inset(app.handle());
 
-        // Emit the restored tabs state so the chrome renders all tabs immediately
-        // (belt-and-suspenders: the chrome also calls tabs.list on mount).
         crate::emit_event(app.handle(), "tabs.state", {
             let s = app
                 .state::<tabs::Tabs>()
@@ -1030,30 +754,16 @@ pub fn run() {
             serde_json::to_value(s).unwrap_or(serde_json::Value::Null)
         });
 
-        // Win/macOS: install a "Tabs" menu with accelerators so native OS-level
-        // key capture delivers Ctrl+T/W/Tab etc. even when the content webview has
-        // focus. Linux uses a GTK key hook instead (connect_tab_keys_label).
         #[cfg(all(desktop, not(target_os = "linux")))]
         install_tab_menu(app.handle())?;
 
-        // Linux: render native widgets (the <select> popup menus, file dialogs)
-        // in the dark variant so they match Aegis's always-dark UI instead of a
-        // white system-light theme. Sets the GTK app-wide "prefer dark" hint.
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
             if let Some(gset) = gtk::Settings::default() {
                 gset.set_gtk_application_prefer_dark_theme(true);
-                // Select a concrete dark theme by name (Adwaita-dark is built into
-                // GTK). prefer-dark alone is a no-op on themes like Breeze whose dark
-                // form is a separate theme, and the GTK_THEME env didn't take — set
-                // it directly on the live Settings so native dialogs render dark.
                 gset.set_gtk_theme_name(Some("Adwaita-dark"));
             }
-            // Style the native floating fullscreen-exit button (linux_layout's
-            // `#aegis-fs-exit`) so it matches the dark UI: a small dark box with a
-            // light ↘↖ (arrows pointing inward — matches the React Minimize2 exit
-            // icon), pinned top-right over edge-to-edge fullscreen content.
             let css = gtk::CssProvider::new();
             let _ = css.load_from_data(
                 b"#aegis-fs-exit{background-color:#1f1f1f;border:1px solid #3a3a3a;}\
@@ -1069,16 +779,8 @@ pub fn run() {
             }
         }
 
-        // The per-tab WebKit signal hooks (permission handler, title→history +
-        // picker sentinel, Esc-exits-fullscreen) are installed at spawn time in
-        // nav::spawn_tab — including for the first tab spawned above — so they're
-        // no longer wired here.
-
-        // Ad-blocking (Linux/WebKit): install EasyList content filters.
         #[cfg(target_os = "linux")]
         install_adblock(app.handle().clone());
-        // Pre-warm the WebRTC + farble shim variants so the first tab spawn doesn't
-        // pay string-building cost on the UI thread. Cheap (three OnceLock sets).
         #[cfg(debug_assertions)]
         let t_prewarm = std::time::Instant::now();
         webrtc_shim::prewarm();
@@ -1087,9 +789,6 @@ pub fn run() {
             "[aegis-perf] setup: shim prewarm took {}ms",
             t_prewarm.elapsed().as_millis()
         );
-        // Warm the pop-under matching engine off-thread so the first window.open
-        // check (nav::on_new_window) doesn't pay the EasyList parse on the UI thread.
-        // (Android already warms it on the first intercepted request.)
         #[cfg(desktop)]
         {
             #[cfg(debug_assertions)]

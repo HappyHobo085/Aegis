@@ -1,7 +1,3 @@
-// A tiny in-renderer pub/sub so a `sync.changed` event (relayed by useSync) drives a
-// TARGETED per-store refetch — never a full reload. Domain hooks subscribe to the
-// namespace(s) they own (favorites/saved/allowlist); useSync publishes when the engine
-// reports a post-merge change for that namespace.
 type Listener = (changedUuids: string[]) => void;
 
 const listeners = new Map<string, Set<Listener>>();
@@ -24,8 +20,6 @@ export function publishSyncChange(namespace: string, changedUuids: string[]): vo
   listeners.get(namespace)?.forEach((fn) => {
     try {
       fn(changedUuids);
-    } catch {
-      /* a listener error must not break the others */
-    }
+    } catch {}
   });
 }

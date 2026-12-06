@@ -1,26 +1,3 @@
-// Linux find-in-page via WebKitFindController.
-//
-// Confirmed bindings (webkit2gtk-2.0.2 src/auto/find_controller.rs,
-// src/auto/web_view.rs, src/auto/flags.rs):
-//
-//   WebViewExt::find_controller()             → Option<FindController>  (web_view.rs:1019)
-//   FindControllerExt::search(text, opts:u32, max:u32)                  (find_controller.rs:115)
-//   FindControllerExt::search_next()                                    (find_controller.rs:133)
-//   FindControllerExt::search_previous()                                (find_controller.rs:141)
-//   FindControllerExt::search_finish()                                  (find_controller.rs:127)
-//   FindControllerExt::search_text() → Option<glib::GString>           (find_controller.rs:96)
-//   FindControllerExt::connect_found_text(Fn(&Self, u32))               (find_controller.rs:206)
-//   FindControllerExt::connect_failed_to_find_text(Fn(&Self))           (find_controller.rs:181)
-//   FindOptions::{ CASE_INSENSITIVE, WRAP_AROUND }  (flags.rs:124,132)
-//
-// GLib/WebKit objects are NOT Send, so FindController cannot be moved out of the
-// with_webview closure (which is FnOnce + Send + 'static). Instead every public
-// function looks up the controller inside with_webview and calls it there — this
-// is the documented fallback in the task brief (task-6-brief.md §verify-first).
-//
-// The `found-text` / `failed-to-find-text` signals are installed once at tab spawn
-// (via `install`) and push live match counts back to the chrome via emit_state.
-
 use tauri::{AppHandle, Manager, Runtime};
 use webkit2gtk::{FindControllerExt, FindOptions, WebViewExt};
 
@@ -64,8 +41,6 @@ pub fn install(app: &AppHandle, label: &str) {
             let app_found = app.clone();
             fc.connect_found_text(move |c, count| {
                 let q = c.search_text().map(|s| s.to_string()).unwrap_or_default();
-                // WebKitGTK has no active-index getter; report 1 when at least one
-                // match exists (the controller focuses the first), else 0.
                 let active = if count > 0 { 1 } else { 0 };
                 crate::find::emit_state(&app_found, id, &q, count, active);
             });
@@ -93,8 +68,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, id: u32, query: &str, case_sensitiv
                 crate::find::emit_state(&app, id, "", 0, 0);
             } else {
                 fc.search(&query, options_bits(case_sensitive), MAX_MATCHES);
-                // The live count arrives via the connected found-text / failed-to-find-text
-                // signal — no need to call emit_state here.
             }
         }
     });
@@ -123,7 +96,6 @@ pub fn prev<R: Runtime>(app: &AppHandle<R>, id: u32) {
 }
 
 pub fn close<R: Runtime>(app: &AppHandle<R>, id: u32) {
-    // Stop the WebKit find session when the webview is still alive.
     if let Some(w) = app.get_webview(&crate::nav::content_label(id)) {
         let _ = w.with_webview(move |pw| {
             if let Some(fc) = pw.inner().find_controller() {
@@ -131,8 +103,6 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, id: u32) {
             }
         });
     }
-    // Always reset the FindBar — even if the webview was idle-discarded and
-    // the with_webview block above was skipped.
     crate::find::emit_state(app, id, "", 0, 0);
 }
 
@@ -143,7 +113,6 @@ mod tests {
     #[test]
     fn options_bits_case_insensitive() {
         let bits = options_bits(false);
-        // Must include WRAP_AROUND and CASE_INSENSITIVE
         assert_ne!(bits, 0);
         let expected = (FindOptions::WRAP_AROUND | FindOptions::CASE_INSENSITIVE).bits();
         assert_eq!(bits, expected);

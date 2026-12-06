@@ -38,10 +38,6 @@ pub fn clamp(f: f64) -> f64 {
     if !f.is_finite() {
         return 1.0;
     }
-    // Use explicit max/min rather than f64::clamp: clamp() propagates NaN (returns NaN
-    // if the input is NaN), whereas we already handled non-finite above and want the
-    // bounds to be strictly [ZOOM_MIN, ZOOM_MAX]. clippy::manual_clamp is suppressed
-    // because the NaN-guard above makes the semantics intentionally different.
     #[allow(clippy::manual_clamp)]
     {
         f.max(ZOOM_MIN).min(ZOOM_MAX)
@@ -74,8 +70,6 @@ fn put<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) -> Value {
 
 /// Re-apply a tab's stored factor to its (re)spawned webview. Called at the end of
 /// `nav::spawn_tab` so a discard→reload keeps the user's zoom. No-op at 1.0.
-// On Android the native Kotlin WebView is not reached via spawn_tab (Android uses
-// its own bridge); suppress the dead_code lint only for that target.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let f = factor_of(app, id);
@@ -88,7 +82,7 @@ pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
 /// non-matching arms are no-ops so the lib compiles for every target.
 #[allow(unused_variables)]
 fn apply_native<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) {
-    let _ = (app, id, factor); // silence unused on platforms with no setter (none today)
+    let _ = (app, id, factor);
     let label = crate::nav::content_label(id);
 
     #[cfg(target_os = "linux")]
@@ -103,8 +97,6 @@ fn apply_native<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) {
     if let Some(content) = app.get_webview(&label) {
         let _ = content.with_webview(move |pw| crate::zoom_mac::set(&pw, factor));
     }
-    // Android applies in MainActivity (native WebView the Rust core can't reach);
-    // the chrome routes zoom.set through the AegisAndroid bridge instead of this dispatch.
 }
 
 /// Handle `zoom.*` channels. Returns `None` if not a zoom channel.
@@ -143,12 +135,6 @@ pub fn dispatch<R: Runtime>(
             let f = payload.get("factor").and_then(Value::as_f64).unwrap_or(1.0);
             Some(Ok(put(app, id, f)))
         }
-        // There is deliberately NO `zoom.reset` arm. The renderer's `aegis.zoom.reset`
-        // delegates to `zoom.set(viewId, 1.0)` so the clamp lives in exactly one place,
-        // so a `zoom.reset` channel had no caller at all: it was declared in
-        // `shared/types.ts`, dispatched here, documented, and unit-tested, and nothing in the
-        // product could ever emit it. `shared/ipcCatalog.drift.test.ts` direction 5 now fails
-        // if a request channel is declared and never named by a renderer source.
         _ => None,
     }
 }
@@ -226,9 +212,9 @@ mod tests {
         with_tmp_app(|app| {
             for name in [
                 "zoom",
-                "zoom.Get", // case matters
+                "zoom.Get",
                 "zoom.getState",
-                "zoom.changed", // the EVENT name, not a channel
+                "zoom.changed",
                 "zoom.setAll",
                 "view.getState",
                 "nav.getState",
@@ -240,7 +226,6 @@ mod tests {
                      dispatch arm can claim it"
                 );
             }
-            // A declined channel must not have touched the store on its way out.
             assert_eq!(stored(app, active_id(app)), None);
         });
     }
@@ -256,16 +241,12 @@ mod tests {
                 Some(active as u64),
                 "with no viewId the call must answer for the ACTIVE tab"
             );
-            // A tab that has never been zoomed reads 100%, which is what `factor_of`
-            // promises for an id with no stored row.
             assert_eq!(
                 zoom_call(app, "zoom.get", &json!({ "viewId": 4242 }))
                     .pointer("/factor")
                     .and_then(Value::as_f64),
                 Some(1.0)
             );
-            // Naming another tab must not touch the active one: zoom is PER-TAB, and a
-            // router that ignored `viewId` would zoom the tab the user is looking at.
             zoom_call(app, "zoom.set", &json!({ "viewId": 4242, "factor": 1.5 }));
             assert_eq!(stored(app, 4242), Some(1.5));
             assert_eq!(stored(app, active), None);
@@ -307,8 +288,6 @@ mod tests {
                     "{asked} must be clamped in the STORE, not only in the reply"
                 );
             }
-            // A missing or non-numeric factor is the renderer's default, not a
-            // refusal: the tab must end at 100%, not at NaN or its previous level.
             for payload in [json!({}), json!({ "factor": "big" })] {
                 zoom_call(app, "zoom.set", &payload);
                 assert_eq!(stored(app, id), Some(1.0), "{payload} must land on 100%");
@@ -324,7 +303,6 @@ mod tests {
             for asked in [0.1, 2.0, 1.0] {
                 zoom_call(app, "zoom.set", &json!({ "factor": asked }));
             }
-            // One event per set, each carrying the CLAMPED value and the tab it was for.
             for asked in [0.1, 2.0, 1.0] {
                 let ev = rx
                     .recv_timeout(std::time::Duration::from_secs(5))
@@ -359,7 +337,6 @@ mod tests {
             let rx = watch_changed(app);
             zoom_call(app, "zoom.set", &json!({ "factor": 2.0 }));
             let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
-            // Exactly what `aegis.zoom.reset(viewId)` sends.
             zoom_call(app, "zoom.set", &json!({ "viewId": id, "factor": 1.0 }));
             let ev = rx
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -392,7 +369,6 @@ mod tests {
                 Some(1.0),
                 "reset must write 100% into the store, not just answer it"
             );
-            // Idempotent, and still scoped to the tab it was aimed at.
             zoom_call(app, "zoom.set", &json!({ "viewId": 4242, "factor": 1.0 }));
             zoom_call(app, "zoom.set", &json!({ "viewId": 4242, "factor": 1.0 }));
             assert_eq!(stored(app, 4242), Some(1.0));
@@ -429,7 +405,6 @@ mod tests {
                 Some(0.75),
                 "closing one tab must not clear another tab's zoom"
             );
-            // Idempotent, and an id that was never zoomed is harmless.
             super::forget_zoom_on_close(app, 5150);
             super::forget_zoom_on_close(app, 999_999);
             assert_eq!(stored(app, 5150), None);

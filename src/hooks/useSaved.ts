@@ -1,4 +1,3 @@
-// src/hooks/useSaved.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SavedItem } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -25,15 +24,11 @@ export function useSaved(currentUrl: string): UseSaved {
   const [tagUnion, setTagUnion] = useState<string[]>([]);
   const [activeTags, setActiveTags] = useState<string[]>([]);
 
-  // Read currentUrl + items at call time without re-binding callbacks on every
-  // url/list change (mirrors useAdblock's urlRef pattern).
   const urlRef = useRef<string>(currentUrl);
   urlRef.current = currentUrl;
   const itemsRef = useRef<SavedItem[]>(items);
   itemsRef.current = items;
 
-  // In-flight guard: prevents a rapid double-click from dispatching saved.add twice.
-  // Set to true before the awaited saved.add call; cleared in the finally block.
   const addingRef = useRef<boolean>(false);
 
   const refreshHas = useCallback(async (): Promise<void> => {
@@ -56,9 +51,6 @@ export function useSaved(currentUrl: string): UseSaved {
       });
     };
     loadList();
-    // Refetch (targeted) when sync merges remote saved items — list + tagUnion + the
-    // current-url fill state (a synced add/remove can change whether THIS url is saved).
-    // `has` is only refreshed here (mount already queries it via the currentUrl effect).
     const off = onSyncChange('saved', () => {
       loadList();
       void aegis.saved.has(urlRef.current).then((saved) => {
@@ -71,13 +63,10 @@ export function useSaved(currentUrl: string): UseSaved {
     };
   }, []);
 
-  // Drop any active filter tag that no longer exists (e.g. after delete/rename or
-  // removing the last item carrying it). Pure updater — StrictMode-safe.
   useEffect(() => {
     setActiveTags((prev) => prev.filter((t) => tagUnion.includes(t)));
   }, [tagUnion]);
 
-  // Re-query the fill-in state whenever the current url changes.
   useEffect(() => {
     let active = true;
     void aegis.saved.has(currentUrl).then((saved) => {
@@ -98,8 +87,6 @@ export function useSaved(currentUrl: string): UseSaved {
 
   const addCurrent = useCallback(
     async (title: string): Promise<void> => {
-      // In-flight guard: ignore re-entrant calls for the same URL while an add is
-      // already in progress (e.g. rapid double-click on the bookmark star).
       if (addingRef.current) return;
       addingRef.current = true;
       try {
@@ -141,8 +128,6 @@ export function useSaved(currentUrl: string): UseSaved {
   const renameTag = useCallback(
     async (oldT: string, newT: string): Promise<void> => {
       setItems(await aegis.saved.renameTag(oldT, newT));
-      // Keep an active filter pointing at the renamed tag (otherwise the tagUnion
-      // prune below would silently drop the user's selection). Pure updater.
       setActiveTags((prev) =>
         prev.includes(oldT) ? [...new Set(prev.map((t) => (t === oldT ? newT : t)))] : prev,
       );

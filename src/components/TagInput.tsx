@@ -1,4 +1,3 @@
-// src/components/TagInput.tsx
 import { useState } from 'react';
 import { X } from 'lucide-react';
 
@@ -11,7 +10,6 @@ export interface TagInputProps {
 export function TagInput({ tags, suggestions, onChange }: TagInputProps) {
   const [draft, setDraft] = useState('');
 
-  // Add a tag (trimmed, no blanks, no duplicates).
   const addTag = (raw: string): void => {
     const value = raw.trim();
     if (value.length === 0 || tags.includes(value)) return;
@@ -27,9 +25,6 @@ export function TagInput({ tags, suggestions, onChange }: TagInputProps) {
     onChange(tags.filter((t) => t !== tag));
   };
 
-  // In-DOM suggestions (native <datalist> popups don't render in the transparent
-  // chrome WebContentsView — see TagFilter for the same button-based pattern).
-  // Show tags not already applied, narrowed by what's been typed so far.
   const q = draft.trim().toLowerCase();
   const available = suggestions.filter(
     (s) => !tags.includes(s) && (q.length === 0 || s.toLowerCase().includes(q)),
@@ -61,9 +56,6 @@ export function TagInput({ tags, suggestions, onChange }: TagInputProps) {
               commit();
             }
           }}
-          // Commit a typed-but-not-Entered tag when focus leaves, so it isn't
-          // lost if the user clicks Save instead of pressing Enter. `commit`
-          // (via addTag) already no-ops on empty/whitespace/duplicate input.
           onBlur={() => commit()}
         />
       </div>

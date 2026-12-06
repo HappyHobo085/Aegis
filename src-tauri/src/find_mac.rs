@@ -39,13 +39,9 @@ use objc2_foundation::{NSError, NSString};
 use objc2_web_kit::WKWebView;
 use tauri::{AppHandle, Manager, Runtime};
 
-// ── Bundled JS shim ──────────────────────────────────────────────────────────
-
 /// The find-in-page JS shim, bundled at compile time via `include_str!`.
 /// Defines `window.__aegisFind` and is idempotent (safe to re-inject).
 const FIND_SHIM_JS: &str = include_str!("find_shim.js");
-
-// ── Per-tab state ────────────────────────────────────────────────────────────
 
 /// Last-issued query + case_sensitive per tab id.  `next`/`prev` re-use these
 /// so the caller doesn't need to resend them.
@@ -74,8 +70,6 @@ fn clear_last_query(id: u32) {
     }
 }
 
-// ── Sentinel parsing ─────────────────────────────────────────────────────────
-
 /// Parse `AEGISFIND:{matchCount}:{activeMatchIndex}` from the JS return value.
 /// Any malformed input yields `(0, 0)` — fail-open.
 fn parse_sentinel(s: &str) -> (u32, u32) {
@@ -87,8 +81,6 @@ fn parse_sentinel(s: &str) -> (u32, u32) {
     let index = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     (count, index)
 }
-
-// ── WKWebView accessor ───────────────────────────────────────────────────────
 
 /// Run a closure with a retained reference to the content WKWebView for `id`.
 /// The closure runs on the main thread (via `with_webview`).
@@ -112,11 +104,8 @@ where
     });
 }
 
-// ── JS evaluation helper ─────────────────────────────────────────────────────
-
 /// Build the full JS string: shim definition (idempotent) + `__aegisFind(...)` call.
 fn build_js_call(query: &str, case_sensitive: bool, direction: &str, close: bool) -> String {
-    // JSON-encode the query for safe embedding in a JS string literal.
     let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
     let d_json = serde_json::to_string(direction).unwrap_or_else(|_| "\"\"".into());
     format!("{FIND_SHIM_JS}\n__aegisFind({q_json}, {case_sensitive}, {d_json}, {close});")
@@ -131,19 +120,10 @@ where
     with_content_webview(app, id, move |wv| {
         unsafe {
             let ns_js = NSString::from_str(&js);
-            // A block is an `Fn`, NOT an `FnOnce`: WebKit retains it and owns when
-            // (or how many times) it invokes the handler, so capturing `f` directly
-            // fails to compile ("expected a closure that implements the `Fn` trait,
-            // but this closure only implements `FnOnce`"). Park it in a slot and
-            // `take()` it, so the handler fires at most once and repeat invocations
-            // are a no-op rather than a panic.
             let f_slot = Mutex::new(Some(f));
             let block = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
                 let (count, idx) = if !result.is_null() {
                     // SAFETY: result is a non-null NSString returned by the JS expression
-                    // `__aegisFind(...)` which always returns a string. The deref is
-                    // covered by the enclosing `unsafe` block, so it must not open a
-                    // nested one (that is `-D unused_unsafe`).
                     let s = (&*(result as *const NSString)).to_string();
                     parse_sentinel(&s)
                 } else {
@@ -153,14 +133,10 @@ where
                     f(count, idx);
                 }
             });
-            // evaluateJavaScript:completionHandler: (requires block2 feature).
-            // &*block coerces RcBlock → &Block via Deref.
             wv.evaluateJavaScript_completionHandler(&ns_js, Some(&*block));
         }
     });
 }
-
-// ── Core find call ───────────────────────────────────────────────────────────
 
 /// Run the JS shim find call on the content webview for tab `id` and emit
 /// the parsed result via `find::emit_state`.
@@ -180,8 +156,6 @@ fn run_find<R: Runtime>(
     });
 }
 
-// ── Public API (called from find.rs dispatcher) ──────────────────────────────
-
 /// Install the find-in-page JS shim on the content webview for tab `id`.
 /// Called once from `nav::spawn_tab` on the macOS path.  The shim defines
 /// `window.__aegisFind` so it's available for subsequent find calls.
@@ -196,11 +170,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, _app: AppHandle, _id: u32) 
     };
     unsafe {
         let ns_js = NSString::from_str(FIND_SHIM_JS);
-        // Fire-and-forget, and genuinely so: we only need the shim defined; the
-        // actual find calls happen later via `start`/`next`/etc. No completion
-        // handler is passed (previously one was built and then dropped, with a
-        // comment claiming WebKit retained it — `None` was what was actually
-        // sent, so the block was pure waste).
         wv.evaluateJavaScript_completionHandler(&ns_js, None);
     }
 }
@@ -237,20 +206,13 @@ pub fn prev<R: Runtime>(app: &AppHandle<R>, id: u32) {
 /// Close the find session: clear highlights, reset stored query, reset FindBar.
 pub fn close<R: Runtime>(app: &AppHandle<R>, id: u32) {
     clear_last_query(id);
-    // Tell the shim to clear all highlights.  The sentinel result (0,0) is
-    // emitted after the JS completes.  Also emit immediately so the FindBar
-    // resets even if the webview was idle-discarded.
     let app_cb = app.clone();
     let js = build_js_call("", false, "", true);
     eval_find(app, id, js, move |_, _| {
         crate::find::emit_state(&app_cb, id, "", 0, 0);
     });
-    // Emit now as a belt-and-suspenders — if the webview was discarded, the
-    // eval_find closure never fires.
     crate::find::emit_state(app, id, "", 0, 0);
 }
-
-// ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

@@ -39,10 +39,6 @@
 //! (`<img>`/`<script>`/`<iframe>` src) still hit the network — but the cosmetic layer
 //! hides what they render, and the JS-API layer stops scripts/trackers/beacons.
 
-// Caches only the HEAVY build() output (the ~1 MB ad/tracker domain set + cosmetic CSS),
-// which parses once. The cheap per-call wrapper (the WebRTC shim + pop-under guard) is
-// concatenated per call so it can vary with policy/allowlist without rebuilding the heavy
-// part. The test calls build() directly.
 #[cfg(not(target_os = "linux"))]
 static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -101,18 +97,14 @@ const POPUP_GUARD: &str = r#"(function(){
 /// Generic over `R: Runtime` (every callee already was) so the composition is reachable
 /// from the `MockRuntime` test harness in `tests` below; the only production caller,
 /// `nav::spawn_tab`, infers `R = Wry` exactly as before.
-#[cfg_attr(target_os = "android", allow(dead_code))] // Android uses the JNI getters instead
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn script<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     host_allowlisted: bool,
     host: &str,
 ) -> String {
     let webrtc_policy = crate::settings::webrtc_policy(app);
-    // WebRTC gets its OWN exemption list, not the ad-block one. They used to be the same
-    // switch, which let a synced ad-block allowlist record (any device holding the data key
-    // can write one) turn off IP-leak protection on every device. See `webrtc_exempt.rs`.
     let webrtc_exempt = crate::webrtc_exempt::host_exempt(app, host);
-    // Fast path: use the pre-computed shim if prewarm() has run; fall back to shim_for.
     let webrtc = if webrtc_exempt {
         String::new()
     } else {
@@ -120,17 +112,12 @@ pub fn script<R: tauri::Runtime>(
             .map(|s| s.to_string())
             .unwrap_or_else(|| crate::webrtc_shim::shim_for(&webrtc_policy, webrtc_exempt))
     };
-    // Farble shim: uses the SEPARATE fp-allowlist (not the ad-block allowlist). Fail-open:
-    // a farble computation error (e.g. missing state) yields "" → no-op injection.
     let farble = {
         let level = crate::farble::level(app);
         let fp_allowlisted = crate::farble::host_allowlisted(app, host);
         crate::farble::shim_for(&level, fp_allowlisted)
     };
     let vault = crate::vault_inject::script();
-    // The ad-block layer is gated on the on/off toggle AND the allowlist: this tier used
-    // to consult only the allowlist, so switching ad-blocking off left the fetch/XHR/
-    // cosmetic body and the pop-under guard live in every tab spawned afterwards.
     let adblock_block = crate::adblock::enabled(app) && !host_allowlisted;
     let mut result = compose(&webrtc, &farble, adblock_block);
     if !vault.is_empty() {
@@ -189,10 +176,6 @@ pub(crate) fn android_document_start_layer(host: &str) -> String {
     let adblock = adblock_layer(
         crate::adblock_engine::enabled() && !crate::adblock_engine::host_is_allowlisted(host),
     );
-    // Same `compose_layers` ordering rule as desktop, and for the same reason. Android's
-    // `onCreateWindow` already refuses an `isUserGesture = false` request, so this does not
-    // widen the Android popup surface: it only lets a REAL modifier-click REACH that gate
-    // instead of being stubbed out before the engine ever sees it.
     compose_layers(crate::link_gestures::script(), "", &adblock, "")
 }
 
@@ -251,17 +234,12 @@ fn compose_layers(gestures: &str, webrtc: &str, adblock: &str, farble: &str) -> 
 fn build() -> String {
     let mut domains: Vec<&str> = Vec::new();
     let mut selectors: Vec<&str> = Vec::new();
-    // Extract from EVERY bundled list (ads + trackers + Peter Lowe's), so the injected
-    // blocker covers the same domains/cosmetics as the engine tier — see `adblock_lists`.
     for line in crate::adblock_lists::ALL
         .iter()
         .flat_map(|list| list.lines())
     {
         let l = line.trim();
         if let Some(rest) = l.strip_prefix("||") {
-            // Plain domain anchor `||domain^` (no path, no $options) → block the domain
-            // and its subdomains (the runtime check strips labels). Skip anything with
-            // a path/options/wildcard so we only take clean host anchors.
             if let Some(dom) = rest.strip_suffix('^') {
                 if !dom.is_empty()
                     && dom
@@ -272,8 +250,6 @@ fn build() -> String {
                 }
             }
         } else if let Some(sel) = l.strip_prefix("##") {
-            // Generic element-hiding selector. Drop extended/procedural pseudos that
-            // aren't plain CSS (they'd be invalid in a stylesheet).
             if !sel.is_empty() && !is_procedural(sel) {
                 selectors.push(sel);
             }
@@ -286,8 +262,6 @@ fn build() -> String {
         .collect::<Vec<_>>()
         .join(",");
 
-    // Emit the cosmetic rules in chunks so one invalid selector only voids its chunk
-    // (a comma selector-list is all-or-nothing per rule).
     let css: String = selectors
         .chunks(1000)
         .map(|chunk| format!("{}{{display:none!important}}", chunk.join(",")))
@@ -345,11 +319,6 @@ fn is_procedural(sel: &str) -> bool {
 /// [`android_document_start_layer`], which holds the logic so it is unit-testable).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeInject_documentStartScript<'a>(
     mut env: jni::JNIEnv<'a>,
@@ -357,10 +326,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeInject_documentStartScript<'
     host: jni::objects::JString,
 ) -> jni::sys::jstring {
     let host: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default();
-    // Android gets its WebRTC shim and farble shim from their own JNI getters
-    // (`NativeWebrtc` / `NativeFarble`), so only the ad-block layer is built here.
-    // An empty script is the same effective outcome as the null-jstring failure below
-    // (Kotlin registers nothing either way), so a panic degrades to "no injection".
     let s = crate::ffi_guard(|| android_document_start_layer(&host)).unwrap_or_default();
     match env.new_string(s) {
         Ok(js) => js.into_raw(),
@@ -405,13 +370,6 @@ mod tests {
 
     use crate::test_support::with_tmp_app;
 
-    // ── The enabled toggle must reach the JS tier (Wave 1(2)) ────────────────────
-    //
-    // Before the fix BOTH of these were red: the toggle was read by the engine tier and by
-    // Linux's WebKit tier, but this tier consulted only the allowlist, so switching
-    // ad-blocking off left the pop-under guard and the whole fetch/XHR/cosmetic body
-    // injected into every tab spawned afterwards. On Windows/macOS this injection is the
-    // PRIMARY ad-block mechanism, so the toggle simply did not work there.
     #[test]
     fn disabled_adblock_injects_no_js_layer() {
         with_tmp_app(|app| {
@@ -429,7 +387,6 @@ mod tests {
                 !s.contains("window.fetch="),
                 "with ad-block OFF the fetch/XHR/cosmetic body must not be injected"
             );
-            // …and back on, it returns. Guards against "fixed" by dropping the tier.
             crate::adblock::dispatch(app, "adblock.setEnabled", &json!({ "enabled": true }))
                 .unwrap()
                 .unwrap();
@@ -441,21 +398,9 @@ mod tests {
         });
     }
 
-    // The same claim for the ANDROID tier, through the seam the JNI export actually calls
-    // (`android_document_start_layer`) rather than a re-typed copy of its expression.
-    //
-    // The two `set_policy` calls are the only writers of the process-global policy, and the
-    // rest of the crate reaches them through `adblock::dispatch` inside `with_tmp_app` —
-    // which holds `test_support::lock()` for its whole body. Taking that same lock is the
-    // interlock; a lock of our own would exclude nothing.
     #[test]
     fn android_js_layer_follows_the_enabled_toggle() {
         let _guard = crate::test_support::lock();
-        // The claim is "the AD-BLOCK LAYER follows the toggle". These assertions used to read
-        // the whole SCRIPT's emptiness as a proxy for that, which the unconditional
-        // link-gesture layer made false on every page: the script is now never empty. So the
-        // proxy is replaced by the thing it stood for — the pop-under guard, which is the
-        // part of the ad-block layer the toggle governs.
         crate::adblock_engine::set_policy(false, &[]);
         assert!(
             !super::android_document_start_layer("site.example").contains("__aegisBlocked"),
@@ -466,7 +411,6 @@ mod tests {
             super::android_document_start_layer("site.example").contains("__aegisBlocked"),
             "re-enabling must restore the Android ad-block layer"
         );
-        // The allowlist still vetoes per host, independently of the toggle.
         crate::adblock_engine::set_policy(true, &["site.example".to_string()]);
         assert!(
             !super::android_document_start_layer("site.example").contains("__aegisBlocked"),
@@ -481,19 +425,14 @@ mod tests {
 
     #[test]
     fn builds_a_blocker_script_with_domains_and_cosmetics() {
-        // Test build() directly — script() is empty on the Linux test host (native
-        // filters), but build() is what actually ships to Windows/macOS.
         let s = super::build();
-        // Sanity: it's an IIFE that overrides fetch and injects cosmetic CSS.
         assert!(s.starts_with("(function(){"));
         assert!(s.contains("window.fetch="));
         assert!(s.contains("display:none!important"));
-        // A known EasyList ad/tracker domain is in the blocklist Set.
         assert!(
             s.contains("\"adnxs.com\""),
             "expected a known ad domain in the set"
         );
-        // Procedural selectors are filtered out (no extended pseudos leak into CSS).
         assert!(!s.contains(":matches-css"));
         assert!(!s.contains(":has-text("));
     }
@@ -501,19 +440,11 @@ mod tests {
     #[test]
     fn popup_guard_overrides_window_open_and_ships_everywhere() {
         let g = super::POPUP_GUARD;
-        // It replaces window.open and gates on cross-origin, returning the marker stub.
         assert!(g.contains("window.open ="));
         assert!(g.contains("d.origin !== location.origin"));
         assert!(g.contains("__aegisBlocked"));
-        // Same-origin / non-http(s) opens still fall through to the real window.open.
         assert!(g.contains("realOpen.apply"));
-        // The composed script carries the guard on EVERY platform — incl. the Linux test
-        // host, where the heavy ad-block injection is otherwise skipped. compose() with an
-        // empty WebRTC prefix, empty farble and ad-blocking allowed is the default case.
         assert!(super::compose("", "", true).contains("__aegisBlocked"));
-        // The WebRTC shim is composed ahead of the guard when present. Asserted as an ORDER
-        // rather than a prefix: the link-gesture layer now leads the script (see
-        // `link_gestures_precede_the_popup_guard`), so "starts_with" would pin the wrong thing.
         let s = super::compose("/*shim*/", "", true);
         let shim_pos = s.find("/*shim*/").expect("webrtc shim must be present");
         let guard_pos = s
@@ -527,7 +458,6 @@ mod tests {
 
     #[test]
     fn compose_appends_farble_after_popup_guard() {
-        // A non-empty farble argument must appear AFTER the popup guard.
         let s = super::compose("", "/*farble*/", true);
         let guard_pos = s
             .find("__aegisBlocked")
@@ -542,21 +472,11 @@ mod tests {
 
     #[test]
     fn compose_empty_farble_unchanged() {
-        // An empty farble argument must not append anything.
         let with_empty = super::compose("", "", true);
         assert!(!with_empty.contains("/*farble*/"));
-        // Sanity: popup guard still present.
         assert!(with_empty.contains("__aegisBlocked"));
     }
 
-    // ── The ad-block allowlist reaches THIS tier ──────────────────────────────────
-    //
-    // `script()` is already handed `host_allowlisted` (nav.rs computes it from
-    // `adblock::host_allowlisted`), but it only consulted it for the WebRTC shim. The
-    // heavy ad-block body and the pop-under guard were injected for EVERY page, so a
-    // site the user allowlisted — meaning "trust this site's ads" — still had its
-    // fetch/XHR/beacon calls rejected, its elements hidden by cosmetic CSS, and its
-    // cross-origin `window.open` stubbed out.
     #[test]
     fn allowlisted_page_gets_no_adblock_injection() {
         let s = super::compose("", "", false);
@@ -565,9 +485,6 @@ mod tests {
             "an ad-block-allowlisted page must not get the pop-under guard (window.open \
              stub), but the guard is still injected: {s}"
         );
-        // The heavy body is gated by the same decision. On Linux `compose` never includes
-        // it (the network tier blocks there), so assert via `adblock_layer` directly,
-        // which is the seam BOTH desktop and the Android JNI getter go through.
         assert!(
             super::adblock_layer(false).is_empty(),
             "an allowlisted page must get an empty ad-block layer, not just lose the guard"
@@ -588,21 +505,12 @@ mod tests {
             !s.contains("__aegisBlocked"),
             "ad-block layer must still be gated: {s}"
         );
-        // The farble shim survives an ad-block-allowlisted page, and the ONLY other layer
-        // present is the link-gesture layer (which is unconditional by design — a user
-        // affordance is not an ad-block tier, so it must not vanish because ads were
-        // exempted). The exact shape is pinned so a new unconditioned layer cannot slip in
-        // here unnoticed.
         assert_eq!(
             s,
             format!("{}\n/*farble*/", crate::link_gestures::script()),
             "farble must survive on an allowlisted page with nothing but the gesture \
              layer ahead of it: {s}"
         );
-        // ...and the WebRTC shim is passed in by the caller already keyed on the SAME
-        // ad-block allowlist (it is the per-site WebRTC escape hatch). `compose` concatenates
-        // what it is handed — the gating lives in `script()` — so with `false` the shim
-        // argument is still emitted, and the gesture layer leads it.
         assert_eq!(
             super::compose("/*webrtc*/", "", false),
             format!("{}\n/*webrtc*/", crate::link_gestures::script()),
@@ -630,8 +538,6 @@ mod tests {
             "an ad-block-exempt page with no shims must get the gesture layer and nothing \
              else: no blank lines, no empty joins"
         );
-        // The ad-block layer is per-platform: Linux blocks at the network tier and injects
-        // the guard alone; every other platform adds the injected blocker after it.
         let adblock = super::adblock_layer(true);
         #[cfg(target_os = "linux")]
         assert_eq!(adblock, super::POPUP_GUARD);
@@ -649,8 +555,6 @@ mod tests {
             format!("{gestures}\n{adblock}"),
             "with only the ad-block layer present the script is the gesture layer + that layer"
         );
-        // The gesture layer is composed FIRST, so the guard follows it — this is the whole
-        // reason the layer is unconditional and leading.
         assert!(
             super::compose("", "", true).find(gestures)
                 < super::compose("", "", true).find("__aegisBlocked"),
@@ -679,7 +583,6 @@ mod tests {
             "Android must inject the gesture layer before the guard: gestures@{gestures_pos} \
              guard@{guard_pos}"
         );
-        // And it survives the exempt case, same reason as the desktop path.
         crate::adblock_engine::set_policy(false, &[]);
         assert_eq!(
             super::android_document_start_layer("site.example"),

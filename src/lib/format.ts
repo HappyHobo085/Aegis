@@ -1,13 +1,3 @@
-// src/lib/format.ts
-// Display formatters shared by the history / saved / downloads lists.
-//
-// These are pure string helpers (no IPC, no React) so the panels stay presentational
-// and the fiddly parts — "is this the same calendar day?", "is the timestamp in the
-// future?", "1.2 kB or 1 KB?" — are unit-tested instead of eyeballed in a browser.
-//
-// Every function takes an explicit `now` (defaulting to `Date.now()`) so tests and
-// any future snapshotting can pin the clock.
-
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -67,7 +57,6 @@ export function formatRelativeTime(timestamp: number, now: number = Date.now()):
   if (diff > 0 && diff < HOUR) return `${Math.floor(diff / MINUTE)} min ago`;
   if (diff > 0 && isSameDay(then, today)) return `${Math.floor(diff / HOUR)} h ago`;
 
-  // Future timestamps: no relative phrasing, just the absolute form.
   const dayDiff = Math.round((startOfDay(today) - startOfDay(then)) / DAY);
   if (dayDiff === 1) return `Yesterday, ${clockTime(then)}`;
   if (dayDiff > 1 && dayDiff < 7) {

@@ -13,7 +13,6 @@ export function clampZoom(f: number): number {
 /** Snap `f` to the nearest ladder rung, then move `dir` (+1 in / −1 out) one rung; clamped. */
 export function stepZoom(f: number, dir: 1 | -1): number {
   const cur = clampZoom(f);
-  // nearest rung index
   let i = 0;
   let best = Infinity;
   ZOOM_STEPS.forEach((s, idx) => {

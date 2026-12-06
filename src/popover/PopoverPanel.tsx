@@ -1,13 +1,3 @@
-// src/popover/PopoverPanel.tsx
-//
-// Routes one payload to the panel that renders it. Every panel is a PURE component — props
-// in, markup out — which is what keeps them testable in jsdom by rendering them directly,
-// and what keeps IPC out of the surface: a panel reports through `picked()` and nothing else.
-//
-// `activeIndex` lives in the chrome, not here. Keyboard focus never leaves the address
-// input (the surface is a different document and cannot be focused), so ↑/↓/Enter/Escape are
-// handled there and only RENDERED here. That is also why the surface is `aria-hidden` — see
-// the accessibility section of the spec.
 import { picked } from '../lib/surfaceApi';
 import { OmniboxPanel } from './OmniboxPanel';
 import { SitePanel } from './SitePanel';
@@ -81,9 +71,6 @@ const PANELS: Record<string, (props: PanelProps) => React.JSX.Element | null> = 
 
 export function PopoverPanel({ shown }: PanelProps): React.JSX.Element | null {
   const Panel = PANELS[shown.payload.kind];
-  // An unknown kind renders nothing rather than throwing: `kind` comes off the wire, and a
-  // blank panel plus a console error is a far better failure than a webview that dies and
-  // takes the surface's rect with it.
   if (!Panel) {
     console.error(`[aegis] popover surface: no panel for kind ${String(shown.payload.kind)}`);
     return null;

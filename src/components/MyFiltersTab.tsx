@@ -1,4 +1,3 @@
-// src/components/MyFiltersTab.tsx
 import { useEffect, useRef, useState } from 'react';
 import { toast } from '../lib/toast';
 import { saveErrorText } from '../lib/saveError';
@@ -18,8 +17,6 @@ export function countRules(text: string): number {
 
 export function MyFiltersTab({ text, save }: MyFiltersTabProps) {
   const [draft, setDraft] = useState(text);
-  // Re-sync when the persisted filters change externally (sync push / data import), unless the
-  // user has unsaved edits (only adopt when the draft still matches the last-seen value).
   const lastPropRef = useRef(text);
   useEffect(() => {
     if (text !== lastPropRef.current) {
@@ -34,10 +31,6 @@ export function MyFiltersTab({ text, save }: MyFiltersTabProps) {
         await save(draft);
         toast.success('Saved');
       } catch (e) {
-        // A rejected save used to be swallowed whole: no "Saved" (good) but also no
-        // error, so a refused save was indistinguishable from a dead button, and the
-        // rejection escaped as an unhandled promise rejection. The draft stays put so
-        // the rule that was refused can be corrected and saved again.
         toast.error(saveErrorText(e));
       }
     })();

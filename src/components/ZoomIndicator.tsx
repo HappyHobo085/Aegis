@@ -1,4 +1,3 @@
-// src/components/ZoomIndicator.tsx
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -38,7 +37,6 @@ function Popover({
 }) {
   const labelId = useId();
   const dialogRef = useDialog<HTMLDivElement>(onClose);
-  // Stable: React must not detach the node the inset observer is watching.
   const setRef = useCallback(
     (el: HTMLDivElement | null) => {
       dialogRef.current = el;
@@ -96,10 +94,6 @@ export function ZoomIndicator({
 }: ZoomIndicatorProps) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  // Measured as a RECT now, and no longer reserving a content-top inset: the popover renders
-  // on the surface, which floats over the page. The element measured here is this component's
-  // own copy, which stays mounted (hidden) because `useDialog`'s focus trap and these three
-  // buttons have to live in a document the keyboard can reach.
   const [popoverRef, popoverRect] = useMeasuredRect<HTMLDivElement>(open);
   usePopoverSurface({
     id: 'zoom-indicator',
@@ -115,9 +109,6 @@ export function ZoomIndicator({
     onOpenChange?.(next);
   };
 
-  // The surface reports an ACTION NAME, never a factor: it does not know the ladder, and
-  // stepping from the chrome's own state is the only way a zoom level stays consistent with
-  // what the toolbar shows.
   useEffect(
     () =>
       aegis.popover.onPicked((pick) => {

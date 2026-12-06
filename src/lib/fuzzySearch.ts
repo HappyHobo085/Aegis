@@ -1,8 +1,3 @@
-// src/lib/fuzzySearch.ts
-//
-// Lightweight fuzzy search for the command palette.
-// No external dependencies — pure string logic.
-
 export interface FuzzyResult {
   score: number;
   /** Indices of matched characters in the original `target`. */
@@ -22,25 +17,20 @@ export interface FuzzyResult {
  */
 export function fuzzyMatch(query: string, target: string): FuzzyResult | null {
   if (query.length === 0) {
-    // Empty query matches everything at the lowest score so rankResults can
-    // still sort (all items tie at 0).
     return { score: 0, matches: [] };
   }
 
   const q = query.toLowerCase();
   const t = target.toLowerCase();
 
-  // Exact match
   if (t === q) {
     return { score: 100, matches: Array.from({ length: target.length }, (_, i) => i) };
   }
 
-  // Starts-with
   if (t.startsWith(q)) {
     return { score: 80, matches: Array.from({ length: q.length }, (_, i) => i) };
   }
 
-  // Contains substring
   const idx = t.indexOf(q);
   if (idx !== -1) {
     return {
@@ -49,7 +39,6 @@ export function fuzzyMatch(query: string, target: string): FuzzyResult | null {
     };
   }
 
-  // Fuzzy — each query char must appear in order inside the target
   const matches: number[] = [];
   let ti = 0;
   for (let qi = 0; qi < q.length; qi++) {
@@ -62,13 +51,11 @@ export function fuzzyMatch(query: string, target: string): FuzzyResult | null {
       }
       ti++;
     }
-    // Query char not found
     if (matches.length <= qi) {
       return null;
     }
   }
 
-  // Score proportional to what fraction of the target was consumed
   const score = Math.round((40 * matches.length) / t.length);
   return { score: Math.max(1, score), matches };
 }

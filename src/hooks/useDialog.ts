@@ -1,4 +1,3 @@
-// src/hooks/useDialog.ts
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
@@ -39,14 +38,6 @@ export function useDialog<T extends HTMLElement>(
     if (!node) return;
 
     // BUG(F3): this used to be a `useRef(document.activeElement)` initialised once during
-    // the FIRST render, so it only ever held whatever was focused when the component
-    // mounted. That is right for a dialog that unmounts when closed, but WRONG for the
-    // always-mounted `open`-prop dialogs this third argument exists for (CommandPalette,
-    // Onboarding, SafetyInterstitial): after one Ctrl+K→Enter, the stored element is gone
-    // and the restore focused <body>, so the next Tab restarted from the document top.
-    // Capture inside the effect instead, so each open→close cycle records the element that
-    // is actually focused at the moment this dialog opens. `useEffect` runs after the
-    // commit, so nothing has been unfocused or removed yet — the element is still live.
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
     const getFocusable = (): HTMLElement[] =>

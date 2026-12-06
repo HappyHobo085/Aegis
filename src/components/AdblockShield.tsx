@@ -1,4 +1,3 @@
-// src/components/AdblockShield.tsx
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { EyeOff, Fingerprint, Lock, Network, Shield, ShieldOff, Video } from 'lucide-react';
@@ -60,12 +59,6 @@ export function protectionRows(protection: ProtectionSummary): Array<{
       Icon: Lock,
     },
     {
-      // The exemption is checked FIRST because it overrides the policy: for an
-      // exempt host no shim is injected AND the native backstops are skipped, so
-      // the policy that follows is not in force. Reporting the policy here is the
-      // "control that lies" case — the badge would show "Public only" in green
-      // for exactly the page a script can read local IPs from. Mirrors the
-      // fingerprint row's shape ("Allowed here", good: false) for consistency.
       key: 'webrtc',
       label: 'WebRTC IP protection',
       value: protection.webrtcExempt
@@ -118,7 +111,6 @@ function Popover({
   onClose: () => void;
   wrapperRef: RefObject<HTMLElement | null>;
   popoverRef: RefObject<HTMLDivElement | null>;
-  // Derived by the parent — see the comment at its call site.
   allowlisted: boolean;
   coveringEntries: string[];
   canUnallowHere: boolean;
@@ -126,7 +118,6 @@ function Popover({
 }) {
   const labelId = useId();
   const dialogRef = useDialog<HTMLDivElement>(onClose);
-  // Stable: React must not detach the node the inset observer is watching.
   const setRef = useCallback(
     (el: HTMLDivElement | null) => {
       dialogRef.current = el;
@@ -136,8 +127,6 @@ function Popover({
   );
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  // Close on an outside click, consistent with ZoomIndicator / ToolbarOverflow (the shield
-  // popover previously only closed on Escape / re-click).
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent): void => {
       const wrapper = wrapperRef.current;
@@ -150,28 +139,7 @@ function Popover({
       document.removeEventListener('pointerdown', handlePointerDown);
     };
   }, [wrapperRef]);
-  // `hostCovered`, not `.includes()`: the core's allowlist scope is exact-OR-subdomain
-  // (`adblock::host_covered`), so allowlisting `example.com` exempts `www.example.com`
-  // from EVERY blocking tier. An exact test here made this row's checkbox show
-  // "not allowlisted" for a subdomain the core is already exempting — the same
-  // disagreement the `hostCovered` helper was extracted to end.
 
-  // Which entries cover THIS host, and does unchecking have any chance of working?
-  //
-  // The core WRITES the allowlist with EXACT equality: `adblock.toggleAllowlist` picks
-  // add-vs-remove with `allowlist_hosts(app).iter().any(|h| h == &host)`, and so do
-  // `add_host` / `remove_host`. A host covered only by a PARENT entry — `example.com`
-  // covering `www.example.com` — is therefore not itself listed, and unchecking this row
-  // used to send `www.example.com`, which the core read as "not listed" and ADDED. The
-  // store then held both entries, `hostCovered` was still true, and the checkbox snapped
-  // straight back on having done nothing but grow the list — which is SYNCABLE, so the
-  // redundant entry spread to every paired device as well.
-  //
-  // So unchecking can only mean "block ads on this site" when this host is NOT allowlisted,
-  // or when its own exact entry is the ONLY thing covering it. Otherwise the request cannot
-  // be expressed through this control at all: removing the parent is a different, broader
-  // action (it un-allows every other address of that site too), so it is not something to
-  // do implicitly behind a checkbox. The control says so instead of silently misfiring.
   const rows = protection ? protectionRows(protection) : [];
 
   return (
@@ -233,13 +201,6 @@ function Popover({
       )}
       <p className="adblock-shield__count">Ads caught here: {page}</p>
       <p className="adblock-shield__count">Ads caught this session: {state.sessionBlocked}</p>
-      {/* The count is NOT "requests we stopped", and on Linux it is provably not.
-          The counter is fed by a `resource-load-started` signal that only fires for
-          requests the capped declarative filter ALLOWED; the vast majority of real
-          Linux blocks are filter-cancelled before that signal and never counted, so
-          the number is a lower bound there — while on Windows and Android the same
-          number IS a count of stopped requests. "Caught" is the one word true for
-          all three. See `linux_layout.rs`'s block-counter module doc. */}
       <p className="adblock-shield__note">
         Ad requests caught as they load. Requests your content filter stops outright are not in this
         number, so it is a lower bound on Linux.
@@ -276,44 +237,19 @@ const SHIELD_ACTIONS: readonly string[] = ['toggle-enabled', 'toggle-allowlist',
 export function AdblockShield(props: AdblockShieldProps) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  // Measured as a RECT and placed on the surface, so the page is no longer displaced when this
-  // opens. The element measured is this component's own copy, which stays mounted (hidden)
-  // because `useDialog`'s focus trap and these controls must live in a document the keyboard
-  // can reach — the surface is `aria-hidden`.
   const [popoverRef, popoverRect] = useMeasuredRect<HTMLDivElement>(open);
   const changeOpen = (v: boolean) => {
     setOpen(v);
     props.onOpenChange?.(v);
   };
 
-  // Blocking is effectively active for this host only when the global toggle is
-  // on AND the host isn't allowlisted.
-  //
-  // `hostCovered`, not `.includes()` — the SAME correction the popover above already
-  // makes, and for the same reason. The core's allowlist scope is exact-OR-subdomain
-  // (`adblock::host_covered`, which every blocking tier consults), so allowlisting
-  // `example.com` exempts `www.example.com` from blocking entirely. An exact test here
-  // reported the opposite in the same render: the core blocked nothing while this button
-  // claimed "Ad blocking is active" next to a popover that said the site was allowlisted.
   const allowlisted = hostCovered(props.state.allowlistedHosts, props.host);
   const blockingActive = props.state.enabled && !allowlisted;
   const ShieldIcon = blockingActive ? Shield : ShieldOff;
   const page = props.page;
   const host = props.host;
 
-  // Computed HERE rather than in `Popover`, because the surface needs them too and two
-  // derivations of the allowlist asymmetry are two things that can drift. `Popover` already
-  // had its own copy of `allowlisted`, identical to the line above — now there is one.
   const allowLabel = host ? `Allow ads on ${host}` : 'Allow ads on this site';
-  // Which entries cover THIS host, and does unchecking have any chance of working?
-  //
-  // The core WRITES the allowlist with EXACT equality, so a host covered only by a PARENT
-  // entry is not itself listed, and un-checking used to send `www.example.com`, which the core
-  // read as "not listed" and ADDED — the checkbox then snapped straight back on having done
-  // nothing but grow a SYNCABLE list. So unchecking can only mean "block ads on this site"
-  // when this host is not allowlisted, or when its own exact entry is the ONLY thing covering
-  // it; otherwise the request cannot be expressed through this control at all, and the
-  // control says so instead of silently misfiring.
   const coveringEntries =
     host === null || host === ''
       ? []
@@ -321,8 +257,6 @@ export function AdblockShield(props: AdblockShieldProps) {
   const canUnallowHere =
     !allowlisted || (coveringEntries.length === 1 && coveringEntries[0] === host);
 
-  // Everything DECIDED goes to the surface as plain data, so the panel derives nothing and the
-  // two copies cannot disagree — `canUnallowHere` above most of all.
   usePopoverSurface({
     id: 'adblock-shield',
     active: open,
@@ -345,8 +279,6 @@ export function AdblockShield(props: AdblockShieldProps) {
       : null,
   });
 
-  // The surface reports an ACTION NAME and the chrome runs its own handlers, so a poisoned
-  // payload cannot pick a level or an allowlist entry of its own choosing.
   const { setEnabled, toggleAllowlist, onReload } = props;
   const enabled = props.state.enabled;
   useEffect(
@@ -388,8 +320,6 @@ export function AdblockShield(props: AdblockShieldProps) {
           onClose={() => changeOpen(false)}
           wrapperRef={wrapperRef}
           popoverRef={popoverRef}
-          // Derived by the parent, because the surface payload needs the same values and two
-          // derivations of the allowlist rule can drift.
           allowlisted={allowlisted}
           coveringEntries={coveringEntries}
           canUnallowHere={canUnallowHere}

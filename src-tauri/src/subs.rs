@@ -60,10 +60,6 @@ fn safe_list_id(list_id: &str) -> Result<(), String> {
     if list_id.contains('\0') {
         return Err(format!("{list_id:?} contains a NUL byte"));
     }
-    // Redundant with the separator check on POSIX, but `C:evil` is drive-RELATIVE on
-    // Windows and escapes without one. A `:` is illegal in a Windows file name anyway,
-    // so banning it everywhere also stops a list that caches on Linux from silently
-    // failing to cache on Windows.
     if list_id.contains(':') || std::path::Path::new(list_id).is_absolute() {
         return Err(format!(
             "{list_id:?} is an absolute or drive-qualified path, not a list id"
@@ -79,8 +75,6 @@ fn cache_path<R: Runtime>(app: &AppHandle<R>, list_id: &str) -> Result<std::path
     safe_list_id(list_id)?;
     let dir = subs_dir(app);
     let p = dir.join(format!("{list_id}.txt"));
-    // Independent structural check on the invariant `safe_list_id` is there to buy.
-    // If this ever fires the id rule has a hole, so assert rather than silently write.
     debug_assert_eq!(
         p.parent(),
         Some(dir.as_path()),
@@ -125,8 +119,6 @@ fn redirect_allowed(next: &str, hops: usize) -> bool {
 /// Blocking HTTPS GET on a dedicated thread (so an ambient async runtime can't
 /// make `reqwest::blocking` panic). 2xx → body text.
 fn fetch_text(url: String) -> Result<String, String> {
-    // https only (owner decision D3). Checked BEFORE connecting, so a row stored by an older
-    // build, or arriving by sync/import, cannot be fetched in the clear either (audit 4.1).
     if !url.starts_with("https://") {
         return Err(format!(
             "filter lists are fetched over https only, not {url}"
@@ -149,7 +141,6 @@ fn fetch_text(url: String) -> Result<String, String> {
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        // A hard cap on the body: `resp.text()` buffered whatever the server sent.
         read_capped(resp, MAX_LIST_BYTES)
     })
     .join()
@@ -170,15 +161,12 @@ pub fn enabled_text<R: Runtime>(app: &AppHandle<R>) -> String {
     let mut out = String::new();
     for row in jsonstore::load(app, "subs") {
         if jsonstore::is_deleted(&row) {
-            continue; // tombstoned subscription contributes nothing
+            continue;
         }
         if !row.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
         if let Some(id) = row.get("listId").and_then(Value::as_str) {
-            // A row whose id is not a single component (only reachable through
-            // data.import) has no cache file inside the cache dir, so it contributes
-            // nothing — and must not be read from wherever the id happens to point.
             if let Ok(p) = cache_path(app, id) {
                 if let Ok(text) = std::fs::read_to_string(p) {
                     out.push('\n');
@@ -224,7 +212,7 @@ fn ensure_default_rows<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, String)> 
                 .iter()
                 .any(|it| it.get("listId").and_then(Value::as_str) == Some(*list_id));
             if exists {
-                continue; // present (live or tombstoned) → respect the existing row
+                continue;
             }
             let mut item = json!({
                 "listId": list_id, "url": url, "enabled": true, "builtin": true,
@@ -277,10 +265,6 @@ fn reinstall_adblock<R: Runtime>(app: &AppHandle<R>) {
 fn fetch_in_background<R: Runtime>(app: AppHandle<R>, list_id: String, url: String) {
     std::thread::spawn(move || match fetch_text(url) {
         Ok(text) => {
-            // No .bak: the cache is regenerable from the network, so a recovery copy
-            // would just clutter the cache dir (and orphan on subs.remove).
-            // A rejected list id and a failed write are the same class of event here
-            // (this list ends up with no cache), so report both the same way.
             match cache_path(&app, &list_id) {
                 Ok(p) => {
                     if let Err(e) = jsonstore::write_atomic_no_backup(&p, text.as_bytes()) {
@@ -292,10 +276,6 @@ fn fetch_in_background<R: Runtime>(app: AppHandle<R>, list_id: String, url: Stri
                 }
             }
             let hash = hash_text(&text);
-            // One store lock across the read-modify-write: this runs on a per-subscription
-            // thread, so several of them plus the UI's `subs.*` channels race this file.
-            // Without the lock a concurrent `subs.add` landing between the load and the save
-            // is silently overwritten, and the successful save hides the loss.
             jsonstore::with_store_lock("subs", || {
                 let mut items = jsonstore::load_synced(&app, "subs");
                 for it in items.iter_mut() {
@@ -353,14 +333,12 @@ fn run_update<R: Runtime>(app: &AppHandle<R>) -> Value {
         })
         .collect();
 
-    // Fetch all enabled lists concurrently; cache each success, return its hash.
     let handles: Vec<_> = enabled
         .into_iter()
         .map(|(id, url)| {
             let app = app.clone();
             std::thread::spawn(move || {
                 let res = fetch_text(url).map(|text| {
-                    // Regenerable cache → no .bak (see fetch_in_background).
                     if let Ok(p) = cache_path(&app, &id) {
                         let _ = jsonstore::write_atomic_no_backup(&p, text.as_bytes());
                     }
@@ -385,9 +363,6 @@ fn run_update<R: Runtime>(app: &AppHandle<R>) -> Value {
         }
     }
 
-    // Stamp the rows we refreshed, then rebuild the engine if anything changed.
-    // Same store lock as the per-subscription refresh above: this bulk path and those
-    // threads both rewrite `subs.json`, so the read-modify-write must be serialized.
     jsonstore::with_store_lock("subs", || {
         let mut items = jsonstore::load_synced(app, "subs");
         for it in items.iter_mut() {
@@ -425,31 +400,17 @@ pub fn dispatch<R: Runtime>(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            // https only (owner decision D3, audit 4.1): a list decides what is blocked AND
-            // what is exempted, so a plain-http one is rewritable by anyone on the path.
             if !url.starts_with("https://") {
                 return Some(Err("subscription url must be https".into()));
             }
             let list_id = list_id_from_url(&url);
-            // A URL's last segment cannot hold a separator, but it CAN be `.` or `..`.
-            // Reject here rather than accept a row whose cache file can never exist.
             if let Err(e) = safe_list_id(&list_id) {
                 return Some(Err(format!("subscription url {url} is not usable: {e}")));
             }
-            // Keep the ids for the fetch we kick off AFTER releasing the lock.
             let fetch_id = list_id.clone();
             let fetch_url = url.clone();
-            // One store lock across the read-modify-write. This runs on the ipc thread
-            // while `fetch_in_background` (per-subscription) and `refresh_all` (bulk)
-            // rewrite the same file under the same lock; unlocked, a `subs.add` landing
-            // between our load and our save was silently overwritten and the successful
-            // save hid the loss.
             let live = jsonstore::with_store_lock("subs", || {
                 let mut items = jsonstore::load_synced(app, "subs");
-                // Upsert by listId. Revive an existing row IN PLACE (preserving its uuid) —
-                // including a tombstoned one — instead of dropping + re-creating, so a
-                // re-added subscription keeps its sync identity. lastUpdated=null until the
-                // background fetch completes (so the IPC returns without a network wait).
                 match items
                     .iter_mut()
                     .find(|it| it.get("listId").and_then(Value::as_str) == Some(list_id.as_str()))
@@ -459,7 +420,7 @@ pub fn dispatch<R: Runtime>(
                             o.insert("url".into(), json!(url));
                             o.insert("enabled".into(), json!(true));
                             o.insert("lastUpdated".into(), Value::Null);
-                            o.insert("deleted".into(), json!(false)); // revive if tombstoned
+                            o.insert("deleted".into(), json!(false));
                         }
                         jsonstore::touch(it, app);
                     }
@@ -475,8 +436,6 @@ pub fn dispatch<R: Runtime>(
                 let _ = jsonstore::save(app, "subs", &items);
                 jsonstore::live(items)
             });
-            // Deliberately OUTSIDE the lock: the fetch takes the same lock when it lands,
-            // and holding it across a thread spawn is a needless way to wedge the UI.
             fetch_in_background(app.clone(), fetch_id, fetch_url);
             Some(Ok(json!(live)))
         }
@@ -491,13 +450,9 @@ pub fn dispatch<R: Runtime>(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            // Enabling a row can trigger a cache WRITE, so a row whose id could not name
-            // a file inside the cache dir is refused here instead of silently doing
-            // nothing. `subs.remove` is the way out of such a row.
             if let Err(e) = safe_list_id(&list_id) {
                 return Some(Err(format!("cannot enable that subscription: {e}")));
             }
-            // One store lock across the read-modify-write — see `subs.add`.
             let (live, need_fetch, url) = jsonstore::with_store_lock("subs", || {
                 let mut items = jsonstore::load_synced(app, "subs");
                 let mut need_fetch = false;
@@ -506,9 +461,6 @@ pub fn dispatch<R: Runtime>(
                         && it.get("listId").and_then(Value::as_str) == Some(list_id.as_str())
                     {
                         it["enabled"] = json!(enabled);
-                        // Enabling a list we've never fetched → fetch it now (but NOT a built-in
-                        // default — it's baked in and refreshes via "Update all"; see
-                        // should_fetch_on_enable).
                         let never_fetched =
                             it.get("lastUpdated").map(Value::is_null).unwrap_or(true);
                         let builtin = it.get("builtin").and_then(Value::as_bool).unwrap_or(false);
@@ -533,7 +485,6 @@ pub fn dispatch<R: Runtime>(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            // One store lock across the read-modify-write — see `subs.add`.
             let live = jsonstore::with_store_lock("subs", || {
                 let mut items = jsonstore::load_synced(app, "subs");
                 jsonstore::tombstone(
@@ -544,15 +495,9 @@ pub fn dispatch<R: Runtime>(
                 let _ = jsonstore::save(app, "subs", &items);
                 jsonstore::live(items)
             });
-            // The row is tombstoned either way, so removal always succeeds and a row
-            // planted by data.import is always cleanable. Only the regenerable cache
-            // file is conditional — and a row whose id is not a single component never
-            // had one, so there is nothing to unlink. Both of these are OUTSIDE the lock:
-            // they touch the filesystem, not `subs.json`, and `reinstall_adblock` rebuilds
-            // the engine from the rows we just wrote.
             match cache_path(app, &list_id) {
                 Ok(p) => {
-                    let _ = std::fs::remove_file(p); // cache is regenerable
+                    let _ = std::fs::remove_file(p);
                 }
                 Err(e) => eprintln!("[aegis] left a cache file alone for {list_id:?}: {e}"),
             }
@@ -731,10 +676,8 @@ mod tests {
                     .unwrap_or(false),
                 "fetch is async → null until done"
             );
-            // list reflects it.
             let listed = dispatch(app, "subs.list", &json!({})).unwrap().unwrap();
             assert_eq!(listed.as_array().unwrap().len(), 1);
-            // remove tombstones it (live list empties).
             let removed = dispatch(app, "subs.remove", &json!({ "listId": "easyprivacy" }))
                 .unwrap()
                 .unwrap();
@@ -770,13 +713,11 @@ mod tests {
     #[test]
     fn enabled_text_concatenates_cached_enabled_lists_only() {
         with_tmp_app(|app| {
-            // Seed two rows: one enabled with a cache file, one disabled.
             let rows = vec![
                 json!({ "listId": "ep", "url": "https://x/ep.txt", "enabled": true }),
                 json!({ "listId": "off", "url": "https://x/off.txt", "enabled": false }),
             ];
             jsonstore::save(app, "subs", &rows).unwrap();
-            // Write the cache file enabled_text reads (cache_path is private — mirror it via the cache dir).
             let cache = subs_dir(app).join("ep.txt");
             std::fs::write(&cache, "||cached-ad.example^\n").unwrap();
             let text = enabled_text(app);
@@ -842,11 +783,9 @@ mod tests {
     fn ensure_default_rows_does_not_resurrect_a_removed_default() {
         with_tmp_app(|app| {
             ensure_default_rows(app);
-            // The user removes a default (tombstones it).
             dispatch(app, "subs.remove", &json!({ "listId": "easylist" }))
                 .unwrap()
                 .unwrap();
-            // Re-seeding must respect that choice and NOT bring it back.
             let added = ensure_default_rows(app);
             assert!(
                 !added.iter().any(|(id, _)| id == "easylist"),
@@ -866,15 +805,10 @@ mod tests {
 
     #[test]
     fn builtin_default_does_not_fetch_on_enable_but_user_list_does() {
-        // A user-added list never fetched yet → fetch when first enabled (existing behavior).
         assert!(should_fetch_on_enable(true, true, false));
-        // A built-in default never fetched → do NOT auto-fetch on enable (the baked copy
-        // covers it; refresh is via "Update all" only — no surprise multi-MB download).
         assert!(!should_fetch_on_enable(true, true, true));
-        // Disabling never fetches.
         assert!(!should_fetch_on_enable(false, true, false));
         assert!(!should_fetch_on_enable(false, true, true));
-        // An already-fetched list (lastUpdated set) never re-fetches on enable.
         assert!(!should_fetch_on_enable(true, false, false));
     }
 
@@ -908,20 +842,8 @@ mod tests {
         });
     }
 
-    // ---------------------------------------------------------------------
-    // Cache-path containment. `subs.json` rows are attacker-reachable through
-    // data.import (it writes `subs` rows verbatim), and every cache read,
-    // write and unlink derives its path from the row's `listId`, so the id is
-    // the one thing standing between a pasted bundle and the rest of the disk.
-    // ---------------------------------------------------------------------
-
     #[test]
     fn a_list_id_that_is_not_a_single_component_is_refused() {
-        // Refused: anything that could walk out of the cache dir, replace it, or is
-        // not a name at all. `..` and `.` are refused even though `format!("{id}.txt")`
-        // would make them harmless single components — the id itself is the thing the
-        // rest of the module compares against, so a directory reference is a bug
-        // everywhere else, not just here.
         for bad in [
             "",
             ".",
@@ -941,10 +863,6 @@ mod tests {
                 "{bad:?} must be refused as a list id, not joined onto the cache dir"
             );
         }
-        // Accepted: everything `list_id_from_url` legitimately produces from a URL
-        // path segment, including the odd ones — a real list id is a URL's last
-        // segment, so it may legally carry punctuation, a query string, or nothing
-        // that looks like a path at all.
         for ok in [
             "easyprivacy",
             "de_AT",
@@ -988,30 +906,19 @@ mod tests {
     #[test]
     fn an_imported_row_cannot_read_a_cache_file_from_outside_the_cache_dir() {
         with_tmp_app(|app| {
-            // The escape target sits one level ABOVE the subs cache dir, so a joined
-            // `../outside` reaches it. Plant a file with a marker in its text.
             let outside = subs_dir(app)
                 .parent()
                 .expect("the cache dir has a parent")
                 .join("outside.txt");
             std::fs::write(&outside, "||marker-from-outside-the-cache-dir^\n").unwrap();
 
-            // A BENIGN row in the SAME bundle, with a real cache file inside the cache dir.
-            // Without it this test proves nothing on its own: "the imported text does not
-            // contain the outside marker" is also what an import that DID NOTHING produces.
-            // The control is what makes the absence mean "refused" rather than "never ran".
             let inside = subs_dir(app).join("inside.txt");
             std::fs::write(&inside, "||marker-from-inside-the-cache-dir^\n").unwrap();
 
-            // Plant the rows the way a pasted backup does: through the real import.
             let bundle = json!({ "subs": [
                 { "listId": "../outside", "url": "https://x.test/outside.txt", "enabled": true },
                 { "listId": "inside", "url": "https://x.test/inside.txt", "enabled": true },
             ]});
-            // `data.import` answers with an acknowledgement and reports the outcome on
-            // `data.bulkDone`, so a test that cares WHAT the restore did runs the worker's
-            // body directly instead of re-deriving the two-hop protocol. The hand-off is
-            // `data::tests`' subject, not this one's.
             let res = crate::data::run_blocking_for_test(
                 "data.import",
                 app,
@@ -1050,7 +957,6 @@ mod tests {
                 .join("victim.txt");
             std::fs::write(&victim, "not a filter list").unwrap();
 
-            // A row so the removal has something to tombstone, plus the hostile id.
             jsonstore::save(
                 app,
                 "subs",
@@ -1068,7 +974,6 @@ mod tests {
                 victim.exists(),
                 "subs.remove must not unlink a file outside the cache dir (looked at {victim:?})"
             );
-            // A well-formed id in the same breath still unlinks its own cache file.
             std::fs::write(subs_dir(app).join("ep.txt"), "||x^").unwrap();
             jsonstore::save(
                 app,
@@ -1089,10 +994,6 @@ mod tests {
     #[test]
     fn adding_a_url_whose_last_segment_is_a_directory_reference_is_refused() {
         with_tmp_app(|app| {
-            // `list_id_from_url` takes the last non-empty path segment, which for this
-            // URL is `..` — no separator, so the derived id cannot traverse, but it is
-            // still not a name. Refuse it at the door rather than accept a row whose
-            // cache file can never exist.
             let res = dispatch(app, "subs.add", &json!({ "url": "https://x.test/.." }))
                 .expect("subs.add is handled");
             let msg = res
@@ -1123,8 +1024,6 @@ mod tests {
                 })],
             )
             .unwrap();
-            // Enabling a never-fetched list triggers a cache write, so this is the arm
-            // that would have written outside the cache dir.
             let res = dispatch(
                 app,
                 "subs.setEnabled",

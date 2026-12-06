@@ -1,15 +1,10 @@
-// Content-webview navigation (Phase 0 Task 6). A second webview is added as a
-// child of the "main" window, positioned below the chrome by `view.rs`. nav.*
-// channels drive it; navigation events are pushed to the chrome as `nav.state`.
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, Runtime, Url, Webview};
-// `WebviewUrl` has exactly one user, `spawn_tab`, which is `#[cfg(desktop)]`. Android
-// builds a single webview in Kotlin instead, so importing it there is an unused import.
 #[cfg(desktop)]
 use tauri::WebviewUrl;
+use tauri::{AppHandle, Manager, Runtime, Url, Webview};
 
 /// Tabs that have committed at least one real (non-`about:blank`) top-frame page.
 /// Used to auto-close pop-under shells: a background tab opened by `window.open` that
@@ -137,12 +132,6 @@ pub(crate) fn reload_or_stop<R: Runtime>(
             }
         }
         ReloadOrStop::Stop => {
-            // The STATE half comes first and is deliberately independent of the webview:
-            // the load is over by definition once we navigate away, so the flag is
-            // cleared here rather than waiting for a `Finished` edge that will never
-            // arrive, and the guard is told about the navigation. Doing this after (or
-            // inside) a webview call would leave a tab stuck "loading" forever whenever
-            // the handle is missing or `navigate` errors.
             forget_tab_loading(nav_id);
             crate::redirect_guard::expect(app, nav_id, ABOUT_BLANK);
             if let Some(w) = webview {
@@ -192,8 +181,6 @@ fn should_autoclose_popunder(tab_id: u32, active_id: u32, has_content: bool) -> 
 pub fn is_navigable(u: &Url) -> bool {
     match u.scheme() {
         "http" | "https" => true,
-        // `about:blank` and nothing else. Matched on the path (not `as_str()`) so a
-        // benign fragment like `about:blank#x` still passes while `about:config` does not.
         "about" => u.path() == "blank",
         _ => false,
     }
@@ -286,7 +273,7 @@ pub fn active_content_label<R: Runtime>(app: &AppHandle<R>) -> String {
     content_label(id)
 }
 /// The active tab's webview, if it exists.
-#[cfg_attr(target_os = "android", allow(dead_code))] // Android is a single webview built in Kotlin; only the desktop paths ask for this.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn active_webview<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Webview<R>> {
     app.get_webview(&active_content_label(app))
 }
@@ -371,8 +358,6 @@ pub(crate) enum ContentEngine {
 #[cfg(any(desktop, test))]
 pub(crate) fn content_ua_for(engine: ContentEngine) -> &'static str {
     match engine {
-        // WebKitGTK 2.52.5's own UA reported Safari 15 here, which is what a
-        // challenge loop looks like. 26.0 is the Safari-era equivalent of that engine.
         ContentEngine::WebKitLinux => {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 \
              (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
@@ -417,11 +402,6 @@ pub(crate) fn content_ua() -> &'static str {
 
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn is_local_host(url: &Url) -> bool {
-    // Read the PARSED host, not `host_str()`: `host_str()` returns an IPv6 literal
-    // WITH its brackets (`[::1]`), so a `"::1"` arm never matched, and only the
-    // single address `127.0.0.1` of the whole `127.0.0.0/8` loopback block was
-    // recognised — `http://127.0.0.2:8080` was upgraded to an https the dev server
-    // does not speak.
     match url.host() {
         Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(a)) => a.is_loopback(),
@@ -461,7 +441,7 @@ pub(crate) fn emit_state(app: &AppHandle, id: u32, url: &str, title: &str, loadi
 /// Emit a `nav.failed` event when a page load fails (network error, certificate
 /// error, DNS failure, etc.). The `kind` discriminates load errors (`"load"`) from
 /// certificate errors (`"cert"`).
-#[allow(dead_code)] // Windows/macOS/Android still need their own signal wiring (see below).
+#[allow(dead_code)]
 pub(crate) fn emit_nav_failed(
     app: &AppHandle,
     id: u32,
@@ -485,7 +465,7 @@ pub(crate) fn emit_nav_failed(
 
 /// Emit a `nav.crashed` event when the webview/renderer process crashes.
 /// Wired on Linux by `linux_layout::connect_nav_failure_label`.
-#[allow(dead_code)] // Windows/macOS/Android still need their own signal wiring (see below).
+#[allow(dead_code)]
 pub(crate) fn emit_nav_crashed(app: &AppHandle, id: u32, reason: &str) {
     crate::emit_event(
         app,
@@ -498,24 +478,6 @@ pub(crate) fn emit_nav_crashed(app: &AppHandle, id: u32, reason: &str) {
 }
 
 // TODO(M12): Wire platform-specific load-failure and crash signals to the helpers above.
-//
-// **Linux (WebKitGTK): DONE** — `linux_layout::connect_nav_failure_label` is called from
-// `spawn_tab` right after `install_nav_policy`. It gates `load-failed` on main-frame load state
-// (tracked via `load-changed`, which is main-frame only) so a failing subresource cannot
-// replace the page with an error view, and adds `load-failed-with-tls-errors` to emit
-// `kind: "cert"`.
-//
-// **Windows (WebView2):** After `crate::adblock_win::install(...)` in `spawn_tab`, use
-// `content.with_webview(move |pw| { ... })` to access the `ICoreWebView2` COM interface and
-// subscribe to `NavigationFailed` (→ `emit_nav_failed`) and `ProcessFailed`
-// (→ `emit_nav_crashed`).
-//
-// **macOS (WKWebView):** Use `WKNavigationDelegate`'s `didFailProvisionalNavigation:withError:`
-// (→ `emit_nav_failed`) and `webProcessDidCrash` KVO observation (→ `emit_nav_crashed`).
-//
-// **Android:** Kotlin's `WebViewClient.onReceivedError` (→ `__aegisNavFailed`) and
-// `WebViewClient.onRenderProcessGone` (→ `__aegisNavCrashed`) — mirror the existing
-// `__aegisNavState` bridge pattern.
 
 /// The navigation-policy decision shared by every desktop platform: returns `true` to
 /// ALLOW the navigation, `false` to CANCEL it. Runs the overlay-cancel, malware, ad-block
@@ -542,19 +504,6 @@ pub(crate) fn emit_nav_crashed(app: &AppHandle, id: u32, reason: &str) {
 /// `src-tauri/AGENTS.md`.
 #[cfg(desktop)]
 pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
-    // Scheme gate, FIRST, before anything that reasons about the destination.
-    // `is_page_navigable` is the gate every PAGE-initiated navigation passes through;
-    // it is `is_navigable` (http/https + about:blank) plus `about:srcdoc`, which a
-    // sandboxed iframe legitimately loads and which nothing can fetch — see its doc for
-    // why the widening grants no capability. The RECORDING list is deliberately the
-    // stricter `is_navigable`, consulted by `tabs.create`, `tabs.recordNav`,
-    // `open_redirect_background`, `tabs::on_tab_url` and `nav.home`, so a page-loaded
-    // `about:srcdoc` never reaches `tabs.json`.
-    // Without a scheme gate here at all, `location = 'file:///…'` or `javascript:…`
-    // from a page was not refused by the navigation policy: the overlay, malware,
-    // ad-block and https-only checks all read the destination as an ordinary web
-    // address and then `return true`. That is what made the per-page-load writer
-    // (`tabs::on_tab_url`) able to persist a `file:` url into `tabs.json`.
     if !is_page_navigable(u) {
         if std::env::var_os("AEGIS_NAV_DEBUG").is_some() {
             eprintln!("[aegis-nav] REFUSE scheme {}: {}", u.scheme(), u.as_str());
@@ -562,11 +511,6 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
         return false;
     }
 
-    // While a full-window chrome overlay (Settings/Downloads/shield/…) covers the page, the
-    // user isn't driving it — so any navigation the content initiates is a script/ad redirect
-    // (malvertising fires top-frame redirects on the resize/blur that opening an overlay
-    // causes). Cancel them. NOT gated on the sidebar alone: the page stays interactive beside
-    // the sidebar panel, so real navigation must still work there.
     if let Some(st) = app.try_state::<crate::view::ContentInset>() {
         let lay = *st.0.lock().unwrap_or_else(|e| e.into_inner());
         if lay.overlay && !lay.sidebar {
@@ -574,15 +518,11 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
         }
     }
 
-    // Malicious-site guard: block known-malware hosts.
     if crate::safety::is_blocked(app, u) {
         crate::safety::raise(app, u.as_str());
         return false;
     }
 
-    // Ad-block at the navigation level: cancel loads of blocked ad/tracker destinations
-    // (pop-under redirector chains the WebKit content filter can't catch — those only cover
-    // subresources, not top-frame loads). Honors the on/off toggle + allowlist.
     {
         let source = app
             .get_webview(&content_label(nav_id))
@@ -596,9 +536,6 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
                     u.as_str()
                 );
             }
-            // Auto-close a pop-under shell: a NON-active tab that never showed real content
-            // whose navigation is an ad. The active tab + any tab that loaded a real page are
-            // never closed (just blocked).
             let has_content = tabs_with_content()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -608,9 +545,6 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
                 .map(|s| s.reg.lock().unwrap_or_else(|e| e.into_inner()).active_id())
                 .unwrap_or(0);
             if should_autoclose_popunder(nav_id, active, has_content) {
-                // close_tab touches native webview objects and must run on the main
-                // thread. (This function is desktop-only; Android's pop-under handling
-                // lives in MainActivity.kt.)
                 let app_close = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     crate::tabs::close_tab(&app_close, nav_id);
@@ -620,12 +554,6 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
         }
     }
 
-    // HTTPS-Only: upgrade http -> https (unless localhost, or the setting is off). Re-navigate
-    // on the main thread AFTER this returns, to avoid re-entrancy. NOTE: this rewrites the
-    // TAB's top-level content webview, and this function cannot tell a top-level navigation
-    // from a subframe one (see the doc comment above) — an `http://` subframe load therefore
-    // hijacks the tab. Deliberate and documented, not fixed: no desktop backend exposes the
-    // frame flag to this callback.
     if u.scheme() == "http" && !is_local_host(u) && crate::settings::https_only(app) {
         let https = u.as_str().replacen("http://", "https://", 1);
         let app_main = app.clone();
@@ -638,7 +566,7 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
                 }
             }
         });
-        return false; // cancel the http navigation; https replaces it
+        return false;
     }
     true
 }
@@ -660,27 +588,14 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
 /// Mobile (single-webview) is a no-op so the chrome still loads.
 #[cfg(desktop)]
 pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Result<()> {
-    // A missing window is reachable (a late IPC or a sweep closure racing teardown), and a panic
-    // here would take down the app rather than fail one request — so return the error instead.
-    // Every other `get_window("main")` in this crate already uses this let-else shape.
     let Some(window) = app.get_window("main") else {
         return Err(tauri::Error::WindowNotFound);
     };
     let scale = window.scale_factor().unwrap_or(1.0);
     let size = window.inner_size()?.to_logical::<f64>(scale);
     let label = content_label(id);
-    // The initial page load reaches the policy hook as a gesture-less navigation;
-    // register it so the redirect guard exempts it (it's an app-initiated load).
     crate::redirect_guard::expect(app, id, url.as_str());
 
-    // Per-site WebRTC escape hatch: an allowlisted host (the ad-block allowlist doubles as
-    // "trusted site") is exempt from the WebRTC shim + native backstops. Computed from the
-    // spawn URL's host before `url` is moved into the builder. Residual: keyed on the spawn
-    // host; an in-tab SPA navigation to a different host isn't re-evaluated until respawn.
-    //
-    // `host` is also threaded into `adblock_inject::script` for the SEPARATE farble
-    // fp-allowlist check (farble::host_allowlisted). The two allowlists are independent:
-    // ad-block allowlist = "trust this site's ads"; fp-allowlist = "don't farble this site".
     let host = url.host_str().unwrap_or("").to_string();
     let host_allowlisted = if host.is_empty() {
         false
@@ -695,29 +610,15 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
     let nav_id = id;
     let load_id = id;
     let title_id = id;
-    // `mut` is only needed on Windows (additional_browser_args below); harmless elsewhere.
     #[allow(unused_mut)]
     let mut builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(url))
         .user_agent(content_ua())
-        // PRIVATE TAB: ephemeral data partition — cookies/localStorage/IndexedDB/cache
-        // live only in memory and vanish when the webview closes. Verified API:
-        // `WebviewBuilder::incognito(bool)` at tauri-2.11.2/src/webview/mod.rs:997.
         .incognito(private)
-        // Inject the WebRTC IP-leak shim + ad/tracker blocker + farbling shim at document
-        // start into the page and all iframes. The WebRTC shim hides the local IP per the
-        // user's webrtcPolicy; the ad-block part supplements WebKit content filters on Linux
-        // and IS the ad-block layer on Windows/macOS; the farble shim perturbs canvas/audio/
-        // WebGL fingerprinting surfaces per the antiFingerprint setting. All three are
-        // evaluated at spawn time: toggling settings applies to new/reloaded tabs only.
         .initialization_script_for_all_frames(crate::adblock_inject::script(
             app,
             host_allowlisted,
             &host,
         ))
-        // The policy logic lives in `decide_navigation` so every platform shares it. On Linux
-        // this Tauri hook is disconnected at spawn (wry claims `decide-policy` and would block
-        // our own gesture/frame-aware handler) and `linux_layout::install_nav_policy` runs the
-        // same `decide_navigation` from our own handler; this hook still drives Windows/macOS.
         .on_navigation(move |u| decide_navigation(&app_nav, nav_id, u))
         .on_page_load(move |_webview, payload| {
             let event = payload.event();
@@ -727,22 +628,13 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
             emit_state(&app_load, load_id, u, "", loading);
             note_tab_loading(load_id, loading);
             crate::tabs::on_tab_url(&app_load, load_id, u);
-            // A real page committed → this tab isn't a blank pop-under shell, so the
-            // ad-navigation auto-close (above) must never close it.
             if !u.starts_with("about:") {
                 mark_tab_has_content(load_id);
             }
-            // New top-frame navigation → reset this tab's per-page blocked count (badge).
-            // Desktop-wide: Linux counts via resource-load-started, Windows via the WebView2
-            // interceptor (adblock_win); macOS emits 0 (no native per-block callback there).
             #[cfg(desktop)]
             if loading {
                 crate::adblock::reset_page(&app_load, load_id);
             }
-            // Hide THIS tab's content webview at the blank home so the chrome's Home
-            // tab shows; show it for any real page as soon as it starts loading (so a
-            // slow page doesn't leave the home showing). Per-label so each tab toggles
-            // its OWN webview, not whichever happens to be active.
             #[cfg(target_os = "linux")]
             crate::linux_layout::set_content_visible_label(
                 &app_load,
@@ -750,30 +642,10 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
                 !u.starts_with("about:"),
             );
             if matches!(event, tauri::webview::PageLoadEvent::Finished) {
-                // PRIVATE: the privateness this webview was SPAWNED with. Re-asking the registry
-                // (`tabs::is_private`) answered `false` once the tab was closed, so a late load
-                // event of a private tab was recorded as normal history (audit 3.3).
                 crate::history::record(&app_load, u, "", private);
             }
         })
-        // A page that changes its OWN title after load — an SPA route change, a Gmail
-        // unread count, a YouTube video title. `on_page_load` above already fired, so
-        // the tab strip kept showing the title from page load: visibly stale, and it
-        // never self-corrected. Re-emit `nav.state` with the new title rather than
-        // calling `tabs::set_title` directly, because the chrome's `useNav` is what owns
-        // the title and it filters by `viewId` — routing through the same event keeps
-        // desktop and Android on ONE path (Android's Kotlin `pushNavState` already
-        // carries `title` in the same payload shape).
-        //
-        // The URL is re-read from the webview rather than captured at spawn: a title change
-        // is not a navigation, so the spawn-time URL may be many navigations stale, and the
-        // same event would then describe a different page than the one that set the title.
         .on_document_title_changed(move |webview, title| {
-            // The element picker reports through `document.title` (`picker::SENTINEL`);
-            // that title is a message to the core, never the page's name, so it must not
-            // reach the tab strip or history.
-            // The macOS find shim reports the same way (`AEGISFIND:n:n`, restored after
-            // 300 ms), and that is not the page's name either.
             if title.starts_with(crate::picker::SENTINEL) || title.starts_with("AEGISFIND:") {
                 return;
             }
@@ -783,7 +655,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
-                    // PRIVATE: still save the file the user asked for, but record NO row.
                     crate::downloads::on_requested(&app_dl, url.as_str(), destination, private);
                 }
                 tauri::webview::DownloadEvent::Finished { success, url, .. } => {
@@ -798,11 +669,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
             let opener_id = id;
             move |url, _features| {
                 let u = url.to_string();
-                // Drop ad pop-unders instead of opening them as background tabs:
-                // blank/script-scheme shells (window.open('about:blank') the opener
-                // scripts — Aegis can't share the handle, so it'd leave an empty tab)
-                // and ad/tracker destinations (honoring the toggle + allowlist). A
-                // legit target=_blank link to a real http(s) page still opens.
                 let opener = app_nw
                     .get_webview(&content_label(opener_id))
                     .and_then(|w| w.url().ok())
@@ -811,11 +677,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
                 if crate::adblock_engine::is_unwanted_popup(&u, &opener) {
                     return tauri::webview::NewWindowResponse::Deny;
                 }
-                // PAGE-CONTROLLED URL. The popup target comes from the page, not from
-                // the user or the chrome, so `window.open('file:///…')` reached
-                // `open_background` unfiltered and spawned a tab that loaded it. Deny
-                // the same way as an ad popup — the response is Deny either way, since
-                // Aegis opens the tab itself rather than letting the webview do it.
                 if !is_navigable(&url) {
                     log::warn!(
                         "[aegis] blocked window.open to non-navigable scheme {:?}",
@@ -823,8 +684,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
                     );
                     return tauri::webview::NewWindowResponse::Deny;
                 }
-                // PRIVATE: a tab opened FROM a private tab inherits privateness — the spawn-time
-                // value, so a popup fired as the opener closes cannot open normal (audit 3.3).
                 let inherit_private = private;
                 let app_main = app_nw.clone();
                 let _ = app_nw.run_on_main_thread(move || {
@@ -834,32 +693,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
             }
         });
 
-    // Windows: WebRTC native backstop + proxy via Chromium browser args. CRITICAL:
-    // additional_browser_args REPLACES wry's ENTIRE default arg string, so we must
-    // re-include BOTH defaults wry sets — the --disable-features list AND
-    // --autoplay-policy=no-user-gesture-required (wry appends it because autoplay defaults
-    // to true; dropping it would break HTML5 video/audio autoplay). We build ONE combined
-    // arg string that may include a WebRTC flag AND/OR proxy switches; the arg is only set
-    // when at least one override is needed, so the no-override path keeps wry's untouched
-    // defaults. Read at webview creation only → a mid-session toggle applies to new/reloaded
-    // tabs only (SPAWN-TIME LIMITATION: browser args are immutable after WebView2 creation;
-    // existing open tabs keep their spawn-time proxy; see apply_to_tab / proxy::apply which
-    // emit state but cannot retarget live WebView2 instances on Windows). Task 9 docs should
-    // note this: "On Windows, change the proxy setting and reload the tab to apply it."
-    // (Runs before add_child, which consumes `builder`.)
-    //
-    // CRITICAL (regression fix): WebView2 refuses to create a webview whose
-    // AdditionalBrowserArguments differ from ANOTHER webview that shares the same
-    // user-data-folder — `CreateCoreWebView2EnvironmentWithOptions` fails and the content
-    // webview comes up with NO engine (a blank page, no panic). The chrome window uses
-    // wry's DEFAULT args; a content webview that appends the WebRTC/proxy flag therefore
-    // clashes with it on the shared default folder, so EVERY page was blank by default
-    // (webrtcPolicy defaults to "public-only", so the override is on out of the box). Fix:
-    // house each content webview in its OWN user-data-folder, KEYED on its exact arg string,
-    // so (a) it never clashes with the chrome and (b) only content tabs with identical args
-    // share a folder — they share cookies/logins; a different WebRTC policy, proxy, or
-    // per-site allowlist status gets its own profile. Applies to private tabs too: incognito
-    // keeps their session ephemeral, but they must still avoid the chrome's folder.
     #[cfg(target_os = "windows")]
     {
         let webrtc_exempt = crate::webrtc_exempt::host_exempt(app, &host);
@@ -875,15 +708,8 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
             }
         };
 
-        // Proxy: read the active config from managed state (seeded at boot from settings.json).
-        // When active, append --proxy-server=<uri> and optionally --proxy-bypass-list=<hosts>.
-        // The URI form is "<scheme>://<host>:<port>" — Chromium accepts the full URI for both
-        // http (e.g. "http://proxy.corp:3128") and socks5 (e.g. "socks5://127.0.0.1:1080"),
-        // which is the same form that proxy::ProxyConfig::default_uri() returns and that the
-        // Linux WebKitGTK tier uses. The bypass list uses WebView2's ";"-separated format
-        // (--proxy-bypass-list=localhost;127.0.0.1;*.internal), matching Chromium's convention.
         let proxy_cfg = crate::proxy::current(app);
-        let proxy_uri = proxy_cfg.default_uri(); // None when mode=off or config is invalid
+        let proxy_uri = proxy_cfg.default_uri();
 
         let overridden = webrtc_arg.is_some() || proxy_uri.is_some();
         let browser_args = if overridden {
@@ -907,10 +733,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
             None
         };
 
-        // Per-args content profile (see the CRITICAL note above). The key is a stable hash
-        // of the exact args (DefaultHasher uses fixed SipHash keys → deterministic across
-        // runs), or "default" when no override is set. Content tabs are siblings of the
-        // chrome's "EBWebView" folder under the app's local-data dir.
         if let Ok(base) = app.path().app_local_data_dir() {
             let key = match &browser_args {
                 Some(a) => {
@@ -929,10 +751,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         }
     }
 
-    // Windows (fractional DPI): create the child webview with PHYSICAL bounds so the
-    // WebView2 controller's input/hit-test region matches its render region. With Logical
-    // bounds at e.g. 125% the controller's hit region ends up far above the host window,
-    // so the content webview swallows clicks meant for the chrome's toolbar/favourites.
     #[cfg(target_os = "windows")]
     window.add_child(
         builder,
@@ -949,39 +767,19 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         tauri::LogicalSize::new(size.width, (size.height - DEFAULT_INSET_TOP).max(0.0)),
     )?;
 
-    // Linux: install this tab's own WebKit signal hooks (title→history + element
-    // picker sentinel, Esc-exits-fullscreen, and the site-permission handler). Done
-    // per-tab so tabs 2+ also record titles, exit fullscreen, and prompt for
-    // permissions — not just the first tab.
     #[cfg(target_os = "linux")]
     {
         crate::linux_layout::mark_content_label(app, &label);
         crate::linux_layout::connect_title_label(app, &label, private);
-        // Track the main-frame URL for the address bar (incl. SPA pushState/hash that
-        // on_page_load's load-changed misses; main-frame only, so no subframe flicker).
         crate::linux_layout::connect_url_tracker(app, &label);
         crate::linux_layout::connect_fullscreen_exit_label(app, &label);
         crate::linux_layout::connect_tab_keys_label(app, &label);
         crate::permissions::install_handler_label(app, &label, id);
-        // Ad-block: WebKit content filters live per-webview, so this new tab needs
-        // its own copy (install_adblock only filtered tabs that existed at boot).
         crate::adblock_webkit::apply_to_new_tab(app, &label);
-        // Count blocked subresources on this tab for the shield badge.
         crate::linux_layout::connect_block_counter(app, &label);
-        // Wire the WebKitFindController found-text / failed-to-find-text signals so
-        // find.start/next/prev push live match counts to the chrome's FindBar.
         crate::find_linux::install(app, &label);
-        // Own the decide-policy signal: disconnect wry's handler and run our own (the shared
-        // nav policy + the gesture/frame-aware redirect guard). MUST run after the webview is
-        // built (wry connects its handler during build); with_webview here satisfies that.
         crate::linux_layout::install_nav_policy(app, &label);
-        // Surface main-frame load failures / web-process crashes as `nav.failed` /
-        // `nav.crashed` so the chrome can draw its own error + retry UI.
         crate::linux_layout::connect_nav_failure_label(app, &label);
-        // WebRTC native backstop: WebKitGTK's set_enable_webrtc is all-or-nothing, so it
-        // only enforces "disable" (worker-tight); public-only/default rely on the injected
-        // shim. Skipped for hosts on the LOCAL-ONLY WebRTC exemption list — NOT the
-        // ad-block allowlist, which is synced and must not be able to switch this off.
         if !crate::webrtc_exempt::host_exempt(app, &host) {
             crate::linux_layout::apply_webrtc_policy_label(
                 app,
@@ -991,11 +789,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         }
     }
 
-    // Windows: wry only intercepts custom-protocol requests, so install our own
-    // WebView2 WebResourceRequested handler on the content webview for full network
-    // ad-blocking (complements the injected cosmetic/JS tier). Also install the
-    // SourceChanged URL tracker so the address bar follows same-document (History-API)
-    // navigations — the WebView2 analog of Linux's notify::uri.
     #[cfg(target_os = "windows")]
     if let Some(content) = app.get_webview(&label) {
         let app_ab = app.clone();
@@ -1010,11 +803,6 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         });
     }
 
-    // macOS: observe the WKWebView's `URL` (KVO) so the address bar follows
-    // same-document (History-API/hash) navigations that wry's nav callbacks miss —
-    // the WKWebView analog of Linux's notify::uri.  Also install the find-in-page
-    // JS shim so Ctrl+F works with real match count + highlights (replacing the
-    // degraded native findString: that only returns a bool).
     #[cfg(target_os = "macos")]
     if let Some(content) = app.get_webview(&label) {
         let app_url = app.clone();
@@ -1025,13 +813,8 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
         });
     }
 
-    // Replay any session zoom the core holds for this tab (e.g. after a discard→reload),
-    // so the user's zoom survives the webview being rebuilt. No-op at 1.0.
     crate::zoom::apply_to_tab(app, id);
 
-    // Apply the active proxy config to this new tab so it inherits the proxy from birth.
-    // Linux: routes through WebKitGTK WebsiteDataManager (live, per-webview).
-    // Other platforms: Tasks 4-5 fill in their bodies; no-op for now.
     crate::proxy::apply_to_tab(app, id);
 
     Ok(())
@@ -1127,8 +910,6 @@ pub fn dispatch<R: Runtime>(
             Ok(Value::Null)
         }
         "nav.reloadOrStop" => {
-            // Same resolution as nav.back/nav.forward: the explicit viewId, else the
-            // active tab (the button acts on whatever the user is looking at).
             let target_id = id.unwrap_or_else(|| {
                 app.try_state::<crate::tabs::Tabs>()
                     .map(|s| s.reg.lock().unwrap_or_else(|e| e.into_inner()).active_id())
@@ -1140,10 +921,6 @@ pub fn dispatch<R: Runtime>(
         "nav.home" => {
             if let Some(w) = content {
                 let home = crate::settings::home_url(app);
-                // `home_url()` is validated on every write path now (settings.set,
-                // apply_synced, apply_imported), but a settings.json written before
-                // that allowlist existed can still hold a `file:` target, and this is
-                // the code that would load it on every launch. Check at the point of use.
                 let u = home;
                 if let Err(e) = require_navigable(&u) {
                     return Some(Err(e));

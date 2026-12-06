@@ -153,9 +153,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 pub fn account_signing_key(root: &RootSecret) -> SigningKey {
     let mut seed = Zeroizing::new([0u8; 32]);
     expand(&root.0, b"account-sign", &mut *seed);
-    let key = SigningKey::from_bytes(&seed);
-    // seed is automatically zeroized on drop via Zeroizing wrapper
-    key
+    SigningKey::from_bytes(&seed)
 }
 
 /// The public, non-reversible account id the server keys data by = hex of the account's

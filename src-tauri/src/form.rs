@@ -1,51 +1,4 @@
-// src-tauri/src/form.rs — Login form detection for vault autofill triggering.
-//
-// ## STATUS: NEITHER DETECTION MODE CURRENTLY WORKS. Read this before wiring anything up.
-//
-// The design has two modes:
-//
-// 1. **One-shot** (`form.detectLoginForm`) — evaluate JS in the active content webview and
-//    wait for the result over the Tauri event bridge.
-// 2. **Event-driven** (`form.state`) — an injected MutationObserver in the content webview
-//    emits `form:formStateChanged` whenever password fields appear/disappear, and
-//    [`install_listener`] relays it to the chrome as `form.state`.
-//
-// Both need a **content webview → core callback**, and that transport does not exist:
-//
-// - The JS in both modes ends in `window.__TAURI__.emit(...)`, but a **content** webview is
-//   created with no Tauri capability (`src-tauri/capabilities/default.json` matches only the
-//   `main` window and declares no `remote` block) and `withGlobalTauri` is absent from
-//   `tauri.conf.json`. So `window.__TAURI__` is `undefined` in a content webview and the emit
-//   is unreachable. Verified against tauri 2.11's `ipc/authority.rs`: `Origin::matches` returns
-//   false for `(Local, Remote)`, which is what keeps untrusted pages off the `ipc` command.
-// - There is **no** injected callback that stands in for it. Grepping the tree for a
-//   content→core shim turns up only `__aegisFind` (a macOS find-in-page shim), `__aegisBlocked`
-//   (a page-local DOM stub) and the Android `__aegisOpenTab` bridge.
-//   Nothing emits `form:formStateChanged` or `form:detectionResult` from any platform.
-// - The MutationObserver this module documents **is not in the codebase at all** — it was
-//   described in a comment, never written.
-//
-// So mode 2's listener has no producer, and mode 1 could only ever have timed out.
-//
-// ## What mode 1 does now, and why it is an `Err` rather than a `false`
-//
-// It used to `eval` the detection script, wait on a oneshot channel for a result that could
-// never arrive, burn the full 5 s timeout, and then answer `{hasLoginForm: false}`. That had
-// two problems, and both were worse than being broken:
-//
-// 1. `ipc` is a **synchronous** `#[tauri::command]`, so it runs on the main thread — a
-//    guaranteed 5-second UI freeze on every call, for every channel, not just this one.
-// 2. `{hasLoginForm: false}` is a **lie**: it tells the renderer "I inspected this page and
-//    there is no login form", when in fact nothing inspected anything. A caller could not tell
-//    that apart from a real negative, so the feature would look alive in the UI while being
-//    permanently dead underneath.
-//
-// It now returns an `Err` naming the missing transport, so a caller can distinguish
 //! "unsupported" from "no login form here" and no longer blocks the main thread.
-//
-// The pending-request machinery and the two relay listeners in [`install_listener`] are kept
-// deliberately: they are exactly what whoever adds the transport needs, and a listener that
-// has no producer yet costs nothing. This module is the seam, not the mechanism.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -109,19 +62,9 @@ pub fn emit_will_submit<R: Runtime>(
 }
 
 // TODO(M13): Wire `form.willSubmit` emission from the content webview.
-//
-// The injected JS should intercept form `submit` events on pages where
-// `hasLoginForm` is true, capture the `username`/`password` field values, and
-// emit `form:willSubmit` via the Tauri event bridge. The Rust listener in
-// `install_listener` would then relay as `form.willSubmit` to the chrome.
-//
-// Alternatively, the content webview's `on_submit` bridge (if available) could
-// call `emit_will_submit` directly. The current `window.__TAURI__.emit` bridge
-// from the content JS is the natural path (same as `form:detectionResult`).
 
 /// Start the event listeners (called once at app setup).
 pub fn install_listener<R: Runtime>(app: &AppHandle<R>) {
-    // One-shot detection result (for explicit IPC queries via `form.detectLoginForm`).
     app.listen("form:detectionResult", move |event| {
         if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
             if let Some(request_id) = payload.get("requestId").and_then(|v| v.as_str()) {
@@ -143,9 +86,6 @@ pub fn install_listener<R: Runtime>(app: &AppHandle<R>) {
         }
     });
 
-    // Event-driven: the injected MutationObserver in the content webview emits
-    // `form:formStateChanged` whenever password fields appear or disappear.
-    // Relay as `form.state` to the chrome.
     let app_handle = app.clone();
     app.listen("form:formStateChanged", move |event| {
         if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
@@ -180,7 +120,6 @@ pub fn dispatch<R: Runtime>(
     _payload: &serde_json::Value,
 ) -> Option<Result<serde_json::Value, String>> {
     match channel {
-        // No app handle needed: this refuses without touching any state (see `detect_login_form`).
         "form.detectLoginForm" => detect_login_form(),
         _ => None,
     }
@@ -216,8 +155,6 @@ needs.";
 fn detect_login_form() -> Option<Result<serde_json::Value, String>> {
     Some(Err(DETECT_UNSUPPORTED.to_string()))
 }
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

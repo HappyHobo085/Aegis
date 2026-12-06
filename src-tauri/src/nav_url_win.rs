@@ -25,23 +25,17 @@ use windows::core::PWSTR;
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     let controller = pw.controller();
     // SAFETY: COM objects are single-threaded apartment; this runs inside a
-    // `with_webview` closure on the UI thread.
     unsafe {
         let core = match controller.CoreWebView2() {
             Ok(c) => c,
             Err(_) => return,
         };
 
-        // Clone `app` once for each handler that needs it (both closures consume
-        // their clone via `move`).
         let app_url = app.clone();
         let app_title = app;
 
-        // ── SourceChanged: track same-document URL changes for the address bar ──
         let core_for_handler = core.clone();
         let handler = SourceChangedEventHandler::create(Box::new(move |_sender, args| {
-            // `IsNewDocument` distinguishes a full navigation from a same-document
-            // History-API change — used as the loading hint for the bar's spinner.
             let loading = args
                 .and_then(|a| {
                     let mut is_new = windows::core::BOOL::default();
@@ -58,9 +52,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
         let mut token: i64 = 0;
         let _ = core.add_SourceChanged(&handler, &mut token);
 
-        // ── DocumentTitleChanged: catch the element picker's AEGISPICK sentinel ──
-        // The picker JS sets document.title to "AEGISPICK:{json}" briefly; this
-        // handler strips the prefix and routes the payload to `picker::on_picked`.
         let core_for_title = core.clone();
         let title_handler =
             DocumentTitleChangedEventHandler::create(Box::new(move |_sender, _args| {
@@ -86,7 +77,6 @@ unsafe fn source_url(core: &ICoreWebView2) -> windows::core::Result<String> {
     if uri.is_null() {
         return Ok(String::new());
     }
-    // Copies AND frees the caller-owned WebView2 string (audit 4.5).
     Ok(webview2_com::take_pwstr(uri))
 }
 

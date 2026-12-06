@@ -1,4 +1,3 @@
-// src/hooks/useFingerprint.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { FingerprintState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -25,8 +24,6 @@ export function useFingerprint(): {
       });
     };
     load();
-    // The fp-allowlist is a syncable store — a peer-merged change must refresh the Security
-    // tab live (mirrors useFavorites/useSaved subscribing to their namespace).
     const off = onSyncChange('fp-allowlist', load);
     return () => {
       active = false;

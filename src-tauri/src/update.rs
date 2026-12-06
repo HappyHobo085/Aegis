@@ -121,8 +121,6 @@ pub fn dispatch<R: Runtime>(
             Some(Ok(v))
         }
         "update.checkNow" => {
-            // Android: tauri-plugin-updater is desktop-only, so check the manifest
-            // ourselves (installing happens via the releases page — see the client).
             #[cfg(target_os = "android")]
             android_check(app.clone());
             #[cfg(not(target_os = "android"))]
@@ -174,7 +172,6 @@ pub fn dispatch<R: Runtime>(
                     let result = update
                         .download_and_install(
                             move |_chunk, _total| {
-                                // Per-chunk progress; a richer percent could be emitted here.
                                 let _ = &progress_app;
                             },
                             || {},
@@ -208,8 +205,6 @@ fn android_check<R: Runtime>(app: AppHandle<R>) {
             json!({ "status": "checking", "version": null, "percent": 0, "error": null }),
         );
         let current = app.package_info().version.to_string();
-        // Bounded: `reqwest::blocking::get` has NO timeout, so a stalled connection left
-        // the chrome on "checking" for the life of the process.
         let fetched = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
@@ -269,7 +264,7 @@ mod tests {
         assert!(is_newer("0.2.0", "0.1.0"));
         assert!(is_newer("0.1.1", "0.1.0"));
         assert!(is_newer("1.0.0", "0.9.9"));
-        assert!(is_newer("0.2.0-beta", "0.1.0")); // pre-release suffix ignored
+        assert!(is_newer("0.2.0-beta", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
     }
@@ -278,9 +273,8 @@ mod tests {
     fn detects_newer_android_build() {
         let m = r#"{"version":"0.2.0","platforms":{"android-universal":{"url":"https://x/app.apk"},"linux-x86_64":{"url":"https://x/app.AppImage"}}}"#;
         assert_eq!(newer_android_version(m, "0.1.0").as_deref(), Some("0.2.0"));
-        assert_eq!(newer_android_version(m, "0.2.0"), None); // up to date
-        assert_eq!(newer_android_version(m, "0.3.0"), None); // local build is newer
-                                                             // Newer version, but no Android artifact published yet → don't offer it.
+        assert_eq!(newer_android_version(m, "0.2.0"), None);
+        assert_eq!(newer_android_version(m, "0.3.0"), None);
         let no_android = r#"{"version":"0.2.0","platforms":{"linux-x86_64":{"url":"u"}}}"#;
         assert_eq!(newer_android_version(no_android, "0.1.0"), None);
         assert_eq!(newer_android_version("not json", "0.1.0"), None);
@@ -294,11 +288,11 @@ mod tests {
             let before = state_now(app);
             for channel in [
                 "update",
-                "update.getstate",  // wrong case
-                "update.GetState",  // wrong case
-                "update.state",     // the EVENT name, not a channel
-                "update.check",     // not the name (the real one is `checkNow`)
-                "update.checkNow ", // trailing space
+                "update.getstate",
+                "update.GetState",
+                "update.state",
+                "update.check",
+                "update.checkNow ",
                 "settings.get",
                 "nav.getState",
             ] {
@@ -326,8 +320,6 @@ mod tests {
             assert_eq!(v["version"], Value::Null);
             assert_eq!(v["percent"], json!(0));
             assert_eq!(v["error"], Value::Null);
-            // Pin the key SET, not just the four values: a fifth key means
-            // `UpdateState` in shared/types.ts is out of step with the core.
             assert_eq!(
                 v.as_object().map(|o| o.len()),
                 Some(4),

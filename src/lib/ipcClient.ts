@@ -1,8 +1,3 @@
-// src/lib/ipcClient.ts
-//
-// The renderer's backend seam — the single module the whole React UI uses to
-// reach the backend. Every method is a Tauri `invoke('ipc', {channel,…})` and
-// every `onX` is a Tauri event subscription (typed by AegisApi).
 import {
   AegisApi,
   NavState,
@@ -111,99 +106,57 @@ function call<T>(channel: string, payload?: Record<string, unknown>): Promise<T>
 
 type IPCChannel = (typeof IPC)[keyof typeof IPC];
 
-// Enhanced deduplication cache with adaptive windows and telemetry
 interface DedupEntry<T> {
   timestamp: number;
   promise: Promise<T>;
 }
 
-// Different deduplication windows for different operation types (only for queries)
 const DEDUP_WINDOWS: Record<string, number> = {
-  // Navigation queries - shorter window as they're more time-sensitive
   [IPC.navGetState]: 100,
 
-  // Tab queries
   [IPC.tabsList]: 150,
 
-  // Favorites queries
   [IPC.favoritesList]: 300,
 
-  // History queries
   [IPC.historyList]: 300,
-  [IPC.historySearch]: 500, // Search might benefit from slightly longer dedup
+  [IPC.historySearch]: 500,
 
-  // Saved items queries
   [IPC.savedList]: 300,
   [IPC.savedHas]: 200,
 
-  // Settings queries
   [IPC.settingsGet]: 300,
 
-  // Adblock queries
   [IPC.adblockGetState]: 300,
 
-  // Vault queries
   [IPC.vaultGetState]: 300,
   [IPC.vaultList]: 400,
-  [IPC.vaultSearch]: 500, // Search might benefit from slightly longer dedup
+  [IPC.vaultSearch]: 500,
 
-  // Subscriptions queries
   [IPC.subsList]: 300,
 
-  // Custom filters queries
   [IPC.customFiltersGet]: 300,
 
-  // Allowlist queries
-  // Note: adblockGetAllowlist does not exist; using adblockGetState for allowlist queries is not correct.
-  // However, there is no IPC channel for getting the allowlist. The allowlist is modified via toggle/remove/clear.
-  // We might need to add a channel in the future, but for now we skip deduplication for allowlist queries by not having an entry.
-  // We'll leave it out and rely on the default window.
-
-  // Proxy queries
   [IPC.proxyGetState]: 300,
 
-  // Sync queries
   [IPC.syncGetState]: 300,
 
-  // Safety queries
   [IPC.safetyGetState]: 300,
 
-  // Downloads queries
   [IPC.downloadsList]: 300,
 
-  // Permissions queries
   [IPC.permissionsList]: 300,
 
-  // Updates queries
   [IPC.updateGetState]: 300,
 
-  // Default window for unspecified query operations
   default: 300,
 };
 
-// The set of channels that MAY be collapsed, derived from DEDUP_WINDOWS' own keys (minus the
-// `default` sentinel) so the two can never drift apart.
-//
-// This is deliberately an ALLOWLIST. The previous design denylisted mutations in
-// `NON_DEDUP_CHANNELS`, which fails open: any mutating channel nobody remembered to add — or
-// any added later — silently fell into the 300ms default window and had its second identical
-// call answered from cache instead of reaching the backend. Because the payload hash ignores
-// absent keys, `tabs.create()` with no args hashed to `{}`, so holding Ctrl+T (the webview
-// emits `tabs.shortcut="new"` on every key-repeat) opened one tab per ~300ms, and
-// `fingerprintToggleAllowlist` — a *toggle* — lost off-then-on within the window while the UI
-// showed the wrong state. With an allowlist, a new mutation is safe by construction: it simply
-// is not in this set. Adding a read-only channel here is the explicit, reviewed act.
 const DEDUPABLE_CHANNELS: ReadonlySet<string> = new Set(
   Object.keys(DEDUP_WINDOWS).filter((ch) => ch !== 'default'),
 );
 
 const dedupeCache = new Map<string, DedupEntry<any>>();
 
-// Deterministic cleanup every 10 seconds, started LAZILY on the first deduped call rather than
-// at module load: a module-load `setInterval` wakes the renderer forever (and in every vitest
-// worker that imports this file) even when no deduplicated call is ever made, and it can never
-// be torn down. Once the cache drains there is nothing left to sweep, so the timer self-cancels
-// and is re-armed by the next call that actually adds an entry.
 let cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
 function ensureCleanupTimer(): void {
@@ -221,52 +174,37 @@ function getDedupWindow(channel: string): number {
   return DEDUP_WINDOWS[channel] ?? DEDUP_WINDOWS.default;
 }
 
-// Hash function for payloads to create dedup cache keys
 function hashPayload(payload: any): string {
-  // For simple primitives, use them directly
   if (payload === null || typeof payload !== 'object') {
     return String(payload);
   }
 
-  // For objects, create a stable string representation
   try {
     return JSON.stringify(payload);
   } catch (e) {
-    // Fallback for circular or complex objects
     return `[Object: ${Object.prototype.toString.call(payload)}]`;
   }
 }
 
 function dedupedCall<T>(channel: IPCChannel, payload: any): Promise<T> {
-  // Only explicitly-allowlisted read-only queries may be collapsed. Everything else — every
-  // mutation, and any channel added without updating DEDUP_WINDOWS — is issued unconditionally.
   if (!DEDUPABLE_CHANNELS.has(channel)) {
     return call<T>(String(channel), payload);
   }
 
-  // Create a cache key from the channel and payload hash
   const payloadHash = hashPayload(payload);
   const key = `${channel}:${payloadHash}`;
   const now = Date.now();
   const window = getDedupWindow(channel);
 
-  // Check if we have a recent call for this key
   const cached = dedupeCache.get(key);
   if (cached && now - cached.timestamp < window) {
     return cached.promise as Promise<T>;
   }
 
-  // Make the actual call and cache the promise
   const promise = call<T>(channel, payload);
   dedupeCache.set(key, { timestamp: now, promise });
   ensureCleanupTimer();
 
-  // Dedup is IN-FLIGHT ONLY: the entry is evicted the moment the call settles, resolved OR
-  // rejected (audit 5.1). Keeping a RESOLVED promise for the whole window served a read issued
-  // straight after a mutation (add a favorite, then re-list) the data from BEFORE it, and a
-  // REJECTED one replayed a single transient failure to every caller. Concurrent identical reads
-  // still collapse into one invoke, which is the optimization worth keeping. Guarded on identity
-  // so a newer entry for the same key is not removed.
   const evict = () => {
     if (dedupeCache.get(key)?.promise === promise) {
       dedupeCache.delete(key);
@@ -279,21 +217,16 @@ function dedupedCall<T>(channel: IPCChannel, payload: any): Promise<T> {
 
 function cleanupCache(now: number = Date.now()): void {
   for (const [key, entry] of dedupeCache.entries()) {
-    // Extract channel from key to get appropriate window
     const channelPart = key.split(':')[0];
 
-    // Only allowlisted channels are ever inserted (see `dedupedCall`), so this is normally
-    // unreachable — kept as a cheap invariant guard so a future write path can't let a
-    // non-dedupable channel pin an entry forever.
     if (!DEDUPABLE_CHANNELS.has(channelPart)) {
       dedupeCache.delete(key);
       continue;
     }
 
-    // Convert to string for the getDedupWindow function
     const channelStr: string = channelPart;
     const window = getDedupWindow(channelStr);
-    const cutoff = now - window * 2; // Keep entries for 2x window
+    const cutoff = now - window * 2;
 
     if (entry.timestamp < cutoff) {
       dedupeCache.delete(key);
@@ -378,20 +311,10 @@ function androidBridge(): AndroidBridge | undefined {
   return (window as unknown as { AegisAndroid?: AndroidBridge }).AegisAndroid;
 }
 
-// On Android the chrome is a single phone-sized webview, so tag the document for
-// the mobile toolbar CSS (.aegis-mobile in index.css). The UA is the reliable
-// signal at module load — the AegisAndroid bridge is injected slightly later.
 if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
   document.documentElement.classList.add('aegis-mobile');
 }
 
-// The last full `Settings` the core handed us. Android's `nav.home` cannot ask the core to
-// resolve the home page — the core's arm drives a Tauri content webview, which does not exist
-// in the single-webview mobile shell — so the renderer has to resolve it from what it already
-// has. It used to hardcode `about:blank` instead, which meant a home page the user set (and,
-// because settings sync, one that may have arrived from another device) was shown in HomeTab
-// and then never used on a phone, while all three desktops honoured it. Both `settings.get` and
-// `settings.set` already return the whole object, so remembering it costs nothing.
 let lastSettings: Settings | null = null;
 
 /** The home page the core would load, applying the SAME two gates the core applies.
@@ -407,9 +330,7 @@ function homeTarget(): string {
   try {
     const scheme = new URL(raw).protocol;
     if (scheme === 'http:' || scheme === 'https:') return raw;
-  } catch {
-    /* unparseable: fall through to the same safe default the core uses */
-  }
+  } catch {}
   return 'about:blank';
 }
 
@@ -455,12 +376,6 @@ async function awaitBulkData<T extends DataExportResult | DataImportResult>(
   const event = await awaitUpdateResult<DataBulkDoneEvent>(
     (cb) =>
       on<DataBulkDoneEvent>(IPC.evtDataBulkDone, (e) => {
-        // FILTER, do not settle: an export and an import can be in flight together and the
-        // helper settles on whichever event arrives first. Forwarding a result for another
-        // channel would resolve this caller's promise with the other request's outcome — so
-        // the export would report a written path for a RESTORE that had merely finished, or
-        // the restore would report success from an export. Only the event naming this
-        // caller's channel may settle it, which is why the core sends the channel at all.
         if (e && e.channel === expect) cb(e);
       }),
     () => rawCall(channel, payload),
@@ -516,9 +431,6 @@ export const aegis: AegisApi = {
     },
     getState: (viewId) => dedupedCall<NavState>(IPC.navGetState, { viewId }),
     onState: (cb) => {
-      // Android has no Tauri event bus on the content side; its WebViewClient pushes
-      // NavState by calling window.__aegisNavState (set up here). Support multiple
-      // subscribers so each unsubscribes cleanly.
       if (androidBridge()) {
         const w = window as unknown as {
           __aegisNavStateCbs?: Set<(s: NavState) => void>;
@@ -555,8 +467,6 @@ export const aegis: AegisApi = {
       dedupedCall(IPC.viewSetContentVisible, { viewId, visible }),
     setContentInset: (viewId, inset) => dedupedCall(IPC.viewSetContentInset, { viewId, inset }),
     setChromeOverlay: (viewId, active) => {
-      // On Android the content view is a native WebView (Rust view.rs can't reach it),
-      // so hide/show it via the bridge when a chrome overlay opens/closes.
       const a = androidBridge();
       if (a) {
         a.setContentHidden(active);
@@ -602,18 +512,8 @@ export const aegis: AegisApi = {
     toggleAllowlist: (host) => dedupedCall<AdblockState>(IPC.adblockToggleAllowlist, { host }),
     removeAllowlist: (host) => dedupedCall<AdblockState>(IPC.adblockRemoveAllowlist, { host }),
     clearAllowlist: () => dedupedCall<AdblockState>(IPC.adblockClearAllowlist, undefined),
-    // `{ viewId }`, not `undefined` — same reason as `nav.getState` above. `pageBlocked`
-    // is the ACTIVE tab's count (`adblock::state_json` reads `active_id()`), and this
-    // channel is deduped for 300 ms, so a payload-less call has ONE cache key: switching
-    // tabs inside that window answered the new tab's shield with the PREVIOUS tab's
-    // number, and nothing corrected it (the only other writer is a live `blockedCount`
-    // event, which a tab that blocks nothing never sends). Putting the id in the payload
-    // makes the dedup key per-tab, which is what the value actually means.
     getState: (viewId) => dedupedCall<AdblockState>(IPC.adblockGetState, { viewId }),
     onBlockedCount: (cb) => {
-      // Android has no Tauri event bus on the content side; MainActivity pushes
-      // BlockedCount via window.__aegisBlockedCount (set up here), mirroring nav state.
-      // The desktop path uses the Tauri event.
       if (androidBridge()) {
         const w = window as unknown as {
           __aegisBlockedCountCbs?: Set<(c: BlockedCount) => void>;
@@ -629,13 +529,6 @@ export const aegis: AegisApi = {
       return on<BlockedCount>(IPC.evtAdblockBlockedCount, cb);
     },
   },
-  // There is deliberately no `redirect.*` namespace. A blocked cross-origin redirect is NOT
-  // reported to the chrome: the native guard opens the destination itself —
-  // `redirect_guard::on_blocked_redirect_to_new_tab` → `tabs::open_redirect_background` on
-  // desktop, a Snackbar on Android — so there is no event, no `window` bridge, and nothing to
-  // subscribe to. Do not add one. A second open path would open TWO background tabs per
-  // blocked redirect, and an event with no consumer is the drift this repo now tests for
-  // (`shared/ipcCatalog.drift.test.ts`).
   lists: {
     updateNow: () => dedupedCall<void>(IPC.listsUpdateNow, undefined),
     onUpdateResult: (cb) => on<ListUpdateResult>(IPC.evtListsUpdateResult, cb),
@@ -667,9 +560,6 @@ export const aegis: AegisApi = {
       dedupedCall<SitePermission[]>(IPC.permissionsRemove, { origin, permission }),
     clear: () => dedupedCall<SitePermission[]>(IPC.permissionsClear, undefined),
     resolve: (requestId, decision) => {
-      // Android owns the pending request natively, so the decision has to go BACK over
-      // the bridge; issuing the channel as well would be a second, no-op resolve (the
-      // non-Linux arm of that arm cannot reach the request) and would look like it worked.
       const a = androidBridge();
       if (a) {
         a.resolvePermission(requestId, decision);
@@ -678,9 +568,6 @@ export const aegis: AegisApi = {
       return dedupedCall(IPC.permissionsResolve, { requestId, decision });
     },
     onPrompt: (cb) => {
-      // Same Kotlin-push pattern as find.onState / nav.onState: Android has no Tauri
-      // event bus for the content side, so the prompt arrives as
-      // window.__aegisPermissionPrompt and this installs the multi-subscriber dispatcher.
       if (androidBridge()) {
         const w = window as unknown as {
           __aegisPermissionPromptCbs?: Set<(p: PermissionPrompt) => void>;
@@ -697,21 +584,7 @@ export const aegis: AegisApi = {
     },
   },
   data: {
-    // No native save dialog (it renders in the OS's light theme, clashing with
-    // Aegis's dark UI). The backend writes the backup to the Downloads dir and
-    // returns the path, which the Data tab shows in a toast.
-    //
-    // The core hands both of these to a background thread and answers AT ONCE with an
-    // acknowledgement (`{ok: true, pending: true, channel}`), because the `ipc` command is
-    // synchronous and runs on the UI thread: an export flushes two batched stores, loads
-    // every store through the migration-capable loader, pretty-prints the bundle and
-    // fsyncs it, and an import adds a re-stamp and a write of every store. Doing that
-    // inline froze the whole window. The real outcome arrives on `data.bulkDone`, so the
-    // promise this hands the UI is built by bridging the two — which is why every UI caller
-    // (`DataTab`, both shells) is unchanged and none of them ever sees the acknowledgement.
     export: () => awaitBulkData(IPC.dataExport, {}, IPC.dataExport),
-    // No native open dialog. Import from JSON pasted into the in-app field when
-    // given; otherwise restore the last export from the Downloads dir.
     import: async (mode, source) => {
       const text = source?.text?.trim() ?? '';
       const result = await awaitBulkData(
@@ -719,14 +592,6 @@ export const aegis: AegisApi = {
         text ? { mode, text } : { mode },
         IPC.dataImport,
       );
-      // Make the import live immediately — favorites/saved/settings hooks only fetch
-      // on mount, so reload the chrome to re-read everything (no app restart). Delay
-      // briefly so the success toast is visible first.
-      //
-      // Only a COMPLETE import reloads. A partial one (`ok: false` with a non-empty
-      // `failed`) did change the stores that landed, but reloading would destroy the
-      // toast naming the ones that did not, which is the only thing telling the user
-      // their backup is still waiting for them. They can retry from the draft.
       if (result && result.ok) {
         setTimeout(() => window.location.reload(), 700);
       }
@@ -734,8 +599,6 @@ export const aegis: AegisApi = {
     },
   },
   picker: {
-    // NOT deduped: `start` mints a fresh session nonce and `stop` revokes one, so two
-    // clicks a second apart are two different operations and must not share a cache entry.
     start: () => call<PickerStartResult>(IPC.pickerStart),
     stop: () => call<PickerStartResult>(IPC.pickerStop),
     onPicked: (cb) => on<{ rule: string }>(IPC.evtPickerPicked, cb),
@@ -744,8 +607,6 @@ export const aegis: AegisApi = {
   update: {
     getState: () => dedupedCall<UpdateState>(IPC.updateGetState, undefined),
     checkNow: () => dedupedCall(IPC.updateCheckNow, undefined),
-    // Android can't self-install via the Tauri updater; open the releases page so the
-    // user can download the new APK. Desktop restarts into the installed update.
     restartToInstall: () => {
       const a = androidBridge();
       if (a) {
@@ -818,9 +679,6 @@ export const aegis: AegisApi = {
       return dedupedCall(IPC.findClose, { viewId });
     },
     onState: (cb) => {
-      // Android has no Tauri event bus on the content side; the Kotlin client pushes
-      // FindState via window.__aegisFindState (set up here), mirroring nav.onState's
-      // __aegisNavState multi-subscriber pattern exactly. Task 10 implements the Kotlin side.
       if (androidBridge()) {
         const w = window as unknown as {
           __aegisFindStateCbs?: Set<(s: FindState) => void>;
@@ -847,8 +705,6 @@ export const aegis: AegisApi = {
       if (a) {
         const f = clampZoom(factor);
         a.setZoom(viewId, Math.round(f * 100));
-        // No native event bus on Android content side; push to onChanged subscribers,
-        // mirroring nav.onState's __aegisNavState multi-subscriber pattern.
         (window as unknown as { __aegisZoomChanged?: (s: ZoomState) => void }).__aegisZoomChanged?.(
           {
             viewId,
@@ -884,8 +740,6 @@ export const aegis: AegisApi = {
       dedupedCall<FingerprintState>(IPC.fingerprintRemoveAllowlist, { host }),
     clearAllowlist: () => dedupedCall<FingerprintState>(IPC.fingerprintClearAllowlist, undefined),
   },
-  // The WebRTC exemption is a LOCAL-ONLY list, so unlike `fingerprint` there is no
-  // `onSyncChange` subscription for it: a peer merge cannot change it, by construction.
   webrtc: {
     getExemptHosts: () => dedupedCall<WebrtcExemptState>(IPC.webrtcGetExemptHosts, undefined),
     toggleExempt: (host) => dedupedCall<WebrtcExemptState>(IPC.webrtcToggleExempt, { host }),
@@ -895,12 +749,6 @@ export const aegis: AegisApi = {
   proxy: {
     getState: () => dedupedCall<ProxyState>(IPC.proxyGetState, undefined),
     setConfig: (config: ProxyConfig) => {
-      // On Android: drive the process-global ProxyController via the bridge in addition
-      // to the normal IPC call (which persists + emits proxy.state).
-      // ProxyController.setProxyOverride is PROCESS-GLOBAL (chrome webview too) —
-      // documented parity difference vs desktop (content-only).  The native bridge
-      // bypasses the chrome's own localhost/tauri.localhost origin so the React UI
-      // is not proxied.
       const a = androidBridge();
       if (a) {
         if (config.mode === 'proxy') {
@@ -939,11 +787,6 @@ export const aegis: AegisApi = {
       dedupedCall<VaultRecord[]>(IPC.vaultUpdate, { uuid, partial }),
     remove: (uuid: string) => dedupedCall<VaultRecord[]>(IPC.vaultRemove, { uuid }),
     search: (q: string) => dedupedCall<VaultRecord[]>(IPC.vaultSearch, { q }),
-    // Phase B — the Rust handlers exist (`vault.rs`), but NO UI surface calls these yet: the
-    // chrome-side autofill hook chain (`AutofillBadge` → `useVaultDomainSuggestions` →
-    // `useVaultAutofill`) was deleted as dead, unmounted code. The channels stay declared and
-    // stay covered by the Rust `vault.rs` unit tests, which exercise the seal/unlock and
-    // suggestion paths directly; deleting them here would break that coverage, not the build.
     autofill: (options: { domain: string; username?: string }) =>
       dedupedCall<VaultRecord[]>(IPC.vaultAutofill, options),
     autofillSuggestions: (domain: string) =>
@@ -979,10 +822,6 @@ export const aegis: AegisApi = {
       on<WorkspaceState>(IPC.evtWorkspaceState, cb),
   },
   popover: {
-    // NOT deduped, deliberately. `view.setContentInset` is deduped because the same inset
-    // twice is the same layout twice; a popover's rect moves with the mouse, the caret and
-    // the window, and the surface must be told every time. Suppressing a "duplicate" would
-    // leave the surface at a stale rect with a fresh payload.
     set: (args: PopoverSetArgs) => rawCall(IPC.popoverSet, { ...args }),
     onPicked: (cb) => on<PopoverPick>(IPC.evtPopoverPicked, cb),
   },

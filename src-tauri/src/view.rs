@@ -1,11 +1,3 @@
-// Content-webview layout. The chrome reports a constant top inset (toolbar +
-// favbar) via `view.setContentInset`; the content webview fills the window below
-// it. Overlays/sidebar/fullscreen adjust this:
-//   - a full-window chrome overlay (settings, downloads, …) HIDES the content so
-//     the overlay (behind the opaque content) shows;
-//   - the History/Saved sidebar is a chrome overlay — like the others it HIDES the
-//     content (the opaque content webview would otherwise cover the panel);
-//   - fullscreen keeps a slim top strip for the exit button; the content fills the rest.
 use serde_json::Value;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime};
@@ -76,17 +68,11 @@ pub fn content_visible(lay: &Layout) -> bool {
 /// Hide the content for a full-window chrome overlay (settings, downloads, …) so the
 /// chrome shows above the opaque content webview. The sidebar is NOT a full overlay — it
 /// insets the content (page stays visible beside it), so it keeps content shown.
-// `app` and `visible` are used only by the platform branches below (Linux's
-// `set_content_visible`, and the Win/macOS `w.show()/w.hide()`), and Android runs
-// neither — it has no separate content webview to toggle. Same allow as
-// `apply_inset` below, for the same reason.
 #[allow(unused_variables)]
 fn apply_visibility<R: Runtime>(app: &AppHandle<R>, lay: Layout) {
     let visible = content_visible(&lay);
     #[cfg(target_os = "linux")]
     crate::linux_layout::set_content_visible(app, visible);
-    // Windows/macOS: Tauri's hide/show work directly. (Mobile is single-webview —
-    // there's no separate content webview to toggle.)
     #[cfg(all(desktop, not(target_os = "linux")))]
     if let Some(w) = crate::nav::active_webview(app) {
         let _ = if visible { w.show() } else { w.hide() };
@@ -136,9 +122,6 @@ pub(crate) fn forget_last_window_size() {
 #[allow(unused_variables)]
 pub fn apply_inset<R: Runtime>(app: &AppHandle<R>) {
     let lay = layout_of(app);
-    // Fullscreen content geometry differs by platform: Linux fills the window
-    // edge-to-edge (a native floating exit button sits on top — see linux_layout),
-    // while other platforms keep a top strip for the chrome's exit button.
     #[cfg(target_os = "linux")]
     let fs = (0.0, 0.0, 0.0);
     #[cfg(not(target_os = "linux"))]
@@ -157,8 +140,6 @@ pub fn apply_inset<R: Runtime>(app: &AppHandle<R>) {
     let scale = window.scale_factor().unwrap_or(1.0);
     let logical = inner.to_logical::<f64>(scale);
 
-    // Linux: wry's GtkBox ignores set_bounds (tauri#10420). Position the webviews
-    // ourselves via the GtkFixed workaround. Other platforms: set_bounds works.
     #[cfg(target_os = "linux")]
     {
         let visible = content_visible(&lay);
@@ -174,10 +155,6 @@ pub fn apply_inset<R: Runtime>(app: &AppHandle<R>) {
         );
     }
 
-    // Windows: at fractional DPI (e.g. 125%) wry's Logical set_bounds mispositions the
-    // WebView2 controller's INPUT region — the content webview renders below the chrome
-    // bars but still captures their clicks, so the toolbar/favourites become dead. Pass
-    // PHYSICAL bounds so the controller's hit-test rect matches the host window.
     #[cfg(target_os = "windows")]
     if let Some(content) = crate::nav::active_webview(app) {
         let w = (logical.width - left - right).max(0.0);
@@ -202,10 +179,6 @@ pub fn apply_inset<R: Runtime>(app: &AppHandle<R>) {
         });
     }
 
-    // Windows/macOS: per-tab content webviews all sit at the same inset and OVERLAP, and
-    // z-order alone doesn't follow the active tab — so on every layout pass show the
-    // active tab's webview and hide every other tab's, or switching tabs just leaves the
-    // previous page on top. (Linux does this inside linux_layout::layout above.)
     #[cfg(all(desktop, not(target_os = "linux")))]
     {
         let active = crate::nav::active_content_label(app);
@@ -304,8 +277,6 @@ pub fn dispatch<R: Runtime>(
             }
             Ok(Value::Null)
         }
-        // A full-window chrome overlay (settings, downloads, safety interstitial, …)
-        // is in the chrome webview, behind the content; hide the content so it shows.
         "view.setChromeOverlay" => {
             let active = payload
                 .get("active")
@@ -314,13 +285,6 @@ pub fn dispatch<R: Runtime>(
             update(app, |l| l.overlay = active);
             Ok(Value::Null)
         }
-        // Atomic overlay+sidebar update: the chrome computes both flags and sets them in ONE
-        // call so the content layout is applied from a single, consistent state. Opening
-        // Settings while the sidebar was open used to fire two separate updates (one for
-        // the overlay, one for the sidebar), each triggering its own layout pass — which
-        // could
-        // apply mid-transition and leave Settings rendered behind the content. One update → one
-        // apply removes that race.
         "view.setLayout" => {
             let overlay = payload
                 .get("overlay")
@@ -341,34 +305,15 @@ pub fn dispatch<R: Runtime>(
             });
             Ok(Value::Null)
         }
-        // Fullscreen: content fills the window below a slim top strip that holds the
-        // chrome's exit button; Esc (handled in the content webview) also exits.
         "view.setFullscreen" => {
             let on = payload.get("on").and_then(Value::as_bool).unwrap_or(false);
             update(app, |l| l.fullscreen = on);
-            // Drive the real OS window so it takes over the monitor (hides the titlebar),
-            // not just the content-webview geometry. Backend call — no capability needed.
             #[cfg(desktop)]
             if let Some(window) = app.get_window("main") {
                 use std::sync::{Mutex, OnceLock};
-                // The windowed size captured on enter, restored on exit. tao's
-                // unfullscreen just calls gtk_window_unfullscreen() and leaves the geometry
-                // restore to the WM, which is unreliable on GTK — without this the window
-                // stays monitor-sized on exit and the content tracks it (the reported
-                // "keeps fullscreen-ish width" bug). Restoring the saved size fixes it.
                 static SAVED: OnceLock<Mutex<Option<tauri::PhysicalSize<u32>>>> = OnceLock::new();
                 let saved = SAVED.get_or_init(|| Mutex::new(None));
                 if on {
-                    // Capture ONLY on a genuine windowed -> fullscreen transition.
-                    // The renderer re-sends `on: true` on a tab switch
-                    // (`App.tsx` keys the effect on `[tabs.activeId, fullscreen]`),
-                    // and this arm used to overwrite SAVED with the CURRENT
-                    // fullscreen inner size every time, so Esc restored a
-                    // monitor-sized window — the exact bug the SAVED slot exists
-                    // to prevent. Two independent guards, because either alone
-                    // leaves a hole: `is_fullscreen()` catches the re-send once
-                    // the WM has applied it, and the empty slot catches a
-                    // re-send that arrives before the WM does.
                     let already_fullscreen = window.is_fullscreen().unwrap_or(false);
                     let mut slot = saved.lock().unwrap_or_else(|e| e.into_inner());
                     if should_capture_saved(true, already_fullscreen, slot.is_none()) {

@@ -1,8 +1,3 @@
-// src/lib/recentActions.ts
-//
-// Tracks the last N executed command-palette action IDs in localStorage.
-// Used by CommandPalette to show a "Recent" section when the query is empty.
-
 const STORAGE_KEY = 'aegis-recent-actions';
 const MAX_RECENT = 5;
 
@@ -19,9 +14,7 @@ function readRaw(): string[] {
 function writeRaw(ids: string[]): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    /* localStorage unavailable (SSR, private mode quota, etc.) */
-  }
+  } catch {}
 }
 
 /** Return the last 5 executed action IDs (most-recent first). */

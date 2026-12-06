@@ -689,8 +689,8 @@ now?)` (`just now` → `12 min ago` → `3 h ago` → `Yesterday, 14:32` → `Tu
   **Do NOT "fix" this by making the write use `host_covered`:** that removes the apex parent,
   which is a different and much broader action than the click asked for.
   `AdblockShield.test.tsx` drives the real UI for the refused case, for both still-allowed
-  cases, and for the both-listed case. (The `farble.rs:370` / `SecurityTab.tsx:223` pair looks
-  like the same bug and is **not** — it is exact on BOTH sides, so read and write agree.)
+  cases, and for the both-listed case. (The `farble.rs:355` read and the exact-match toggle at `farble.rs:382` look
+  like the same bug and are **not** — both sides are exact, so read and write agree.)
 - **Dedup is IN-FLIGHT ONLY (audit 5.1).** `dedupedCall` evicts an entry the moment its call
   settles (resolved or rejected); `DEDUP_WINDOWS` now only caps how long a still-pending call
   may be shared. Reusing a SETTLED promise for the window served a read right after a mutation
@@ -720,7 +720,7 @@ now?)` (`just now` → `12 min ago` → `3 h ago` → `Yesterday, 14:32` → `Tu
   only channel that announces the row the arrow keys landed on** — there is no focus, since
   focus stays in the input. So the input carries `aria-controls={listId}` (pointing at the
   list) and `aria-activedescendant` (pointing at the selected row's id), the same pairing
-  `AddressBar`'s omnibox uses for the identical widget; `OmniboxDropdown.tsx:112-140` is
+  `AddressBar`'s omnibox uses for the identical widget; `OmniboxDropdown.tsx:100-126` is
   the model for giving each row an id. The input's role is left as the implicit
   `searchbox`, which supports `aria-activedescendant`, so no `aria-expanded` /
   `aria-haspopup` obligation comes with it.
@@ -1084,19 +1084,19 @@ exactly the bug the site-information popover shipped with."_ The registry is wel
 (`useChromePopover.test.tsx`, 6 tests); the **linkage** was not, so the prose was the only
 enforcement. The guard is: every `src/components/*.tsx` that imports `useMeasuredHeight`
 must also reference `useChromePopoverInset`. Mobile is deliberately out of scope —
-`MobileApp.tsx:133` records that the Android shell is a single webview whose native content
+`MobileApp.tsx:149` records that the Android shell is a single webview whose native content
 view is lowered through `view.setChromeOverlay` instead, so a mobile surface has nothing to
 reserve. **Recipe:** add a component that measures a popover without registering it; the
 guard must go red and name the file.
 
 **Every inset the Android shell pushes in must be consumed, and vice versa.**
-`MainActivity.kt:806-809` pushes the REAL system status/nav bar insets in as
+`MainActivity.kt:752-755` pushes the REAL system status/nav bar insets in as
 `--aegis-inset-{top,bottom,left,right}`; `index.css` consumes them as
 `var(--aegis-inset-top, env(safe-area-inset-top))` in 9 distinct rules (30 `var()`
 occurrences). Drift in **either** direction
 is a real bug and neither was catchable. A surface that forgets to consume an inset renders
 under the status bar. A rule consuming a var the native side never sets silently falls back
-to `env(safe-area-inset-*)`, which `index.css:5181-5183` records as being only the DISPLAY
+to `env(safe-area-inset-*)`, which `index.css:5619` records as being only the DISPLAY
 CUTOUT on an Android WebView — so it cannot clear the system bars at all. **Recipe:** rename
 one of the four vars in `MainActivity.kt`; a single rename turns on BOTH directions at once
 (the rule still consumes the old name, and nothing consumes the new one), which is the
@@ -1135,7 +1135,7 @@ absent". **No spy, no `expect` — the suite stayed green with the guard deleted
 not the same problem:
 
 - `useOmnibox` was **fixable**, because its guard is a monotonic `seq` token
-  (`useOmnibox.ts:57`, checked at `:62`/`:69`, invalidated in the cleanup at `:76`) rather
+  (`useOmnibox.ts:48`, checked at `:82`/`:87`, invalidated in the cleanup at `:97`) rather
   than an `active` flag. The observable is the token's **consequence** — a result that lands
   after the effect is torn down must not reach state — and it is testable **without
   unmounting** by rerendering `active: false`, which runs the previous cleanup (bumping
@@ -1162,7 +1162,7 @@ not the same problem:
 `CustomEvent` listeners in one effect; only `aegis:openSidebar` had a test that actually
 dispatched one. The other three (`toggleSidebar`, `toggleFavoritesBar`, `openSettings`) were
 covered by a test that asserted only that they are **registered** — so the fix that
-`App.tsx:190-195` records as un-breaking both toggles and all fifteen "open settings…"
+`App.tsx:160-163` records as un-breaking both toggles and all fifteen "open settings…"
 palette entries shipped without ever being shown to work, and emptying a handler body left
 the suite green. **Asserting that a listener is wired is not asserting that it does
 something: dispatch the event.** Non-vacuity was proven by emptying all three handler bodies
@@ -1212,7 +1212,7 @@ flip. Three of the four brief labels were wrong or imprecise, as usual:
   wiring is one-liner props; the real find was two blocks nobody had touched: the **onboarding
   privacy preset** (a security control whose whole pairing was unexercised) and the
   **`tabs.shortcut` native mapping** (Ctrl+T / Ctrl+W / Ctrl+Shift+T / Ctrl+Tab / Ctrl+1..9).
-  The `aegis:*` window CustomEvents at `App.tsx:216-219` are a _different_ mechanism and were
+  The `aegis:*` window CustomEvents at `App.tsx:165-189` are a _different_ mechanism and were
   already covered by the vacuous-test inventory fix above.
 
 **jsdom gaps, all silent, each found by a test that failed for a reason I had not predicted.**

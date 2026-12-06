@@ -1,15 +1,3 @@
-// src/hooks/useVault.ts
-//
-// Hook for the password-vault feature (Phase A — manage only, NO autofill).
-// Mirrors useSync.ts: seeds from getState on mount, subscribes to onState for
-// live status updates, and proxies every action to the ipcClient's vault namespace.
-//
-// Security:
-// - Decrypted records are NEVER held in React state — all list/add/update/remove/search
-//   calls return the list directly from the IPC call without storing it here.
-// - Nothing from the vault is written to localStorage, sessionStorage, IndexedDB,
-//   cookies, or the URL.
-// - No credential values are logged.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { VaultState, VaultRecord, VaultRecordInput } from '../../shared/types';
@@ -41,8 +29,6 @@ export function useVault(): UseVault {
   useEffect(() => {
     let active = true;
     // BUG(F2): subscribe BEFORE the seed fetch, or an unlock that completes while
-    // `vault.getState` is in flight is lost — the Passwords panel keeps saying "locked" and
-    // offers no way in until the user triggers another vault event.
     const off = aegis.vault.onState((s) => setState(s));
     void aegis.vault.getState().then((s) => {
       if (active) setState(s);

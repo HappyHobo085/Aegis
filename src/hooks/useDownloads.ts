@@ -1,4 +1,3 @@
-// src/hooks/useDownloads.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DownloadEntry } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -13,12 +12,6 @@ export function useDownloads(): {
 } {
   const [downloads, setDownloads] = useState<DownloadEntry[]>([]);
 
-  // Always re-read the authoritative list rather than trusting an action's
-  // return value, so the live `downloads.changed` pushes (progress/done) and
-  // the explicit actions converge on a single source of truth (mirrors
-  // useHistory's refresh-on-onChanged pattern).
-  // Audit 5.3: every list request is numbered and only the NEWEST-issued one may land, so a
-  // slow seed (or an earlier refresh) resolving after a later one cannot roll the list back.
   const seq = useRef(0);
   const latestList = useCallback(async (): Promise<DownloadEntry[] | null> => {
     const mine = ++seq.current;
@@ -33,9 +26,6 @@ export function useDownloads(): {
   useEffect(() => {
     let active = true;
     // BUG(F2): subscribe BEFORE the seed fetch. `downloads.onChanged` registers its backend
-    // listener only when the `listen` IPC is processed, so a progress/done event emitted
-    // while the `downloads.list` round-trip was still queued was lost — and the list fetch
-    // had already snapshotted the pre-event state, so the entry stayed frozen.
     const unsubscribe = aegis.downloads.onChanged(() => {
       void refresh();
     });

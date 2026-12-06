@@ -10,32 +10,14 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::jsonstore;
 
-// `allowlist` joins the exported stores in bundle v2 (it became a persisted store in
-// F2a). All are exported with their sync envelopes (uuid/hlc/deleted) so a re-import
-// preserves sync identity + delete state.
 const STORES: &[&str] = &[
     "favorites",
     "saved",
     "history",
     "downloads",
     "allowlist",
-    // `subs` (filter subscriptions) and `fp-allowlist` (per-site farbling opt-outs) are
-    // ordinary `jsonstore` arrays of envelope-stamped objects, so they ride the same
-    // export/import path as everything above. They were missing from this list, which made
-    // `data.export` silently drop both: a user who exported a backup and restored it on a
-    // new machine came back with no filter subscriptions and no fingerprinting opt-outs,
-    // and the import reported `ok: true` with plausible-looking counts. Neither is in
-    // `sync_stores::SYNCABLE` (so neither syncs between devices — see that module's docs),
-    // which is exactly why a backup was the only way to move them and why losing them
-    // silently was the worst possible outcome.
     "subs",
     "fp-allowlist",
-    // `webrtc-allowlist` (per-site WebRTC IP-leak opt-outs) is the THIRD local-only host
-    // list, and it joins the export for the same reason the other two did: a host list that
-    // never syncs has exactly one other way to reach a new machine, and silently dropping it
-    // would mean a restored backup came back with WebRTC protection ON for sites the user
-    // had deliberately turned it off for. Security-relevant state must never be lost
-    // quietly — so it rides the bundle, and `webrtc_exempt::STORE` is the single name.
     crate::webrtc_exempt::STORE,
 ];
 
@@ -108,8 +90,6 @@ fn export_path<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
 fn export_seq(name: &str) -> u32 {
     let rest = name.strip_prefix(EXPORT_STEM).unwrap_or(name);
     let rest = rest.strip_suffix(".json").unwrap_or(rest);
-    // Everything after the LAST dash. An epoch in milliseconds never contains a dash, so the
-    // last one is unambiguously the collision counter.
     rest.rsplit_once('-')
         .map(|(_, seq)| seq)
         .unwrap_or("")
@@ -173,9 +153,6 @@ struct ImportOutcome {
 /// filesystem. `STORES` is a fixed, duplicate-free list, so `failed` cannot repeat a name
 /// and no dedup is needed here.
 fn aggregate_saves(saves: Vec<(&str, usize, Result<(), String>)>) -> ImportOutcome {
-    // An empty vec still means "everything that was asked for was written" — the same
-    // answer a bundle carrying no stores at all gets, and the same answer a refusal gets
-    // via its own explicit `failed: []`.
     let mut out = ImportOutcome {
         ok: true,
         counts: Map::new(),
@@ -244,8 +221,6 @@ fn bulk<R: Runtime>(app: &AppHandle<R>, channel: &'static str, payload: Value) -
     let payload2 = payload.clone();
     let result_channel = channel.to_string();
     std::thread::spawn(move || {
-        // Test seam: park here before doing anything, so a test can observe that the
-        // caller already has its reply while the work has provably not started.
         #[cfg(test)]
         crate::test_support::bulk_gate_tick();
         let started = std::time::Instant::now();
@@ -255,8 +230,6 @@ fn bulk<R: Runtime>(app: &AppHandle<R>, channel: &'static str, payload: Value) -
             import_blocking(&app2, &payload2)
         };
         let ms = started.elapsed().as_millis();
-        // Measured, not asserted: report it either way, because a background thread that
-        // reports nothing is indistinguishable from one that died.
         eprintln!("[aegis] {result_channel} finished in {ms}ms");
         crate::emit_event(
             &app2,
@@ -292,24 +265,18 @@ pub(crate) fn run_blocking_for_test<R: Runtime>(
     match channel {
         "data.export" => export_blocking(app),
         "data.import" => import_blocking(app, payload),
-        // An unknown channel cannot be "run", and returning a silent `ok` would let a
-        // typo turn a test into a no-op that passes for the wrong reason.
         other => panic!("run_blocking_for_test: not a bulk channel ({other})"),
     }
 }
 
 /// The real `data.export`. Blocking — only [`bulk`] may call it.
 fn export_blocking<R: Runtime>(app: &AppHandle<R>) -> Value {
-    // History + downloads are batched in memory — flush them so the export reads the
-    // latest rows from disk, not a stale file.
     crate::history::flush(app);
     crate::downloads::flush(app);
     let mut bundle = Map::new();
     bundle.insert("version".into(), json!(2));
     bundle.insert("settings".into(), crate::settings::all(app));
     for s in STORES {
-        // Full arrays incl. tombstones + sync envelopes (load_synced migrates any
-        // not-yet-migrated rows first).
         bundle.insert((*s).into(), json!(jsonstore::load_synced(app, s)));
     }
     bundle.insert(
@@ -319,7 +286,6 @@ fn export_blocking<R: Runtime>(app: &AppHandle<R>) -> Value {
 
     let path = export_path(app);
     let txt = serde_json::to_string_pretty(&Value::Object(bundle)).unwrap_or_default();
-    // Durable write, but no `.bak` sidecar next to the user's export file.
     match jsonstore::write_atomic_no_backup(&path, txt.as_bytes()) {
         Ok(()) => finish_export(&path, publish_to_downloads),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -374,7 +340,6 @@ fn parse_publish_reply(reply: Option<&str>) -> Publish {
         .filter(|e| !e.is_empty())
     {
         Some(e) => Publish::Failed(e.to_string()),
-        // An empty `ok:`, an empty `err:` or anything else is not a success.
         None => Publish::Failed("unexpected reply from the Downloads bridge".into()),
     }
 }
@@ -404,7 +369,7 @@ mod android_publish {
 
     static CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
-    #[allow(unsafe_code)] // `#[no_mangle]` — inherent to a JNI entry point; see sync_keystore.
+    #[allow(unsafe_code)]
     #[no_mangle]
     pub extern "system" fn Java_com_aegis_browser_NativeDataExport_provideClass(
         env: jni::JNIEnv,
@@ -454,13 +419,6 @@ mod android_publish {
 
 /// The real `data.import`. Blocking — only [`bulk`] may call it.
 fn import_blocking<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Value {
-    // Source: pasted JSON text from the in-app field, else the backup file
-    // (the path the client passed, or the default in Downloads). No native
-    // file picker — that renders in the OS's light theme, clashing with the UI.
-    //
-    // Every refusal below carries the SAME shape as a partial import — `ok: false`
-    // plus an EMPTY `failed` — so a caller can ask "did a write fail?" without
-    // first having to know whether the bundle even parsed.
     let bundle: Value = match payload
         .get("text")
         .and_then(Value::as_str)
@@ -471,9 +429,6 @@ fn import_blocking<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Value {
             Err(_) => return json!({ "ok": false, "failed": [] }),
         },
         None => {
-            // No pasted text: read the most recent export. This used to read one
-            // FIXED filename, which was only ever correct because every export
-            // overwrote the last one.
             let Some(path) = latest_export(app) else {
                 return json!({ "ok": false, "failed": [] });
             };
@@ -486,98 +441,37 @@ fn import_blocking<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Value {
             }
         }
     };
-    // `history` and `downloads` are BATCHED: their live rows sit in an in-memory
-    // cache and a background thread rewrites the file from that cache every three
-    // seconds (see history.rs "Write batching"). Drop both caches BEFORE writing
-    // anything, not after.
-    //
-    // Writing the file first left a window in which the cache still held the
-    // pre-import rows AND was still marked dirty, so a flush tick landing in that
-    // window wrote the OLD rows straight back over the just-imported file — and the
-    // import reported success. Invalidate first and a concurrent flush finds nothing
-    // loaded and nothing dirty, so it cannot write anything at all.
     crate::history::invalidate(app);
     crate::downloads::invalidate(app);
     let mut saves: Vec<(&str, usize, Result<(), String>)> = Vec::new();
     let node = crate::sync_identity::node_id(app);
     for s in STORES {
         if let Some(arr) = bundle.get(*s).and_then(Value::as_array) {
-            // Fill any gaps (a v1 or hand-edited bundle) AND re-stamp every LIVE row to
-            // now, so the import counts as a modification made here rather than
-            // inheriting the exporting machine's timestamps.
-            //
-            // This is load-bearing, not cosmetic: last-writer-wins is decided purely by
-            // `hlc`, so a bundle that keeps its old stamps silently LOSES to whatever
-            // the server already holds. The 2026-09-26 recovery is the concrete case —
-            // the server still carried 104 `saved` tombstones stamped later in the day
-            // than the bundle, so re-importing without this would have re-deleted the
-            // rows it was restoring. See `jsonstore::restamp_after_import`, which also
-            // explains why tombstones are deliberately left at their original stamp.
             let mut migrated = arr.clone();
             for it in migrated.iter_mut() {
                 jsonstore::restamp_after_import(it, &node);
-                // `savedAt` is the time the reading list *displays*. Leaving it at the
-                // export date would make a just-restored page look months old, so the
-                // import re-stamps it too — an import means "this is saved now".
                 if *s == "saved" && !jsonstore::is_deleted(it) {
                     if let Some(o) = it.as_object_mut() {
                         o.insert("savedAt".into(), json!(jsonstore::now_ms()));
                     }
                 }
-                // `saveDir` is the directory a download was written to, and
-                // `downloads::trusted_download_path` accepts a row whose file lives
-                // inside its own recorded `saveDir` — which is what makes a row
-                // still openable after the download folder setting changes, and what
-                // makes Android's rows (Kotlin writes into its app-private
-                // `getExternalFilesDir("downloads")`, never the setting's path)
-                // openable at all. A bundle is the one place a stranger's bytes
-                // reach that check, so an imported row must NOT get to choose its
-                // own trusted base: drop the field and the row falls back to the
-                // strict "is it under the current download folder" test. The
-                // `downloads` namespace is not in `sync_stores::SYNCABLE`, so this
-                // strip is the whole attack surface, not one of three paths.
                 if *s == "downloads" {
                     if let Some(o) = it.as_object_mut() {
                         o.remove("saveDir");
                     }
                 }
             }
-            // The result is COLLECTED, not discarded: a store that cannot be written
-            // is reported by name below instead of being reported as imported.
-            // Under the store's write lock: `sync_stores::merge_into` is a read-modify-write
-            // under the same lock, so an unlocked save here let a merge in flight write its
-            // pre-import rows straight back over the restore (audit 2.5).
             let saved = jsonstore::with_store_lock(s, || jsonstore::save(app, s, &migrated));
             saves.push((*s, arr.len(), saved));
-            // Test seam: a test can run a real background flush HERE, between this
-            // store's write and the end of the import. See `test_support`'s
-            // import/flush interleave hook for why that is the only place a flush
-            // race is observable.
             #[cfg(test)]
             crate::test_support::import_tick();
         }
     }
     let mut outcome = aggregate_saves(saves);
-    // Drop the two batched caches AGAIN, now that the files are written. The
-    // pre-loop invalidation above is what stops a flush clobbering the import; this
-    // one discards a visit or download event that `record`/`on_requested` captured
-    // from the file in the meantime, which would otherwise leave a DIRTY cache
-    // holding the pre-import rows and put the clobber back one flush later. In
-    // replace-mode the in-flight row is lost either way — the import says "history is
-    // this bundle now" — and the alternative is silently restoring the old rows.
     crate::history::invalidate(app);
     crate::downloads::invalidate(app);
     let mut refused_settings: Vec<String> = Vec::new();
     if let Some(settings) = bundle.get("settings") {
-        // Merges over the current values (not a wholesale replace) and validates each
-        // key through the same allowlist `settings.set` uses — see
-        // `settings::apply_imported` for why both matter.
-        //
-        // `settings` is deliberately NOT a `STORES` entry: it is merged rather than
-        // replaced and validated per key, so the loop above cannot see it. A failed
-        // merge is the same silent loss from the user's side of the screen as a failed
-        // store write, so it joins the same `failed` list rather than inventing a
-        // second reporting channel that the renderer would have to learn.
         match crate::settings::apply_imported(app, settings) {
             Ok(refused) => refused_settings = refused,
             Err(e) => {
@@ -587,38 +481,17 @@ fn import_blocking<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Value {
         }
     }
     if let Some(cf) = bundle.get("customFilters").and_then(Value::as_str) {
-        // Also stamps the customFilters sync record, and reports whether it landed.
         if let Err(e) = crate::customfilters::write(app, cf) {
             eprintln!("[aegis] custom filters import did not land: {e}");
             outcome.failed.push("customFilters".to_string());
         }
     }
-    // Re-seed the in-memory allowlist + engine from the imported allowlist store.
     crate::adblock::seed_from_disk(app);
-    // Custom filters / subs may have changed → re-apply ad-block everywhere.
     crate::adblock_refresh::refresh(app);
-    // The remaining steps run even when a store write failed: a partial restore that
-    // abandoned the stores which DID land would be worse than the one it replaces, and
-    // the names in `failed` say exactly what is still on disk. `ok: false` is what stops
-    // the renderer from reloading the chrome (and wiping the message naming the
-    // failures) on the strength of a partial import.
     json!({
-        // Recomputed from `failed` rather than reusing the store loop's own verdict,
-        // because settings and customFilters join that list after the loop ran. Still
-        // exactly equivalent for the loop's own failures — `aggregate_saves` sets `ok`
-        // false iff it pushed a name.
         "ok": outcome.failed.is_empty(),
-        // Only the stores that landed. A count for a store whose file was never
-        // written is the same kind of lie as the `ok: true` that used to be
-        // unconditional.
         "counts": Value::Object(outcome.counts),
-        // Empty on success, and empty on the parse/read refusals above too — so a
-        // caller can ask "did a write fail?" without also having to know whether the
-        // bundle parsed.
         "failed": outcome.failed,
-        // Non-empty only when a setting was refused. Surfaced rather than swallowed so
-        // a poisoned or misspelled key in a bundle is visible to the user instead of
-        // the import looking complete when it wasn't.
         "refusedSettings": refused_settings,
     })
 }

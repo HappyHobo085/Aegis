@@ -1,11 +1,7 @@
-// vault_inject.js — In-page autofill badge + form detection + save capture.
-// Injected at document start via adblock_inject.rs.
-// Communicates with the chrome via Tauri events (window.__TAURI__.emit).
 
 (function () {
   'use strict';
 
-  // ─── Configuration ──────────────────────────────────────────────
   var BADGE_SIZE = 24;
   var BADGE_OFFSET = 4;
   var DEBOUNCE_MS = 200;
@@ -15,17 +11,10 @@
   var LAST_DETECTED_DOMAIN = null;
   var DETECTION_DEBOUNCE = null;
 
-  // ─── Skip non-HTTP origins ──────────────────────────────────────
   if (!window.location.protocol.startsWith('http')) return;
 
-  // ─── Top frame only ─────────────────────────────────────────────
-  // Injected into EVERY frame (desktop: `initialization_script_for_all_frames`; Android:
-  // `addDocumentStartJavaScript(…, setOf("*"))`), so without this a third-party iframe on a
-  // login page would run the credential-form machinery too. `window.top === window` is safe to
-  // evaluate cross-origin (a comparison, not a property read). Audit 2.9.
   if (window.top !== window) return;
 
-  // ─── Tauri event helpers ────────────────────────────────────────
   function emit(channel, payload) {
     try {
       if (window.__TAURI__ && window.__TAURI__.emit) {
@@ -44,13 +33,11 @@
     } catch (e) {}
   }
 
-  // ─── Form Detection (MutationObserver) ─────────────────────────
   function detectPasswordFields() {
     var pwInputs = document.querySelectorAll('input[type="password"]');
     var results = [];
     for (var i = 0; i < pwInputs.length; i++) {
       var input = pwInputs[i];
-      // Find associated username field (previous sibling text/email input in same form)
       var usernameField = null;
       var form = input.closest('form');
       if (form) {
@@ -78,11 +65,10 @@
       emit('form:formStateChanged', {
         hasLoginForm: hasLoginForm,
         domain: domain,
-        tabId: 0, // Will be set by the chrome if needed
+        tabId: 0,
       });
     }
 
-    // Position badge on the first password field
     if (hasLoginForm && fields.length > 0) {
       positionBadge(fields[0].passwordField, fields);
     } else {
@@ -90,7 +76,6 @@
     }
   }
 
-  // ─── Badge Rendering ────────────────────────────────────────────
   function createBadge() {
     if (CURRENT_BADGE) return CURRENT_BADGE;
 
@@ -113,7 +98,6 @@
       'pointer-events: auto',
     ].join('; ');
 
-    // Key icon SVG
     badge.innerHTML =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#666" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>';
 
@@ -137,7 +121,6 @@
     badge.style.top = rect.top + (rect.height - BADGE_SIZE) / 2 + 'px';
     badge.style.display = 'flex';
 
-    // Store field references for fill
     badge._passwordField = passwordField;
     badge._usernameField = allFields[0] ? allFields[0].usernameField : null;
     badge._allFields = allFields;
@@ -150,27 +133,22 @@
     removeDropdown();
   }
 
-  // ─── Badge Click Handler ────────────────────────────────────────
   function handleBadgeClick(e) {
     e.stopPropagation();
     e.preventDefault();
 
     if (!AUTOFILL_DATA) {
-      // No credentials available — nothing to do
       return;
     }
 
     if (AUTOFILL_DATA.count === 1) {
-      // Smart fill: single match → fill immediately
       var label = AUTOFILL_DATA.labels[0];
       requestFillFromChrome(label.username);
     } else if (AUTOFILL_DATA.count > 1) {
-      // Multiple matches → show dropdown
       showDropdown(AUTOFILL_DATA.labels);
     }
   }
 
-  // ─── Dropdown (multiple credentials) ────────────────────────────
   function showDropdown(labels) {
     removeDropdown();
 
@@ -224,7 +202,6 @@
     document.body.appendChild(dropdown);
     CURRENT_DROPDOWN = dropdown;
 
-    // Close on outside click
     setTimeout(function () {
       document.addEventListener('click', removeDropdown, { once: true });
     }, 0);
@@ -243,23 +220,19 @@
     return div.innerHTML;
   }
 
-  // ─── Fill Mechanics ─────────────────────────────────────────────
   function requestFillFromChrome(username) {
-    // Request fill data from chrome (one-time password delivery)
     emit('vault:requestFill', { username: username });
   }
 
   function fillField(field, value) {
     if (!field) return;
 
-    // Set value using native setter (React-compatible)
     var nativeInputValueSetter = Object.getOwnPropertyDescriptor(
       window.HTMLInputElement.prototype,
       'value',
     ).set;
     nativeInputValueSetter.call(field, value);
 
-    // Dispatch events to trigger framework bindings
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.dispatchEvent(new Event('change', { bubbles: true }));
     field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
@@ -275,12 +248,10 @@
     }
     fillField(badge._passwordField, password);
 
-    // Clear the fill data after use
     AUTOFILL_DATA = null;
     removeBadge();
   }
 
-  // ─── Save Capture (form submission) ─────────────────────────────
   function setupFormSubmitCapture() {
     document.addEventListener(
       'submit',
@@ -288,11 +259,9 @@
         var form = e.target;
         if (!(form instanceof HTMLFormElement)) return;
 
-        // Find password field in the form
         var pwInput = form.querySelector('input[type="password"]');
         if (!pwInput) return;
 
-        // Find username field
         var usernameInput = null;
         var inputs = form.querySelectorAll('input');
         for (var i = 0; i < inputs.length; i++) {
@@ -316,20 +285,17 @@
         }
       },
       true,
-    ); // Use capture phase to get the event before navigation
+    );
   }
 
-  // ─── Listen for fill data from chrome ───────────────────────────
   listen('vault:autofillResult', function (data) {
     if (data && data.username && data.password) {
       fillCredentials(data.username, data.password);
     }
   });
 
-  // Listen for badge data from chrome
   listen('vault:autofillData', function (data) {
     AUTOFILL_DATA = data;
-    // Update badge if visible
     if (CURRENT_BADGE && CURRENT_BADGE.style.display !== 'none') {
       if (data && data.count > 0) {
         CURRENT_BADGE.style.display = 'flex';
@@ -339,11 +305,8 @@
     }
   });
 
-  // ─── Initialize ─────────────────────────────────────────────────
-  // Initial detection
   notifyFormState();
 
-  // Watch for DOM changes
   var observer = new MutationObserver(function () {
     if (DETECTION_DEBOUNCE) clearTimeout(DETECTION_DEBOUNCE);
     DETECTION_DEBOUNCE = setTimeout(notifyFormState, DEBOUNCE_MS);
@@ -356,7 +319,6 @@
     attributeFilter: ['type', 'autocomplete'],
   });
 
-  // Watch for scroll/resize to reposition badge
   window.addEventListener(
     'scroll',
     function () {
@@ -383,6 +345,5 @@
     { passive: true },
   );
 
-  // Setup form submission capture
   setupFormSubmitCapture();
 })();

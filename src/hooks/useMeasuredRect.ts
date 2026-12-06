@@ -1,24 +1,3 @@
-// src/hooks/useMeasuredRect.ts
-//
-// Measure one popover's rendered rectangle so the surface can be placed exactly over it.
-//
-// This is `useMeasuredHeight`'s successor and the reason is geometric, not cosmetic: the
-// popover surface needs a POSITION, not just a height. `useMeasuredHeight` existed only to
-// inset the content webview by the tallest registered popover, which is the mechanism this
-// whole feature removes — so the two coexist for now and `useMeasuredHeight` goes when the
-// last popover stops registering an inset (popover-surface Phase 4).
-//
-// A ResizeObserver is safe here for the same reason it was safe there: the observed element
-// lives in the chrome webview, which fills the window and is NOT resized by the surface's
-// rect. The loop the chrome comment warns about needs a size feedback path from the popover
-// back into the measured element, and there is none — the surface is a sibling webview, not
-// a parent. Popover sizes are fixed in CSS (never `vh`-relative) so they cannot grow with
-// the window either. The change guard makes a redundant callback a no-op even if that
-// reasoning ever breaks.
-//
-// The guard changed shape with the return value: "height differs" is not enough once a
-// position is part of the answer, because a popover can move without resizing (the omnibox
-// dropdown follows the caret's row, not the caret's pixel). Hence a rect comparison.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
@@ -68,14 +47,10 @@ export function useMeasuredRect<T extends HTMLElement>(
 
   useEffect(() => {
     if (!active) {
-      // Closed (or not yet open): drop the reservation immediately so the surface parks
-      // without waiting for a render of the (absent) element.
       setRect(EMPTY_RECT);
       return;
     }
     measure();
-    // jsdom (and very old WebKitGTK) have no ResizeObserver; the single measure() above is
-    // the best we can do there.
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     if (ref.current) ro.observe(ref.current);

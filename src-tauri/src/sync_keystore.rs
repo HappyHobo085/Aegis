@@ -20,9 +20,6 @@ use crate::crypto::{hex, unhex, RootSecret};
 use std::cell::RefCell;
 use tauri::{AppHandle, Manager, Runtime};
 use zeroize::Zeroize;
-// Only the DESKTOP keyring paths touch a `Zeroizing` (see `keyring_set`), and that fn is
-// `#[cfg]`-gated to the three desktop targets, so on Android this import would be unused —
-// and `-D warnings` (which CI injects from outside the repo) turns that into a build failure.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use zeroize::Zeroizing;
 
@@ -123,7 +120,6 @@ pub fn unwrap_with_passphrase(blob: &str, passphrase: &str) -> Result<RootSecret
     let kek =
         crate::crypto::KdfParams::from_json(v.get("kdf")).derive(passphrase.as_bytes(), &salt)?;
     let opened = crate::crypto::open(&kek, &nonce, &ct, "vault", "root", b"aegis-vault-v1");
-    // `pt` is the cleartext root; Vec<u8> isn't zeroize-on-drop, so wipe it on every path.
     let mut pt = opened?;
     if pt.len() != 32 {
         pt.zeroize();
@@ -190,16 +186,6 @@ fn rng_fill(buf: &mut [u8]) -> Result<(), String> {
     getrandom::getrandom(buf).map_err(|e| e.to_string())
 }
 
-// The seam that makes "we REFUSE rather than sign with a shared key" testable: there is no
-// way to make the operating system's CSPRNG fail from a test, so the failure has to be
-// injectable. Without it, the contract above is a comment nobody can hold up — and the bug it
-// guards (an all-zero salt persisted, giving every install of every account the same signing
-// key) is exactly the kind that only shows up in production.
-//
-// Thread-local, mirroring `test_support::IMPORT_HOOK`: the caller needs no `Send`/`'static`
-// plumbing, and `with_tmp_app` serialises every AppHandle test on one lock, so the install
-// that draws the salt and the test that poisoned the RNG are the same thread. A hook must not
-// re-enter `rng_fill`, or the borrow would panic — none of them do.
 #[cfg(test)]
 type RngHook = Box<dyn FnMut(&mut [u8]) -> Result<(), String>>;
 
@@ -249,10 +235,6 @@ pub fn device_local_salt<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<u8>, Stri
         let salt = fresh_salt()?;
         let txt =
             serde_json::to_string(&serde_json::json!({ "salt": hex(&salt) })).unwrap_or_default();
-        // A salt that cannot be SAVED must not be used: the next launch would mint another, and
-        // every launch would then register a different device identity on the server — none of
-        // which `removeDevice` could ever revoke as "this device". Refuse, exactly as an RNG
-        // failure does (audit 2.8c).
         crate::jsonstore::write_atomic(&p, txt.as_bytes())
             .map_err(|e| format!("cannot persist the device salt: {e}"))?;
         return Ok(salt.to_vec());
@@ -260,12 +242,6 @@ pub fn device_local_salt<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<u8>, Stri
     Ok(fresh_salt()?.to_vec())
 }
 
-// --- Android hardware Keystore (via the Kotlin AegisKeystore up-call) ---
-// The seed is wrapped by a non-exportable hardware AES key in the AndroidKeyStore and the
-// wrapped blob is stored in a file. RUNTIME device-verify PENDING: the JNI up-call + the
-// hardware wrapping can only be confirmed on a device. Every path here fail-safes to None
-// (→ the passphrase/in-memory fallback), so a runtime failure degrades gracefully and never
-// crashes — the worst case is the same as before this path existed.
 #[cfg(target_os = "android")]
 fn keystore_vault_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     app.path()
@@ -284,12 +260,6 @@ mod android_keystore {
 
     use std::sync::OnceLock;
 
-    // Tauri's Android runtime does NOT use ndk-glue, so `ndk_context` is never initialized —
-    // calling `ndk_context::android_context()` panics ("android context was not initialized"),
-    // and because the keystore up-call runs under the non-unwinding `Rust_ipc` JNI frame, that
-    // panic aborts the whole process (SIGABRT) instead of falling back. So we capture the VM
-    // the canonical way instead: `JNI_OnLoad`, which the runtime calls exactly once when
-    // libapp_lib.so loads, before any other JNI entry point.
     static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 
     /// The VM captured by `JNI_OnLoad`, for OTHER modules' Rust→Java up-calls (`data.rs`'s
@@ -298,24 +268,11 @@ mod android_keystore {
         JAVA_VM.get()
     }
 
-    // The `AegisKeystore` Class, as a JNI *global* ref, handed to us from Java (see
-    // `provideClass`). It has to come from Java: this up-call runs on a native thread that we
-    // attached ourselves, so it has NO Java caller frame, and JNI resolves `FindClass` on such a
-    // thread against the *system* class loader — which cannot see the app's own classes. The
-    // old `call_static_method("com/aegis/browser/AegisKeystore", …)` therefore always died with
-    // ClassNotFoundException, which we swallowed, so `wrap` returned None on every enable and
-    // the seed was silently never persisted (Settings → Sync reset to "set up" after every
-    // restart). A global ref to the Class is valid on any thread for the life of the process.
     static KEYSTORE_CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
     /// Called once by the Android runtime when the native library is loaded; stashes the VM
     /// so Rust→Java up-calls (the hardware Keystore) can attach without ndk-glue.
     #[allow(unsafe_code)]
-    // `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-    // name means two libraries could export the same symbol, which the linker leaves
-    // undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-    // by name), so it is allowed here explicitly rather than by the module scope —
-    // `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
     #[no_mangle]
     pub extern "system" fn JNI_OnLoad(
         vm: *mut jni::sys::JavaVM,
@@ -332,21 +289,12 @@ mod android_keystore {
     /// `Rust.create()` → our `setup()` → the boot sync restore), so the class is always in
     /// place before any up-call. Safe to call more than once; the first one wins.
     #[allow(unsafe_code)]
-    // `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-    // name means two libraries could export the same symbol, which the linker leaves
-    // undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-    // by name), so it is allowed here explicitly rather than by the module scope —
-    // `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
     #[no_mangle]
     pub extern "system" fn Java_com_aegis_browser_NativeSyncKeystore_provideClass(
         env: jni::JNIEnv,
         _class: JClass<'_>,
         class: JObject<'_>,
     ) {
-        // This runs from `MainActivity.onCreate` *before* `super.onCreate`, i.e. during
-        // class initialization, and it was the one export with no guard at all — a panic
-        // here aborts the app before the UI ever appears. `env` is captured by reference
-        // only (it is !UnwindSafe), which `AssertUnwindSafe` asserts is fine.
         match crate::ffi_guard(|| env.new_global_ref(&class)) {
             Some(Ok(g)) => {
                 let _ = KEYSTORE_CLASS.set(g);
@@ -434,19 +382,6 @@ mod android_keystore {
     }
 }
 
-// --- desktop OS keychain (on a dedicated thread; secret-service can block/prompt) ---
-//
-// The root is stored HEX-ENCODED, not as raw bytes. `keyring`'s secret-service backend
-// tags every secret it writes as "text/plain" (keyring-3.6.3 secret_service.rs:
-// `create_item(.., "text/plain")` / `set_item_secret(..)`), and gnome-keyring REJECTS a
-// write whose bytes aren't valid UTF-8 under that tag:
-//   "Secret value contains invalid UTF-8 sequences but content_type declares text
-//    encoding; use application/octet-stream for binary data"
-// A 32-byte CSPRNG root is essentially never valid UTF-8, so `set_secret(&raw)` failed on
-// every real enable — the seed was silently never persisted, boot found no stored root,
-// and Settings → Sync came back DISABLED after every restart. The keyring crate offers no
-// way to override the content type, so hex is the fix: it is pure ASCII, and the extra
-// layer of encoding costs nothing since the value is already a high-entropy secret.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 /// Store `bytes` in the OS keychain under `user`.
 ///
@@ -461,7 +396,6 @@ fn keyring_set(user: &str, bytes: Zeroizing<Vec<u8>>) -> Result<(), String> {
     std::thread::spawn(move || -> Result<(), String> {
         let e = keyring::Entry::new(KEYRING_SERVICE, &user).map_err(|e| e.to_string())?;
         let r = e.set_password(&encoded).map_err(|e| e.to_string());
-        // Wipe the hex copy (which is the cleartext root) once the keychain has it.
         encoded.zeroize();
         r
     })
@@ -473,13 +407,6 @@ fn keyring_set(user: &str, bytes: Zeroizing<Vec<u8>>) -> Result<(), String> {
 fn keyring_get(user: &str) -> Option<Zeroizing<Vec<u8>>> {
     let user = user.to_string();
     std::thread::spawn(move || {
-        // Both the keychain's stored blob (the encoded root) and the decoded bytes are wrapped
-        // in `Zeroizing`, so neither copy of the root survives in freed memory (audit 2.8e).
-        //
-        // `get_secret`, not `get_password`: the RAW blob, decoded here by its exact length.
-        // `get_password` cannot read a legacy raw-byte entry on Windows, where Credential
-        // Manager decodes the blob as UTF-16 — 32 raw bytes came back as 16 unrelated
-        // characters, the root was rejected, and a pre-hex user's sync seed was lost on upgrade.
         keyring::Entry::new(KEYRING_SERVICE, &user)
             .ok()
             .and_then(|e| e.get_secret().ok())
@@ -601,7 +528,6 @@ pub fn store_root<R: Runtime>(
     root: &RootSecret,
     passphrase: Option<&str>,
 ) -> VaultBacking {
-    // Android: hardware Keystore first (graceful fall-through on any error).
     #[cfg(target_os = "android")]
     {
         let wrapped = android_keystore::wrap(&root.0);
@@ -611,13 +537,11 @@ pub fn store_root<R: Runtime>(
                 if let Some(pp) = passphrase {
                     let _ = store_passphrase_vault(app, root, pp);
                 } else if let Some(vp) = vault_path(app) {
-                    let _ = remove_key_file_and_backup(vp); // no stale passphrase vault
+                    let _ = remove_key_file_and_backup(vp);
                 }
                 return VaultBacking::Keychain;
             }
         }
-        // Keystore unavailable/failed → REMOVE any stale keystore vault so load_root can't
-        // resurrect an OLD root over the passphrase/in-memory path we're about to use.
         if let Some(p) = keystore_vault_path(app) {
             let _ = remove_key_file_and_backup(p);
         }
@@ -628,7 +552,7 @@ pub fn store_root<R: Runtime>(
             if let Some(pp) = passphrase {
                 let _ = store_passphrase_vault(app, root, pp);
             } else if let Some(p) = vault_path(app) {
-                let _ = remove_key_file_and_backup(p); // don't leave a stale passphrase vault
+                let _ = remove_key_file_and_backup(p);
             }
             return VaultBacking::Keychain;
         }
@@ -648,9 +572,6 @@ fn store_passphrase_vault<R: Runtime>(
 ) -> Result<(), String> {
     let blob = wrap_with_passphrase(root, passphrase)?;
     let p = vault_path(app).ok_or_else(|| "vault path unavailable".to_string())?;
-    // NO `.bak`: a backup of a key blob is a second copy of the key — and the old wrapping (under
-    // a passphrase the user may have changed BECAUSE it leaked) would outlive both the rewrite
-    // and `clear_root` (audit 2.4).
     remove_key_file(&backup_of(&p));
     crate::jsonstore::write_atomic_no_backup(&p, blob.as_bytes()).map_err(|e| e.to_string())
 }
@@ -710,9 +631,6 @@ pub fn unlock_with_passphrase<R: Runtime>(
     })?;
     let root = unwrap_with_passphrase(&blob, passphrase)
         .map_err(|_| "That passphrase couldn't unlock the saved sync vault.".to_string())?;
-    // D7 migration: a blob still on the old Argon2 parameters is re-wrapped under the current
-    // ones now that the passphrase is in hand. Best-effort — the unlock itself already
-    // succeeded, and a failed re-wrap leaves the old (still valid) blob in place.
     if blob_kdf(&blob) != crate::crypto::KdfParams::V2 {
         if let Err(e) = store_passphrase_vault(app, &root, passphrase) {
             eprintln!("[aegis] could not upgrade the sync vault's key derivation: {e}");
@@ -734,7 +652,6 @@ pub fn has_stored_root<R: Runtime>(app: &AppHandle<R>) -> bool {
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
-        // keyring has no "exists" probe; fetch + immediately wipe the returned root copy.
         if let Some(mut bytes) = keyring_get(&keyring_user(app)) {
             bytes.zeroize();
             return true;

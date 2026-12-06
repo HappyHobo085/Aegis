@@ -24,10 +24,6 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::jsonstore;
 
-// --- Blocked-resource counters (the shield badge) ---
-// The actual blocking is platform-specific (Linux WebKit content filters, etc.), so
-// counting hooks into the per-platform request path: on Linux, the resource-load-started
-// signal runs each subresource through the engine and calls `note_blocked` on a match.
 static SESSION_BLOCKED: AtomicU32 = AtomicU32::new(0);
 static PAGE_BLOCKED: OnceLock<Mutex<HashMap<u32, u32>>> = OnceLock::new();
 fn page_map() -> &'static Mutex<HashMap<u32, u32>> {
@@ -110,7 +106,6 @@ pub fn forget_page_blocked(id: u32) {
 /// session total and the tab's per-page count, returning `(session, page)`. Split out
 /// from `note_blocked` so the accumulation logic is unit-testable without a Tauri
 /// `AppHandle` (the emit half needs the app; this half does not).
-// Dead on Android and macOS, which wire no request-level block hook — see `note_blocked`.
 #[cfg_attr(any(target_os = "android", target_os = "macos"), allow(dead_code))]
 fn bump_blocked(id: u32) -> (u32, u32) {
     let session = SESSION_BLOCKED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -200,8 +195,6 @@ impl Default for AdblockState {
 /// intercepted subresource, so the `ends_with(&format!(".{h}"))` idiom it replaces (a
 /// String per entry, per request) is not affordable there.
 pub fn host_covered(allowlist: &[String], host: &str) -> bool {
-    // A fully-qualified page host (`http://example.com./`) keeps its root dot through
-    // `Url::host_str`, while entries are stored without one; drop it so both name one host.
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return false;
@@ -213,10 +206,6 @@ pub fn host_covered(allowlist: &[String], host: &str) -> bool {
         if host == entry {
             return true;
         }
-        // Subdomain test as a byte offset instead of `ends_with(&format!(".{entry}"))`.
-        // `>` not `>=` so `host == entry` (already handled) can't be re-matched, and the
-        // byte at the boundary must be the dot — which is what keeps `notexample.com`
-        // from matching entry `example.com`.
         host.len() > entry.len() + 1
             && host.ends_with(entry.as_str())
             && host.as_bytes()[host.len() - entry.len() - 1] == b'.'
@@ -256,22 +245,17 @@ pub fn host_covered(allowlist: &[String], host: &str) -> bool {
 #[cfg(any(target_os = "windows", test))]
 pub const fn win_resource_type(context: i32) -> &'static str {
     match context {
-        // The names below are the TAIL of each `COREWEBVIEW2_WEB_RESOURCE_CONTEXT_*`
-        // constant, elided to keep the table readable; `adblock_win`'s own `mod tests`
-        // asserts these same pairs against the real constants.
-        1 => "document",      // DOCUMENT
-        2 => "stylesheet",    // STYLESHEET
-        3 => "image",         // IMAGE
-        4 => "media",         // MEDIA
-        5 => "font",          // FONT
-        6 => "script",        // SCRIPT
-        7 | 8 => "xhr",       // XML_HTTP_REQUEST | FETCH
-        11 => "websocket",    // WEBSOCKET
-        12 => "web_manifest", // MANIFEST
-        14 => "ping",         // PING
-        15 => "csp_report",   // CSP_VIOLATION_REPORT
-        // TEXT_TRACK (9), EVENT_SOURCE (10), SIGNED_EXCHANGE (13), OTHER (16),
-        // ALL (0) and any value a future WebView2 adds have no type option of their own.
+        1 => "document",
+        2 => "stylesheet",
+        3 => "image",
+        4 => "media",
+        5 => "font",
+        6 => "script",
+        7 | 8 => "xhr",
+        11 => "websocket",
+        12 => "web_manifest",
+        14 => "ping",
+        15 => "csp_report",
         _ => "other",
     }
 }
@@ -279,7 +263,7 @@ pub const fn win_resource_type(context: i32) -> &'static str {
 /// Whether `host` is covered by the ad-block allowlist. Reused as the WebRTC per-site
 /// escape hatch: an allowlisted site is "trusted", so its WebRTC isn't filtered by the
 /// shim / native backstops.
-#[cfg_attr(target_os = "android", allow(dead_code))] // desktop-only escape hatch in v1
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     if host.is_empty() {
         return false;
@@ -307,11 +291,6 @@ pub fn enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
         None => true,
     }
 }
-
-// --- Persisted allowlist (allowlist.json, a syncable store of {host, uuid, hlc, deleted}) ---
-// Before this the allowlist was in-memory only (lost on restart). It's now a syncable
-// store; the in-memory Inner.allowlist is a fast cache reseeded from it after every change
-// and at boot.
 
 /// The live allowlisted hosts from the persisted store.
 /// Trim, lowercase and drop one trailing root dot: the form `host_covered` compares in.
@@ -427,11 +406,11 @@ fn sync_engine<R: Runtime>(app: &AppHandle<R>) {
 /// background thread, identical to what a filter-list edit already pays
 /// (`adblock_refresh::refresh`), and the result is hash-cached, so a repeat is cheap.
 fn after_allowlist_change<R: Runtime>(app: &AppHandle<R>) {
-    reseed_inner(app); // refresh the in-memory cache from the persisted store
+    reseed_inner(app);
     sync_engine(app);
     #[cfg(target_os = "linux")]
     crate::install_adblock(app.clone());
-    crate::sync::nudge(app); // allowlist is SYNCABLE (no-op when sync is disabled)
+    crate::sync::nudge(app);
 }
 
 /// Handle `adblock.*` channels. Returns `None` if not an adblock channel.
@@ -464,24 +443,17 @@ pub fn dispatch<R: Runtime>(
         }
 
         "adblock.toggleAllowlist" | "adblock.removeAllowlist" => {
-            // Stored in the form a page host is compared in (lowercase, no trailing root
-            // dot), so a typed `Example.COM.` and the page's `example.com` are ONE entry:
-            // `host_covered` is byte-exact and the toggle's "listed" test is too.
             let host = payload
                 .get("host")
                 .and_then(Value::as_str)
                 .map(normalize_allowlist_host)
                 .unwrap_or_default();
             if !host.is_empty() {
-                // A failed write is reported, not swallowed — otherwise the caller gets `Ok`,
-                // the UI re-renders as if the toggle took, and nothing actually changed.
-                // `removeAllowlist` and the "currently listed" toggle both mean the same thing:
-                // drop it. Only the not-present case adds.
                 let listed = load_allowlist_hosts(app).iter().any(|h| h == &host);
                 let saved = if channel == "adblock.removeAllowlist" || listed {
                     remove_every_spelling(app, &host)
                 } else {
-                    add_host(app, &host) // toggle on
+                    add_host(app, &host)
                 };
                 if let Err(e) = saved {
                     return Some(Err(e));
@@ -492,7 +464,6 @@ pub fn dispatch<R: Runtime>(
         }
 
         "adblock.clearAllowlist" => {
-            // Same contract: a silently-failed "clear all" would resurrect every host.
             if let Err(e) = clear_hosts(app) {
                 return Some(Err(e));
             }

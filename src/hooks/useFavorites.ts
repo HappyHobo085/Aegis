@@ -1,4 +1,3 @@
-// src/hooks/useFavorites.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { Favorite } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -20,7 +19,6 @@ export function useFavorites(_currentUrl: string): {
         if (active) setFavorites(items);
       });
     load();
-    // Refetch (targeted) when sync merges remote favorites — never a full reload.
     const off = onSyncChange('favorites', load);
     return () => {
       active = false;

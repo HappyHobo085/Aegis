@@ -43,29 +43,24 @@ use std::sync::OnceLock;
 /// dropped so it can't leak. FAIL-OPEN: anything we can't classify (unexpected form,
 /// non-dotted-quad, unknown IPv6) returns false → the candidate is kept. Mirrors the JS
 /// `isLocalAddr` in `shim_for`.
-#[allow(dead_code)] // reference rule-set; production filtering runs in the shim JS (see module doc)
+#[allow(dead_code)]
 pub fn is_local_address(addr: &str) -> bool {
     let lower = addr.trim().to_ascii_lowercase();
-    let mut a: &str = &lower; // may be narrowed to the embedded IPv4 of a mapped address below
+    let mut a: &str = &lower;
     if a.is_empty() {
         return false;
     }
     if a.ends_with(".local") {
-        return true; // mDNS host
+        return true;
     }
     if a.contains(':') {
-        // IPv6 (or IPv4-mapped IPv6).
         if a == "::1" {
-            return true; // loopback
+            return true;
         }
-        // IPv4-mapped (e.g. `::ffff:192.168.1.5`): classify by the embedded IPv4 — the dotted
-        // quad sits after the last ':'. Otherwise it's a pure IPv6 form.
         let c = a.rfind(':').unwrap_or(0);
         if a.find('.').is_some_and(|d| d > c) {
-            a = &a[c + 1..]; // fall through to the IPv4 logic below
+            a = &a[c + 1..];
         } else {
-            // ULA fc00::/7 (fc.. / fd..) + link-local fe80::/10 (fe8../fe9../fea../feb..).
-            // Any other IPv6 form (incl. unexpected) → keep (fail open).
             return a.starts_with("fc")
                 || a.starts_with("fd")
                 || a.starts_with("fe8")
@@ -74,36 +69,34 @@ pub fn is_local_address(addr: &str) -> bool {
                 || a.starts_with("feb");
         }
     }
-    // IPv4 dotted-quad (or a mapped ::ffff:x.x.x.x narrowed above).
     let octets: Vec<&str> = a.split('.').collect();
     if octets.len() != 4 {
-        return false; // not a dotted quad → keep (fail open)
+        return false;
     }
     let (Ok(n0), Ok(n1)) = (octets[0].parse::<u16>(), octets[1].parse::<u16>()) else {
-        return false; // unparseable octets → keep (fail open)
+        return false;
     };
-    n0 == 10                                    // 10.0.0.0/8
-        || n0 == 127                            // loopback 127.0.0.0/8
-        || (n0 == 192 && n1 == 168)             // 192.168.0.0/16
-        || (n0 == 169 && n1 == 254)             // link-local 169.254.0.0/16
-        || (n0 == 172 && (16..=31).contains(&n1)) // 172.16.0.0/12
+    n0 == 10
+        || n0 == 127
+        || (n0 == 192 && n1 == 168)
+        || (n0 == 169 && n1 == 254)
+        || (n0 == 172 && (16..=31).contains(&n1))
 }
 
 /// Whether an ICE candidate line should be KEPT. Drops `typ host`/`srflx`/`prflx`
 /// candidates whose connection-address is local/private (the leak vector); always keeps
 /// `typ relay` (TURN) and public reflexive candidates. FAIL-OPEN: a malformed/truncated/
 /// unrecognized line is kept. Mirrors the JS `keepCand`.
-#[allow(dead_code)] // reference rule-set; production filtering runs in the shim JS (see module doc)
+#[allow(dead_code)]
 pub fn keep_candidate(line: &str) -> bool {
     let l = line.trim();
     let idx = match l.find("candidate:") {
         Some(i) => i,
-        None => return true, // not a candidate line → keep
+        None => return true,
     };
     let toks: Vec<&str> = l[idx..].split_whitespace().collect();
-    // candidate:<foundation> <comp> <transport> <prio> <addr> <port> typ <type> ...
     if toks.len() < 8 {
-        return true; // truncated → keep
+        return true;
     }
     let cand_type = match toks
         .iter()
@@ -111,18 +104,18 @@ pub fn keep_candidate(line: &str) -> bool {
         .and_then(|i| toks.get(i + 1))
     {
         Some(t) => *t,
-        None => return true, // no type → keep
+        None => return true,
     };
     if cand_type == "relay" {
-        return true; // TURN relay → keep so calls survive
+        return true;
     }
-    !is_local_address(toks[4]) // toks[4] = connection-address; drop if local/private
+    !is_local_address(toks[4])
 }
 
 /// Rewrite an SDP blob to remove local-IP leakage: drop private host/srflx candidate
 /// lines (keep relay + public), and rewrite private `c=`/`o=` connection addresses to
 /// `0.0.0.0`/`::`. Idempotent and FAIL-OPEN. Mirrors the JS `filterSdp`.
-#[allow(dead_code)] // reference rule-set; production filtering runs in the shim JS (see module doc)
+#[allow(dead_code)]
 pub fn filter_sdp(sdp: &str) -> String {
     let nl = if sdp.contains("\r\n") { "\r\n" } else { "\n" };
     let trailing = sdp.ends_with('\n');
@@ -132,7 +125,7 @@ pub fn filter_sdp(sdp: &str) -> String {
             if keep_candidate(line) {
                 out.push(line.to_string());
             }
-            continue; // dropped private candidate
+            continue;
         }
         out.push(rewrite_connection_address(line));
     }
@@ -161,7 +154,6 @@ fn rewrite_connection_address(line: &str) -> String {
         };
     }
     if line.starts_with("o=") {
-        // o=<user> <sess-id> <sess-ver> <nettype> <addrtype> <addr>
         let parts: Vec<&str> = line.split(' ').collect();
         if parts.len() == 6 && is_local_address(parts[5]) {
             let mut p = parts.clone();
@@ -172,8 +164,6 @@ fn rewrite_connection_address(line: &str) -> String {
     line.to_string()
 }
 
-// Pre-computed shim variants: built once at boot, served as `&'static str` on every
-// tab spawn. Avoids cloning the JS string on the hot path.
 static SHIM_DEFAULT: OnceLock<String> = OnceLock::new();
 static SHIM_PUBLIC_ONLY: OnceLock<String> = OnceLock::new();
 static SHIM_DISABLE: OnceLock<String> = OnceLock::new();
@@ -213,16 +203,12 @@ pub fn shim_for(policy: &str, host_allowlisted: bool) -> String {
     if host_allowlisted {
         return String::new();
     }
-    // Fast path: use pre-computed variant when available.
     if let Some(precomputed) = get_precomputed(policy) {
         return precomputed.to_string();
     }
     shim_for_inner(policy)
 }
 
-// The shipped shim JS, single-sourced from sibling .js files so the vitest runtime test
-// (src/lib/webrtcShim.test.ts) executes the EXACT bytes shipped here. The JS `isLocalAddr`
-// mirrors `is_local_address` above; the vitest test is authoritative for runtime behavior.
 const DISABLE_JS: &str = include_str!("webrtc_shim.disable.js");
 const PUBLIC_ONLY_JS: &str = include_str!("webrtc_shim.public-only.js");
 
@@ -260,28 +246,12 @@ fn android_policy() -> String {
 /// `MainActivity.createTabWebView`. Null jstring on failure (Kotlin skips registration).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeWebrtc_shimScript<'a>(
     mut env: jni::JNIEnv<'a>,
     _this: jni::objects::JObject<'a>,
     host: jni::objects::JString<'a>,
 ) -> jni::sys::jstring {
-    // An empty script is the same effective outcome as the null-jstring failure below,
-    // so a panic degrades to "no shim" rather than aborting the process.
-    //
-    // `host` is the tab's content host, and it is why this export takes an argument at all:
-    // the per-site exemption lives in its own local-only store, and on Android the only way
-    // to reach that store is the app-free process global (there is no `AppHandle` on a JNI
-    // thread), exactly as farble's JNI getter does. This used to hardcode `false`, which meant
-    // the exemption silently did not apply on Android — a parity gap the app's own rule
-    // ("a fix isn't done when it works on one platform") forbids. An empty/unreadable host
-    // matches nothing, so it degrades to "not exempt" — protection ON, which is the safe
-    // direction for a leak defence.
     let host: String = env.get_string(&host).map(|h| h.into()).unwrap_or_default();
     let s = crate::ffi_guard(|| {
         shim_for(

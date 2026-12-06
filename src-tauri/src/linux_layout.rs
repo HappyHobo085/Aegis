@@ -1,21 +1,7 @@
-// Linux-only workaround for tauri#10420: wry packs every webview into the
-// window's vertical GtkBox (pack_start, expand+fill), so a chrome + content pair
-// stacks vertically and `set_bounds` is ignored. We reach the underlying
-// webkit2gtk widgets via `with_webview`, reparent them into a GtkFixed (which
-// honors absolute positions), and drive their geometry ourselves.
-//
-// Hierarchy before:  GtkApplicationWindow → GtkBox → [chrome, content]
-// Hierarchy after:   GtkApplicationWindow → GtkBox → GtkFixed → [chrome@(0,0), content@(left,top)]
-use gtk::prelude::*;
-// Linux-only container: the `GtkFixed` subclass that sizes each child to its role's rectangle
-// instead of to its size request, which is what removes the 1x1 collapse (and with it the
-// measured ~57 Hz layout feedback loop). See `aegis_container.rs`.
 use crate::aegis_container::AegisFixed;
 use crate::aegis_layout::Role;
-// `Error::code()` is NOT generic: `glib::ErrorDomain` is implemented per error-domain ENUM, and
-// the crate-root `glib::ErrorDomain` is the same-named *derive macro* (re-exported from
-// glib_macros), so the trait must be imported from `glib::error::`.
 use glib::error::ErrorDomain;
+use gtk::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
@@ -29,20 +15,13 @@ pub fn remove_webview_label(app: &AppHandle, label: &str) {
     };
     let _ = webview.with_webview(|inner| {
         let widget = inner.inner().upcast::<gtk::Widget>();
-        // Check if the widget is still valid and has a parent before trying to remove it
         let Some(parent) = widget.parent() else {
             return;
         };
-        // Clone parent for use in downcast_ref and later comparison
         let parent_clone = parent.clone();
         let Some(container) = parent_clone.downcast_ref::<gtk::Container>() else {
             return;
         };
-        // Only remove if the widget is actually contained in the container
-        // We need to check:
-        // 1. The widget still has a parent (hasn't been destroyed)
-        // 2. That parent is the same one we looked up
-        // 3. The widget is actually a child of that container
         let widget_still_has_parent = widget.parent().is_some();
         let parent_unchanged = widget.parent() == Some(parent);
         let widget_is_in_container = {
@@ -51,8 +30,6 @@ pub fn remove_webview_label(app: &AppHandle, label: &str) {
             container.children().contains(&upcasted_widget)
         };
         if widget_still_has_parent && parent_unchanged && widget_is_in_container {
-            // AegisFixed keeps its own strong (widget, role) list; removing the child from GTK
-            // alone left the closed tab's widget alive in it and sized on every later pass.
             if let Some(fixed) = parent_clone.dynamic_cast_ref::<AegisFixed>() {
                 fixed.forget(&widget);
             }
@@ -125,9 +102,6 @@ pub fn connect_nav_failure_label(app: &AppHandle, label: &str) {
         return;
     };
     let app = app.clone();
-    // Shared between the three handlers below. `with_webview` requires its closure to be
-    // `Send`, so this must be an `Arc<AtomicBool>` rather than an `Rc<Cell<bool>>`; the
-    // handlers all run on the GTK main thread, so `Relaxed` ordering is sufficient.
     let main_frame_loading = Arc::new(AtomicBool::new(false));
     let _ = content.with_webview(move |pw| {
         let wv = pw.inner();
@@ -144,28 +118,18 @@ pub fn connect_nav_failure_label(app: &AppHandle, label: &str) {
         let loading = main_frame_loading.clone();
         let fail_app = app.clone();
         wv.connect_load_failed(move |_wv, _event, validated_url, err| {
-            // Not our main frame (or no load in flight): let WebKit handle it silently.
             if !loading.load(Ordering::Relaxed) {
                 return false;
             }
             loading.store(false, Ordering::Relaxed);
             let code = webkit_error_code(err);
             if is_self_inflicted_load_interruption(code) {
-                // We interrupted this load ourselves (see the predicate). The page did not
-                // fail, so reporting a failure would be a lie the user has to debug. Return
-                // `true` anyway: WebKit's bare error page is a worse thing to show than the
-                // clean content area the caller is about to leave behind, and whatever
-                // cancelled the navigation is responsible for what happens next.
                 return true;
             }
             crate::nav::emit_nav_failed(&fail_app, id, code, err.message(), validated_url, "load");
-            // Aegis renders its own error view, so suppress WebKit's default error page.
             true
         });
 
-        // Certificate failures are a separate signal; without this a TLS error would only
-        // surface as a generic "load" failure and the renderer could not style it as a cert
-        // error (`kind: 'cert'`).
         let loading_cert = main_frame_loading.clone();
         let cert_app = app.clone();
         wv.connect_load_failed_with_tls_errors(move |_wv, validated_url, _cert, flags| {
@@ -206,15 +170,11 @@ pub fn connect_title_label(app: &AppHandle, label: &str, private: bool) {
     let _ = content.with_webview(move |pw| {
         pw.inner().connect_title_notify(move |wv| {
             let title = wv.title().map(|s| s.to_string()).unwrap_or_default();
-            // The element picker signals a picked selector via a title sentinel
-            // (off the native IPC surface); route it instead of recording it.
             if let Some(payload) = title.strip_prefix(crate::picker::SENTINEL) {
                 crate::picker::on_picked(&app, payload);
                 return;
             }
             let url = wv.uri().map(|s| s.to_string()).unwrap_or_default();
-            // The SPAWN-time privateness: re-asking the registry answered `false` for a tab
-            // that had just closed (audit 3.3).
             crate::history::update_title(&app, &url, &title, private);
             if let Some(id) = id {
                 crate::tabs::on_tab_title(&app, id, &title);
@@ -244,7 +204,6 @@ pub fn connect_url_tracker(app: &AppHandle, label: &str) {
     let _ = content.with_webview(move |pw| {
         pw.inner().connect_uri_notify(move |wv| {
             let url = wv.uri().map(|s| s.to_string()).unwrap_or_default();
-            // The blank home (about:blank) is the chrome's Home tab — don't surface it.
             if url.is_empty() || url == "about:blank" {
                 return;
             }
@@ -284,7 +243,6 @@ fn block_counter_tx() -> &'static std::sync::mpsc::Sender<CountMsg> {
     TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<CountMsg>();
         std::thread::spawn(move || {
-            // The trace env var is set before launch and never changes, so read it once.
             let trace = std::env::var("AEGIS_AUTOPILOT_TRACE").is_ok();
             while let Ok(m) = rx.recv() {
                 let blocked = crate::adblock_engine::should_block(&m.url, &m.page, "other");
@@ -318,9 +276,6 @@ pub fn connect_block_counter(app: &AppHandle, label: &str) {
         pw.inner()
             .connect_resource_load_started(move |wv, _res, request| {
                 use webkit2gtk::URIRequestExt;
-                // Capture the request + page URL and hand them to the counter thread; the
-                // engine query + badge update happen there so this main-thread signal never
-                // blocks on the engine reply (it fires for EVERY allowed subresource).
                 let url = request.uri().map(|s| s.to_string()).unwrap_or_default();
                 let page = wv.uri().map(|s| s.to_string()).unwrap_or_default();
                 let _ = block_counter_tx().send(CountMsg {
@@ -368,8 +323,6 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
             URIRequestExt, URIResponseExt,
         };
         let webview = pw.inner();
-        // Disconnect wry's decide-policy handler so ours is the sole one (wry's returns `true`,
-        // which would short-circuit the signal before our later-connected handler runs).
         unsafe {
             let signal_id = glib::gobject_ffi::g_signal_lookup(
                 c"decide-policy".as_ptr(),
@@ -400,9 +353,6 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
                                 .and_then(|r| r.uri())
                                 .map(|s| s.to_string())
                                 .unwrap_or_default();
-                            // Scripted = navigation type Other with no transient user activation
-                            // (a real click/form/back-forward/reload carries a gesture or a
-                            // non-Other type). is_redirect marks a hop continuing an in-flight nav.
                             let scripted = action.navigation_type()
                                 == webkit2gtk::NavigationType::Other
                                 && !action.is_user_gesture();
@@ -413,21 +363,12 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
                                     action.navigation_type(),
                                 );
                             }
-                            // Shared policy (ad-block/malware/HTTPS/overlay) — same logic the
-                            // other platforms run via Tauri's on_navigation.
                             if let Ok(u) = tauri::Url::parse(&target) {
                                 if !crate::nav::decide_navigation(&app, id, &u) {
                                     decision.ignore();
-                                    return true; // cancel
+                                    return true;
                                 }
                             }
-                            // Resolve the chain this hop belongs to (begin a fresh chain on a
-                            // non-redirect hop, or continue the in-flight one on a redirect hop),
-                            // then record it for the Response phase — where the main-frame flag is
-                            // reliable — so the guard can cancel a scripted cross-origin TOP-frame
-                            // redirect, however many redirect hops it took, WITHOUT touching
-                            // cross-origin SUBframe navs (embedded players). `current` = the page
-                            // we're leaving.
                             let current = wv.uri().map(|s| s.to_string()).unwrap_or_default();
                             crate::redirect_guard::note_nav(
                                 &app,
@@ -436,20 +377,10 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
                                 &target,
                                 scripted,
                                 is_redirect,
-                                // WebKitGTK's NavigationAction carries NO frame flag (only
-                                // `ResponsePolicyDecision` does, via
-                                // `is_main_frame_main_resource()`, and that is the response
-                                // path below). Recording `true` keeps the previous
-                                // record-unconditionally behaviour: a subframe can no longer
-                                // clobber a main-frame entry, and a subframe-only entry is
-                                // never consumed by the main-frame Response lookup.
                                 true,
                             );
                         }
                     }
-                    // Allow — EXPLICITLY (mirror wry: `use_()` + claim the signal). Relying on
-                    // WebKit's default policy instead stalled some navigations (e.g. Cloudflare
-                    // challenge sub-navigations whose type doesn't default to "use").
                     decision.use_();
                     true
                 }
@@ -457,9 +388,6 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
                     if let Some(resp) =
                         decision.dynamic_cast_ref::<webkit2gtk::ResponsePolicyDecision>()
                     {
-                        // Only a DISPLAYABLE main-frame main-resource is a real top-frame page
-                        // navigation. Skip subframes (embeds) and downloads (non-displayable mime)
-                        // so their default WebKit handling is untouched.
                         if resp.is_main_frame_main_resource() && resp.is_mime_type_supported() {
                             let url = resp
                                 .response()
@@ -469,14 +397,13 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
                             if let Some(from) = crate::redirect_guard::decide_at_response(&app, id, &url) {
                                 decision.ignore();
                                 crate::redirect_guard::on_blocked_redirect_to_new_tab(&app, id, &from, &url);
-                                return true; // cancel the scripted cross-origin top-frame redirect
+                                return true;
                             }
-                            // Top-frame load resolved → drop this tab's in-flight chain + stale actions.
                             crate::redirect_guard::clear_chain(&app, id);
                             crate::redirect_guard::clear_tab_actions(&app, id);
                         }
                     }
-                    false // default: display / download / subframe untouched
+                    false
                 }
                 _ => false,
             }
@@ -492,9 +419,6 @@ fn exit_fullscreen<R: Runtime>(app: &AppHandle<R>) {
         if g.fullscreen {
             g.fullscreen = false;
             drop(g);
-            // Leave OS-window fullscreen too: the desktop view.setFullscreen path entered it,
-            // so Esc / the floating exit button must clear it directly (idempotent alongside
-            // the view.fullscreen → React → view.setFullscreen round-trip).
             if let Some(window) = app.get_window("main") {
                 let _ = window.set_fullscreen(false);
             }
@@ -599,7 +523,6 @@ pub fn apply_webrtc_policy_label(app: &AppHandle, label: &str, policy: &str) {
     let disable = policy == "disable";
     let _ = w.with_webview(move |pw| {
         use webkit2gtk::SettingsExt;
-        // UFCS: `gtk::prelude::WidgetExt` also has a `settings()`, so name the WebView one.
         if let Some(s) = WebViewExt::settings(&pw.inner()) {
             s.set_enable_webrtc(!disable);
         }
@@ -705,13 +628,6 @@ fn assign_roles(
                 shown: child.as_ptr() == active.as_ptr() && active_visible,
             }
         } else if name == POPOVER_WIDGET_NAME {
-            // The surface's position is the thing being RENDERED, so it is not derivable from
-            // the window and the insets — `popover.set` measured it. Its current registration
-            // is therefore preserved verbatim, including the closed case (parked).
-            //
-            // Without this arm the surface fell through to `Role::Chrome` and was sized to the
-            // whole window: a blank white rectangle painted over the page whenever a popover
-            // opened. That is the bug this arm prevents, so it is pinned by a test.
             fixed
                 .registered_role(&child)
                 .unwrap_or(Role::Surface { rect: None })
@@ -739,7 +655,7 @@ fn fs_exit_button<R: Runtime>(fixed: &AegisFixed, app: &AppHandle<R>) -> gtk::Wi
     ebox.set_visible_window(true);
     ebox.set_widget_name(FS_EXIT_NAME);
     ebox.set_size_request(FS_EXIT_SIZE, FS_EXIT_SIZE);
-    let label = gtk::Label::new(Some("\u{2198}\u{2196}")); // ↘↖ exit-fullscreen (arrows pointing inward)
+    let label = gtk::Label::new(Some("\u{2198}\u{2196}"));
     ebox.add(&label);
     let app = app.clone();
     ebox.connect_button_press_event(move |_, _| {
@@ -772,15 +688,13 @@ fn fs_exit_button<R: Runtime>(fixed: &AegisFixed, app: &AppHandle<R>) -> gtk::Wi
 /// them — the measured ~57 Hz feedback loop. The webviews therefore still carry a (0,0)
 /// size request (it costs nothing and keeps them from pinning anything), but that request
 /// is now never what sizes them.
-#[allow(clippy::too_many_arguments)] // mirrors the container geometry call shape; a struct wrap would add churn without clarity
+#[allow(clippy::too_many_arguments)]
 pub fn layout<R: Runtime>(
     app: &AppHandle<R>,
     left: i32,
     top: i32,
     right: i32,
     win_w: i32,
-    // Window height: the webviews are now sized from the GtkFixed's live allocation (see
-    // size_fixed_children), so layout() no longer uses it directly; kept for caller symmetry.
     _win_h: i32,
     fullscreen: bool,
     content_visible: bool,
@@ -789,9 +703,6 @@ pub fn layout<R: Runtime>(
     let Some(active) = app.get_webview(&active_label) else {
         return;
     };
-    // The active content is shown only when no full-window chrome overlay is up AND the
-    // tab isn't sitting at about:blank (where the chrome's home shows through). Read the
-    // active tab's URL from the registry here (lock released before the GTK closure).
     let active_at_home = app
         .try_state::<crate::tabs::Tabs>()
         .map(|s| {
@@ -811,12 +722,6 @@ pub fn layout<R: Runtime>(
             return;
         };
 
-        // Resolve THE single canonical container that must hold the chrome + every content
-        // webview. The active webview's parent is either the window's GtkBox (this webview is
-        // a stray just add_child'd) or the canonical container (already reparented). Find the
-        // GtkBox, find-or-create the one container beneath it, then pull any stray webviews
-        // from the Box into it. This prevents the nested-container bug where new tabs land in
-        // a sibling container and never get hidden.
         let box_: gtk::Box;
         let fixed: AegisFixed;
         if let Some(f) = parent.dynamic_cast_ref::<AegisFixed>() {
@@ -839,14 +744,10 @@ pub fn layout<R: Runtime>(
             eprintln!("[aegis-gtk] layout: unexpected parent {}", parent.type_().name());
             return;
         }
-        // Pull every stray webview still parented to the Box (the chrome on the first call;
-        // each newly add_child'd tab on later calls) INTO the canonical container. Skip the
-        // container itself. Use show() per widget — NOT show_all(), which would re-reveal the
-        // hidden fullscreen-exit button.
         let mut moved = 0;
         for child in box_.children() {
             if child.dynamic_cast_ref::<AegisFixed>().is_some() {
-                continue; // the canonical container
+                continue;
             }
             box_.remove(&child);
             fixed.put(&child, 0, 0);
@@ -860,54 +761,25 @@ pub fn layout<R: Runtime>(
             );
         }
 
-        // The active content fills the window in fullscreen (left/top/right all 0), else it's
-        // inset and the chrome shows in the gap. Each child is given a ROLE here and the
-        // container resolves it against its own current allocation on every size-allocate —
-        // there is no compensator and no "size-allocate" handler to connect, which is what
-        // removed the 1x1 collapse. The floating exit button is positioned/raised below.
         let mut active_window = None;
         let mut chrome_window = None;
         for child in fixed.children() {
             let is_active = child.as_ptr() == active_widget.as_ptr();
             let name = child.widget_name();
             if is_active {
-                // NEVER hide the active content with set_visible(false): on this stack that
-                // (a) backgrounds the page — rAF stalls, which malvertising uses to redirect —
-                // and (b) doesn't even reliably hide it (the WebKit native window stays stacked
-                // on top, leaving a full overlay rendered BEHIND it — confirmed via layout
-                // logging: flags were correct, content stayed on top anyway). Instead keep it
-                // visible and, when a full overlay should cover the screen, park it OFFSCREEN —
-                // the same mechanism that reliably hides background tabs below. Visible +
-                // offscreen = not backgrounded (no redirect) and not covering the chrome.
                 child.set_visible(true);
-                child.set_size_request(0, 0); // never what sizes it; kept so it pins nothing
+                child.set_size_request(0, 0);
                 active_window = child.window();
             } else if name == FS_EXIT_NAME {
-                // handled below
             } else if name == CONTENT_WIDGET_NAME {
-                // a background tab's webview: hide it and park it offscreen.
                 child.set_visible(false);
-                // Positioned by the role below, not by `move_`: the container resolves
-                // `Content { shown: false }` to the park coordinates.
             } else {
-                // the chrome webview: fill the window behind the active content.
-                child.set_size_request(0, 0); // never what sizes it; kept so it pins nothing
+                child.set_size_request(0, 0);
                 chrome_window = child.window();
             }
         }
-        // Tell the container what every child is. This re-resolves against its CURRENT
-        // allocation, so it also covers the case the old "size-allocate" handler missed: an
-        // inset change with no window resize (FindBar opening adds to the top inset), where
-        // the content's native geometry would otherwise stay stale and raise() would stack a
-        // stale-sized window over the chrome gap above it.
         assign_roles(&fixed, (left, top, right), &active_widget, active_visible);
 
-        // Z-order: when the active content is shown, raise it on top; when it's hidden (a full
-        // overlay is up, or the tab is at home), raise the CHROME instead. Crucially we must
-        // NOT raise the content while it's hidden — raise() re-stacks the WebKit native window
-        // on top even after set_visible(false), which re-covered the chrome and left Settings
-        // rendered behind the (supposedly hidden) page. raise() acts on the realized GdkWindow
-        // (reliable on X11).
         if active_visible {
             if let Some(w) = active_window {
                 w.raise();
@@ -916,19 +788,11 @@ pub fn layout<R: Runtime>(
             w.raise();
         }
 
-        // Native floating exit button: shown ABOVE the content in fullscreen only,
-        // pinned to the top-right corner. Raised after the content so it stays on top.
         let btn = fs_exit_button(&fixed, &app2);
         if fullscreen {
-            // Content webviews added after the button sit above it in the container's child
-            // stacking, and GdkWindow.raise() alone doesn't reliably lift a GTK widget above
-            // WebKit's native windows. Re-add the button LAST so it's the topmost child.
             fixed.remove(&btn);
             fixed.put(&btn, (win_w - FS_EXIT_SIZE - FS_EXIT_MARGIN).max(0), FS_EXIT_MARGIN);
             btn.show_all();
-            // Re-assert the role: the remove+put above re-registered the child, and the
-            // container sizes `Passthrough` children to their natural size at their `put`
-            // position. Without this the button could keep a stale rect from a previous pass.
             fixed.set_role(&btn, Role::Passthrough);
             if btn.window().is_none() {
                 btn.realize();
@@ -940,16 +804,6 @@ pub fn layout<R: Runtime>(
             btn.hide();
         }
 
-        // The popover surface must be the TOPMOST child for the same reason the exit button
-        // is re-registered above: on X11 the container's child order IS the stacking order,
-        // and `GdkWindow::raise()` does not reliably lift a widget above WebKit's native
-        // windows. Probed and mutation-verified for two WEBVIEWS (spec §6.4) — the case the
-        // exit-button rule did not cover.
-        //
-        // Its GEOMETRY is not re-derived here: `popover.set` owns it, and re-deriving it from
-        // the window would be wrong in a way a resize would then have to undo. Only the
-        // ORDERING is re-asserted, so a future change that breaks the order degrades to a
-        // re-registration rather than to a popover painted underneath the page.
         if let Some(surface) = fixed
             .children()
             .into_iter()
@@ -963,8 +817,6 @@ pub fn layout<R: Runtime>(
             surface.show();
             fixed.set_role(&surface, role);
         }
-        // No show_all here: re-showing every layout call would override the hidden
-        // background tabs and the content webview's hide (view.setChromeOverlay).
     });
 }
 

@@ -1,28 +1,13 @@
-// Farble "standard" document-start shim — perturbs canvas/audio/navigator-UA-CH reads with
-// deterministic per-frame-origin, per-session noise. FAIL-OPEN: any error leaves the original
-// value, and nothing throws at document-start. The seed (hex) is baked into the IIFE parameter
-// call by Rust (placeholder substitution of `__AEGIS_FARBLE_SEED__`), so SEEDHEX is a
-// closure-local parameter — NEVER a top-level var, NEVER window.*. After the shim runs,
-// window.__aegisFarbleSeed is undefined. Seed is HKDF(salt) — one-way, never the raw salt.
-// Per-FRAME-origin: a cross-origin iframe seeds on its own location.origin (window.top is
-// unreadable cross-origin).
-//
-// This file is the SHIPPED artifact: Rust includes it verbatim via include_str! and the
-// vitest runtime test (src/lib/farbleShim.test.ts) executes it — catching behavioral bugs
-// that a string-assertion (the Rust marker test) cannot.
 (function (SEEDHEX) {
   try {
-    if (typeof SEEDHEX !== 'string' || !SEEDHEX) return; // no seed → no-op (fail-open)
+    if (typeof SEEDHEX !== 'string' || !SEEDHEX) return;
 
-    // ---- hex → byte array ----
     function hexToBytes(h) {
       var a = [];
       for (var i = 0; i < h.length; i += 2) a.push(parseInt(h.substr(i, 2), 16));
       return a;
     }
 
-    // ---- tiny self-contained SHA-256 (sync, no Web Crypto async dependency) ----
-    // Standard 64-round SHA-256 over a byte array → 32-byte array.
     function sha256(bytes) {
       var K = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -45,7 +30,6 @@
       bytes = bytes.slice();
       bytes.push(0x80);
       while (bytes.length % 64 !== 56) bytes.push(0);
-      // big-endian 64-bit length (hi=0 since msgLen < 2^29)
       bytes.push(0, 0, 0, 0);
       bytes.push((bitLen >>> 24) & 0xff, (bitLen >>> 16) & 0xff, (bitLen >>> 8) & 0xff, bitLen & 0xff);
       for (var chunk = 0; chunk < bytes.length; chunk += 64) {
@@ -117,16 +101,10 @@
       return out;
     }
 
-    // ---- per-ORIGIN one-way sub-seed ----
-    // sub = SHA-256(SEED_bytes ++ origin_bytes)[..8]
-    // One-way: observing sub reveals nothing about SEED (HKDF-derived one-way input).
     var origin = '';
     try {
       origin = String(location.origin || '');
     } catch (e) {}
-    // An OPAQUE origin ("null": sandboxed iframes, data:/blob: documents) is the SAME string in
-    // every such frame on every site, so seeding on it gave all of them ONE shared noise stream —
-    // a cross-site link. Each opaque frame gets its own random salt instead (audit 4.7).
     if (origin === 'null') {
       try {
         var _salt = new Uint8Array(16);
@@ -143,7 +121,6 @@
     }
     var sub = sha256(seedBytes.concat(originBytes)).slice(0, 8);
 
-    // ---- xoshiro128** PRNG seeded from sub (deterministic noise stream) ----
     var _s0 = (sub[0] | (sub[1] << 8) | (sub[2] << 16) | (sub[3] << 24)) >>> 0;
     var _s1 = (sub[4] | (sub[5] << 8) | (sub[6] << 16) | (sub[7] << 24)) >>> 0;
     var _s2 = 0x9e3779b9;
@@ -164,34 +141,17 @@
     }
     function _noiseByte() {
       return (_next() % 3) - 1;
-    } // -1, 0, +1 (single LSB step)
+    }
     function _noiseFloat() {
       return (_next() / 4294967296) * 2e-7 - 1e-7;
-    } // [-1e-7, +1e-7)
+    }
 
-    // ---- PRNG snapshot for deterministic per-call replay ----
-    // Canvas getImageData / toDataURL must return IDENTICAL values on repeated calls
-    // within the same session+origin (no per-call jitter). We snapshot the PRNG state
-    // after seeding and replay from the SAME snapshot for every read of a given canvas.
-    // Approach: save the initial PRNG state; derive a deterministic per-canvas noise
-    // stream by resetting from the snapshot + a canvas-specific counter per pixel read.
-    // Simpler approach used here: for getImageData, we add noise driven by pixel INDEX
-    // (not PRNG stream advancement), so the noise is index-deterministic and identical
-    // every call regardless of call order or PRNG position.
-    //
-    // Implementation: noiseByte for pixel index i = ((sub[i%8] & 1) ? +1 : -1) * ((sub[(i+1)%8] >> 1) % 2)
-    // → too complex. Instead: store PRNG snapshots per canvas by WeakMap, replay each.
     var _canvasNoise = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
 
     function _getCanvasNoise(canvas, count) {
-      // Return an array of `count` noise bytes, DETERMINISTIC for this canvas object.
-      // Uses a WeakMap so the noise is stable across repeated getImageData calls.
       if (_canvasNoise) {
         var cached = _canvasNoise.get(canvas);
         if (cached && cached.length >= count) return cached;
-        // Generate enough noise for this canvas (up to count bytes).
-        // Snapshot PRNG state before generation, restore after, so other surfaces
-        // don't consume from the canvas noise stream.
         var save0 = _s0,
           save1 = _s1,
           save2 = _s2,
@@ -205,17 +165,11 @@
         _canvasNoise.set(canvas, noise);
         return noise;
       }
-      // No WeakMap: fall back to index-based noise (still deterministic per-call).
       var noise = [];
       for (var i = 0; i < count; i++) noise.push((sub[i % 8] & 1) ? 1 : -1);
       return noise;
     }
 
-    // ---- markNative: make patched fns report [native code] via toString override ----
-    // We override Function.prototype.toString (once) to intercept calls on our registered
-    // patched functions, which are stored in a WeakSet. This is the approach that survives
-    // `Function.prototype.toString.call(fn)` checks from page code (the instance-level
-    // toString override is bypassed by such calls; the prototype-level override is not).
     var _nativeFns = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
     var _nativeNames = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
     try {
@@ -235,17 +189,11 @@
       } catch (e) {}
       return fn;
     }
-    // The override must answer for ITSELF too: `Function.prototype.toString.toString()` used to
-    // print this shim's source — an instant detector (audit 4.7).
     try {
       if (Function.prototype.toString !== _origFnToString) {
         _markNative(Function.prototype.toString, 'toString');
       }
     } catch (e) {}
-    // Serialise `idata` through a fresh scratch canvas instead of writing the noise back into
-    // the page's own canvas: `putImageData(…)` into `this` mutated what the page drew, and a
-    // second serialisation then noised already-noised pixels (audit 4.7). `null` when no scratch
-    // 2D context is available, so the caller falls back to the original (unnoised) path.
     function _scratchWith(idata, w, h) {
       try {
         var scratch = document.createElement('canvas');
@@ -260,7 +208,6 @@
       }
     }
 
-    // ---- CANVAS: getImageData ----
     try {
       var _origGID = CanvasRenderingContext2D.prototype.getImageData;
       CanvasRenderingContext2D.prototype.getImageData = _markNative(function getImageData() {
@@ -277,16 +224,12 @@
           for (var i = 0; i < d.length; i += 4) {
             var nb = noise[i / 4];
             d[i] = Math.max(0, Math.min(255, d[i] + nb));
-            // alpha channel (i+3) unchanged — alpha perturbation breaks compositing
           }
         } catch (e) {}
         return img;
       }, 'getImageData');
     } catch (e) {}
 
-    // ---- OffscreenCanvas (audit 4.7): the same canvas surface, reachable from a worker or the
-    // page without touching HTMLCanvasElement — so it gets the same getImageData noise, and
-    // convertToBlob serialises a noised scratch COPY (never the page's own canvas).
     try {
       if (typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
         var _origOGID = OffscreenCanvasRenderingContext2D.prototype.getImageData;
@@ -334,16 +277,12 @@
       }
     } catch (e) {}
 
-    // ---- CANVAS: toDataURL / toBlob ----
-    // These serialize the canvas. We perturb via a getImageData+putImageData on a temp
-    // context before serializing, using the SAME deterministic noise as above.
     try {
       var _origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       HTMLCanvasElement.prototype.toDataURL = _markNative(function toDataURL() {
         try {
           var ctx = this.getContext('2d');
           if (ctx) {
-            // getImageData is already patched → will apply deterministic noise.
             var idata = ctx.getImageData(0, 0, this.width || 1, this.height || 1);
             var scratch = _scratchWith(idata, this.width || 1, this.height || 1);
             if (scratch) return _origToDataURL.apply(scratch, arguments);
@@ -370,7 +309,6 @@
       }
     } catch (e) {}
 
-    // ---- AUDIO: AnalyserNode.getFloatFrequencyData ----
     try {
       if (typeof AnalyserNode !== 'undefined') {
         var _origGFFD = AnalyserNode.prototype.getFloatFrequencyData;
@@ -394,7 +332,6 @@
       }
     } catch (e) {}
 
-    // ---- AUDIO: AudioBuffer.getChannelData ----
     try {
       if (typeof AudioBuffer !== 'undefined') {
         var _origGCD = AudioBuffer.prototype.getChannelData;
@@ -407,12 +344,8 @@
             } catch (e) {
               return _origGCD.apply(this, arguments);
             }
-            // getChannelData returns a LIVE view of the buffer's storage (pages write into
-            // it to fill audio), so the noise has to go in place — but only ONCE per
-            // (buffer, channel). Re-noising on every call accumulated noise into the page's
-            // real audio and made each read differ from the last.
             try {
-              var ch = Number(arguments[0]) >>> 0; // the engine's own ToUint32 channel index
+              var ch = Number(arguments[0]) >>> 0;
               var done = _gcdNoised ? _gcdNoised.get(this) : null;
               if (_gcdNoised && !done) {
                 done = {};
@@ -430,15 +363,12 @@
       }
     } catch (e) {}
 
-    // ---- NAVIGATOR: hardwareConcurrency ----
-    // Clamp to {2,4,8} — removes the exact-core-count fingerprint tell.
     try {
       var _realHC =
         typeof navigator !== 'undefined' && navigator.hardwareConcurrency != null
           ? navigator.hardwareConcurrency
           : 4;
       var _hcOptions = [2, 4, 8];
-      // Pick the largest value that is <= real concurrency (never inflates).
       var _hcVal = 2;
       for (var _hci = 0; _hci < _hcOptions.length; _hci++) {
         if (_hcOptions[_hci] <= _realHC) _hcVal = _hcOptions[_hci];
@@ -451,9 +381,6 @@
       });
     } catch (e) {}
 
-    // ---- NAVIGATOR: userAgentData.brands ----
-    // Normalize brands to the Chrome-148 set so UA-CH can't expose engine version.
-    // Only patch if the platform exposes NavigatorUAData (Chromium-based).
     try {
       if (
         typeof navigator !== 'undefined' &&
@@ -474,7 +401,6 @@
             configurable: true,
           });
         } catch (e) {}
-        // getHighEntropyValues: normalize brands in result; pass through rest.
         try {
           var _origGHEV = _ua.getHighEntropyValues;
           if (typeof _origGHEV === 'function') {
@@ -501,7 +427,6 @@
         } catch (e) {}
       }
     } catch (e) {}
-    // ---- Plugins fingerprinting protection ----
     if (typeof navigator !== 'undefined' && navigator.plugins && typeof navigator.plugins.length === 'number') {
       try {
         const pluginsDescriptor = Object.getOwnPropertyDescriptor(navigator, 'plugins');

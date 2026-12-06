@@ -1,4 +1,3 @@
-// src/components/SavedPanel.tsx
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Bookmark, Pencil, Plus, X } from 'lucide-react';
 import type { SavedItem } from '../../shared/types';
@@ -35,35 +34,26 @@ export function SavedPanel({
   const searchId = useId();
   const [query, setQuery] = useState('');
 
-  // Inline edit (title + url + tags).
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftUrl, setDraftUrl] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Manual add-entry form.
   const [adding, setAdding] = useState(false);
   const [urlDraft, setUrlDraft] = useState('');
   const [titleDraft, setTitleDraft] = useState('');
   const [addTags, setAddTags] = useState<string[]>([]);
   const [addError, setAddError] = useState<string | null>(null);
 
-  // Manage-tags controls.
   const [tagToManage, setTagToManage] = useState('');
   const [renameTo, setRenameTo] = useState('');
 
-  // Drop the managed-tag selection if it leaves tagUnion via any path (e.g. the
-  // last item carrying it is edited/removed), so Rename/Delete don't stay enabled
-  // for a tag that no longer exists. Pure updater — StrictMode-safe. Mirrors the
-  // activeTags prune in useSaved.
   useEffect(() => {
     setTagToManage((prev) => (tagUnion.includes(prev) ? prev : ''));
   }, [tagUnion]);
 
   const q = query.trim().toLowerCase();
-  // Memoized so the filter only recomputes when its inputs change — not on every
-  // unrelated re-render (e.g. typing in the add/edit forms, which live in local state).
   const filtered = useMemo(
     () =>
       items.filter((i) => {
@@ -80,9 +70,6 @@ export function SavedPanel({
     setDraftTitle(item.title);
     setDraftUrl(item.url);
     setEditError(null);
-    // Defensive copy: avoid sharing the array reference with the items state so
-    // TagInput's onChange (which creates new arrays via spread/filter) never
-    // inadvertently mutates an item still in the list.
     setDraftTags([...item.tags]);
   };
 

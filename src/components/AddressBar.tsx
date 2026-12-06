@@ -1,4 +1,3 @@
-// src/components/AddressBar.tsx
 import { EyeOff, Lock, Search, ShieldAlert, Trash2 } from 'lucide-react';
 import {
   type KeyboardEvent,
@@ -61,8 +60,6 @@ export interface SiteInfo {
   onOpenPrivacySettings(): void;
 }
 
-// The blank home page has no meaningful URL to show — present an empty address
-// bar (just the placeholder) so the first tap-and-type starts a clean query.
 const display = (u: string) => (u === 'about:blank' ? '' : u);
 
 /** The only actions the omnibox's surface may report. A module-level constant because
@@ -74,9 +71,6 @@ const OMNIBOX_ACTIONS: readonly string[] = ['pick', 'hover'];
  *  a THIRD action button that is easy to overlook — it is the one with no `disabled` state. */
 const SITE_ACTIONS: readonly string[] = ['clear-data', 'forget-permissions', 'privacy-settings'];
 
-// Module-level empties so the omnibox hook's effect deps stay referentially
-// stable when the caller passes no stores (and across re-renders of a caller
-// that builds its stores object inline).
 const NO_FAVORITES: Favorite[] = [];
 const NO_SAVED: SavedItem[] = [];
 
@@ -106,9 +100,6 @@ function SiteIdentityPopover({
   anchorRef: RefObject<HTMLElement | null>;
 }) {
   const dialogRef = useDialog<HTMLDivElement>(onClose);
-  // One element, two owners: useDialog's focus/Escape wiring and the content
-  // inset probe. A stable callback ref (not a closure rebuilt each render) so React
-  // never detaches the node the observer is watching.
   const setRef = useCallback(
     (el: HTMLDivElement | null) => {
       dialogRef.current = el;
@@ -116,12 +107,6 @@ function SiteIdentityPopover({
     },
     [dialogRef, heightRef],
   );
-  // Close on an outside click, consistent with AdblockShield / ZoomIndicator /
-  // ToolbarOverflow. Without this the popover was dismissable ONLY by re-clicking the
-  // padlock: useDialog's Escape listener is bound to the popover subtree, so once the
-  // user moved focus to the address field, neither Escape nor an outside click closed
-  // it — the field looked dead because the omnibox was suppressed behind it.
-  // The anchor is excluded so pointerdown-then-click on the padlock still toggles.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -221,31 +206,17 @@ export function AddressBar({
 }: AddressBarProps) {
   const [value, setValue] = useState(display(url));
   const [siteOpen, setSiteOpen] = useState(false);
-  // The site popover's pick subscription is armed ONCE, so it reads the current `siteInfo`
-  // through a ref rather than re-subscribing every time the tab changes.
   const siteInfoRef = useRef<SiteInfo | undefined>(siteInfo);
   siteInfoRef.current = siteInfo;
-  // While the user is typing, a background nav event (page self-redirect, SPA URL change)
-  // must NOT clobber their in-progress text. Guard the sync on focus; on blur, revert any
-  // unsubmitted edit to the live URL (real-browser behavior).
   const focusedRef = useRef(false);
   const urlRef = useRef(url);
   urlRef.current = url;
 
-  // The input is the combobox; the dropdown is its popup listbox. `dismissed`
-  // (Escape / blur) is separate from `focused` so the list can close while the
-  // field keeps focus, and re-open on the next keystroke.
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  // useId keeps `aria-controls`/`aria-activedescendant` unique when more than one
-  // address bar is mounted. React 19 already returns an id free of CSS-hostile
-  // characters (`_r_<n>_`), so no sanitising replace is needed.
   const idPrefix = `aegis-address${useId()}`;
 
   const pick = (suggestion: OmniboxSuggestion): void => {
-    // Show the resolved destination in the field (a search row turns a phrase
-    // into a URL, which is what actually loaded) and close the list. Focus stays
-    // put — the next keystroke re-opens, like a real browser.
     setValue(suggestion.target);
     setDismissed(true);
     onSubmit(suggestion.target);
@@ -253,39 +224,20 @@ export function AddressBar({
 
   const omni = useOmnibox({
     query: value,
-    // The omnibox is suppressed while the site-information popover is open because
-    // both hang from the same anchor. Closing the popover on focus is the recovery
-    // path — see the pointerdown listener below — so a stale `open` popover can
-    // never strand the field with no suggestions and no Escape (useDialog's
-    // keydown listener only fires while focus is inside the popover subtree).
     active: focused,
     favorites: omnibox?.favorites ?? NO_FAVORITES,
     saved: omnibox?.saved ?? NO_SAVED,
     searchTemplate: omnibox?.searchTemplate ?? '',
     dismissed,
-    // The same handler for both routes into a row: the chrome's own copy (a click in this
-    // document) and the surface's copy (an index Rust has already bounds-checked). One
-    // handler means the two can never disagree about what picking a row does.
     onPickSuggestion: pick,
   });
 
-  // The omnibox is measured as a RECT, not a height, and no longer registers an inset: it is
-  // rendered by the popover surface, which floats over the page, so reserving content-top
-  // space for it is exactly the feedback loop that used to run the layout ~57 times a second
-  // while typing. The measurement is still needed — it is what places the surface over the
-  // dropdown's real position — and the copy being measured is the one rendered below with
-  // `address-bar__omnibox-source`, which is invisible but laid out.
   const [omniRef, omniRect] = useMeasuredRect<HTMLDivElement>(omni.open);
   usePopoverSurface({
     id: 'address-omnibox',
     active: omni.open,
     rect: omniRect,
-    // What Rust bounds-checks a reported `index` against. It must be the count of rows the
-    // chrome is actually offering, which is also what the surface is told to render.
     itemCount: omni.suggestions.length,
-    // The surface's whole vocabulary for this popover: a row press, and a hover so the
-    // chrome's keyboard cursor follows the pointer (without which Enter would open the
-    // keyboard-highlighted row rather than the one under the mouse).
     actions: OMNIBOX_ACTIONS,
     payload:
       omni.open && omni.suggestions.length > 0
@@ -293,10 +245,6 @@ export function AddressBar({
         : null,
   });
 
-  // Measured as a RECT and placed on the surface, like the omnibox. The copy that stays mounted
-  // is the one `useDialog`'s focus trap and these three buttons live in — the surface is
-  // `aria-hidden` and focus cannot cross a webview, so this hidden copy is what a keyboard
-  // operates (at the cost of no visible focus ring; see the Phase-4 ledger entry).
   const [siteRef, siteRect] = useMeasuredRect<HTMLDivElement>(siteOpen);
   const siteOriginPermissions =
     siteInfo?.origin !== null && siteInfo?.origin !== undefined && siteInfo
@@ -311,13 +259,10 @@ export function AddressBar({
     payload:
       siteOpen && siteInfo
         ? {
-            // `host`/`origin` are genuinely nullable — the blank home page has neither.
             host: siteInfo.host,
             origin: siteInfo.origin,
             httpsOnly: siteInfo.protection.httpsOnly,
             privateMode: siteInfo.protection.privateMode,
-            // Already filtered to this origin, and the surface never sees an origin it could
-            // use: it reports an action NAME and the chrome supplies its own origin below.
             permissions: siteOriginPermissions.map((p) => ({
               permission: p.permission,
               decision: p.decision,
@@ -330,12 +275,8 @@ export function AddressBar({
   useEffect(
     () =>
       aegis.popover.onPicked((pick) => {
-        // The info is read from a ref so this subscription is armed once rather than on every
-        // render — re-subscribing per keystroke opens a window in which a click reaches nobody.
         const info = siteInfoRef.current;
         if (pick.id !== 'address-site' || !info) return;
-        // `privacy-settings` opens Settings and needs NO origin — guarding it behind one made
-        // that button dead on the blank home page, which is a regression the test caught.
         if (pick.action === 'privacy-settings') info.onOpenPrivacySettings();
         else if (!info.origin) return;
         else if (pick.action === 'clear-data') info.onClearRememberedSiteData(info.origin);
@@ -343,8 +284,6 @@ export function AddressBar({
       }),
     [],
   );
-  // The padlock that toggles the site-information popover. The popover's outside-click
-  // closer treats it as "inside" so clicking it toggles instead of close-then-open.
   const statusButtonRef = useRef<HTMLButtonElement>(null);
 
   const anyOverlayOpen = omni.open || siteOpen;
@@ -357,20 +296,20 @@ export function AddressBar({
   }, [url]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (!omni.open) return; // let every other handler see the key (dialogs, shortcuts)
+    if (!omni.open) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault(); // otherwise the caret jumps to the end of the text
+      e.preventDefault();
       omni.moveActive(e.key === 'ArrowDown' ? 1 : -1);
       return;
     }
     if (e.key === 'Enter' && omni.activeIndex >= 0) {
-      e.preventDefault(); // an active row wins over the plain form submit
+      e.preventDefault();
       const active = omni.suggestions[omni.activeIndex];
       if (active) pick(active);
       return;
     }
     if (e.key === 'Escape') {
-      e.preventDefault(); // close the list, keep the text and the focus
+      e.preventDefault();
       setDismissed(true);
     }
   };
@@ -378,15 +317,7 @@ export function AddressBar({
   const status = urlStatus(url);
   const StatusIcon =
     status.tone === 'secure' ? Lock : status.tone === 'warning' ? ShieldAlert : Search;
-  // On a blank/typed page the chip would read "Search" right next to the
-  // "Search or enter a website" placeholder — the same word twice, with an icon
-  // between them. The label only earns its width once it carries real
-  // information ("Secure" / "Not secure"), so it is dropped for the search tone
-  // and the magnifier carries the meaning on its own.
   const showStatusLabel = status.tone !== 'search';
-  // The "Enter" hint is a keyboard affordance, so it only appears while the
-  // field is actually being typed into. Sitting there permanently it was
-  // 1000px of dead chrome from the caret.
   const showHint = focused && !omni.open;
 
   return (
@@ -417,9 +348,6 @@ export function AddressBar({
             <span
               className="address-bar__status"
               title={status.label}
-              // With the label hidden the icon is the only thing a screen reader
-              // could announce, and "Search" alone adds nothing to the field's own
-              // name — so the decorative span stays out of the tree entirely.
               aria-hidden={showStatusLabel ? true : undefined}
             >
               <StatusIcon size={14} />
@@ -455,9 +383,6 @@ export function AddressBar({
           value={value}
           spellCheck={false}
           autoComplete="off"
-          // Select all on focus, like a real browser address bar, so tapping it and
-          // typing replaces the URL instead of appending (critical on touch, where
-          // there's no Ctrl+A).
           onFocus={(e) => {
             focusedRef.current = true;
             setFocused(true);
@@ -486,11 +411,6 @@ export function AddressBar({
         {omni.open && (
           <OmniboxDropdown
             ref={omniRef}
-            // The popover surface renders the visible copy. This one is what the surface is
-            // MEASURED against, and what the address input's `aria-controls` /
-            // `aria-activedescendant` point at, since an id cannot cross documents. The class
-            // makes it invisible without removing it from the accessibility tree or from
-            // layout — see `index.css` for why that is not `visibility: hidden`.
             className="address-bar__omnibox-source"
             suggestions={omni.suggestions}
             activeIndex={omni.activeIndex}

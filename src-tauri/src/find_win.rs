@@ -22,8 +22,6 @@ use webview2_com::{
 };
 use windows::core::{Interface, HSTRING};
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
 /// The query a `MatchCountChanged` / `ActiveMatchIndexChanged` handler must
 /// report for `id`.
 ///
@@ -54,8 +52,6 @@ unsafe fn get_find(pw: &tauri::webview::PlatformWebview) -> Option<ICoreWebView2
     core.cast::<ICoreWebView2_28>().ok()?.Find().ok()
 }
 
-// ── public API ───────────────────────────────────────────────────────────────
-
 /// Install `MatchCountChanged` + `ActiveMatchIndexChanged` listeners on this
 /// tab's Find object so search results push the live count to the chrome.
 ///
@@ -63,16 +59,13 @@ unsafe fn get_find(pw: &tauri::webview::PlatformWebview) -> Option<ICoreWebView2
 /// Fails silently when the runtime is too old — browsing is unaffected.
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     // SAFETY: COM objects are single-threaded apartment; this runs inside a
-    // `with_webview` closure on the UI thread.
     unsafe {
         let Some(find) = get_find(pw) else { return };
 
-        // ── MatchCountChanged ─────────────────────────────────────────────
         let app_mc = app.clone();
         let find_mc = find.clone();
         let mc_handler =
             FindMatchCountChangedEventHandler::create(Box::new(move |_sender, _args| {
-                // Read MatchCount + ActiveMatchIndex from the Find object.
                 let mut count: i32 = 0;
                 let _ = find_mc.MatchCount(&mut count);
                 let mut active: i32 = 0;
@@ -89,9 +82,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
         let mut token_mc: i64 = 0;
         let _ = find.add_MatchCountChanged(&mc_handler, &mut token_mc);
 
-        // ── ActiveMatchIndexChanged ───────────────────────────────────────
-        // Fires on FindNext/FindPrevious so the active-index indicator updates
-        // without waiting for a full MatchCountChanged.
         let app_ai = app.clone();
         let find_ai = find.clone();
         let ai_handler =
@@ -120,9 +110,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, id: u32, query: &str, case_sensitiv
         return;
     };
     let q = query.to_string();
-    // Record the term BEFORE handing off to the webview: the completion handler
-    // below is fire-and-forget, and a change event can fire the moment Start()
-    // is called, so anything recorded after this point would race it.
     crate::find::note_query(id, &q);
     let cs = case_sensitive;
     let app_clone = app.clone();
@@ -137,7 +124,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, id: u32, query: &str, case_sensitiv
             return;
         }
 
-        // Build find options from the environment.
         let env = pw.environment();
         let Ok(env15) = env.cast::<ICoreWebView2Environment15>() else {
             return;
@@ -148,11 +134,8 @@ pub fn start<R: Runtime>(app: &AppHandle<R>, id: u32, query: &str, case_sensitiv
         let _ = opts.SetFindTerm(&HSTRING::from(q.as_str()));
         let _ = opts.SetIsCaseSensitive(cs);
         let _ = opts.SetShouldHighlightAllMatches(true);
-        // Suppress the native Find dialog — we draw our own FindBar.
         let _ = opts.SetSuppressDefaultFindDialog(true);
 
-        // Completion handler: ignore the result (match counts arrive via the
-        // MatchCountChanged event installed by `install()`).
         let completed = FindStartCompletedHandler::create(Box::new(|_hr| Ok(())));
         let _ = find.Start(&opts, &completed);
     });
@@ -177,14 +160,9 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, id: u32) {
     with_find(app, id, |find| unsafe {
         let _ = find.Stop();
     });
-    // Always reset — even if the tab was idle-discarded and with_find was a no-op.
-    // The recorded term goes too: a change event arriving after this must report
-    // nothing rather than resurrect the term the user just cleared.
     crate::find::forget_query(id);
     crate::find::emit_state(app, id, "", 0, 0);
 }
-
-// ── internal helper ───────────────────────────────────────────────────────────
 
 /// Acquire `ICoreWebView2Find` inside `with_webview` and call `g`.
 /// Silent no-op when the webview is gone or the runtime is too old.

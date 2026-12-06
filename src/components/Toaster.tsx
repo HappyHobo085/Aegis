@@ -1,4 +1,3 @@
-// src/components/Toaster.tsx
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {

@@ -1,4 +1,3 @@
-// src/components/ErrorOverlay.tsx
 import type { NavCrashed, NavFailed } from '../../shared/types';
 import { useChromeSurface } from '../hooks/useChromeSurfaces';
 import { toast } from '../lib/toast';

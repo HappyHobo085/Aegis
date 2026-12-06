@@ -1,4 +1,3 @@
-// src/components/DownloadsModal.tsx
 import { useId } from 'react';
 import { X } from 'lucide-react';
 import { useDialog } from '../hooks/useDialog';
@@ -16,7 +15,6 @@ export function DownloadsModal({ onClose, ...panel }: DownloadsModalProps) {
   const dialogRef = useDialog<HTMLDivElement>(onClose);
 
   return (
-    // Backdrop/scrim click closes the modal.
     <div className="downloads-modal__scrim" onClick={onClose}>
       <div
         ref={dialogRef}
@@ -24,7 +22,6 @@ export function DownloadsModal({ onClose, ...panel }: DownloadsModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         className="downloads-modal"
-        // Clicks inside the card must not bubble to the scrim (which would close).
         onClick={(e) => e.stopPropagation()}
       >
         <div className="downloads-modal__header">

@@ -10,7 +10,6 @@
 pub fn set(pw: &tauri::webview::PlatformWebview, factor: f64) {
     let controller = pw.controller();
     // SAFETY: COM objects are single-threaded apartment; this runs inside a
-    // `with_webview` closure on the UI thread.
     unsafe {
         let _ = controller.SetZoomFactor(factor);
     }

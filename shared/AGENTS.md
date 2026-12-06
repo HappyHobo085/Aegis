@@ -120,7 +120,7 @@ password: string; notes: string }` — decrypted record; returned only by direct
      It searched for the literal `IPC.evt<Key>`, but `src/lib/ipcClient.ts` is one of
      the scanned files and _defines_ that literal for every event it wraps — so the
      transport satisfied the search for itself. Proof, not argument: neutralising the
-     real `aegis.nav.onState` subscription in `useNav.ts:42` still left the guard at
+     real `aegis.nav.onState` subscription in `useNav.ts:37` still left the guard at
      `12 passed (12)`. It now (a) derives the wrapper surface by parsing the one file
      where an `evt*` key and its wrapper name are bound together — the binding is NOT
      mechanically derivable (`evtNavState`→`nav.onState`, `evtPickerPicked`→
@@ -238,10 +238,9 @@ derived ratchet that expects the unaccounted set to be **`[]`**. Each carries a 
 entry" test, so fixing a defect obliges deleting its excuse. Three real ones were found
 (the first two by the blind direction, the third once it worked):
 
-- **`picker.picked`** was declared, emitted (`picker.rs:302`) and delivered to nobody.
+- **`picker.picked`** was declared, emitted (`picker.rs:301`) and delivered to nobody.
   Worse, the UI that wanted it was wired to the RETURN value of `picker.start` — which
-  no platform arm of `start` ever populates with a `rule` (all four return `{"ok": true}`
-  at `picker.rs:332/352/385/391`) — so the "Hiding rule added: …" toast was unreachable
+  `start` never populates it with a `rule` (its only return site is `picker.rs:491`) — so the "Hiding rule added: …" toast was unreachable
   everywhere. It **cannot** be a return value: `start` injects the picking overlay and
   returns, and the pick only happens later, when the user clicks an element. Now
   `aegis.picker.onPicked` exists and `PickerButton` subscribes.
@@ -249,17 +248,17 @@ entry" test, so fixing a defect obliges deleting its excuse. Three real ones wer
   manufactured the bug, not found it.** The old `PickerButton` test resolved
   `{ ok: true, rule: 'example.com##.ad' }` from `start` and then asserted the toast —
   it could not fail, because nothing in the real core ever returns that shape.
-- **`subs.changed`** was emitted after a background fetch (`subs.rs:196/291/292`) and had
+- **`subs.changed`** was emitted after a background fetch (`subs.rs:291/380`) and had
   no subscriber. `subs.add` and `subs.setEnabled` return the store as it is _before_ their
   fetch runs, so a new row's reply has `lastUpdated: null` by design
-  (`subs.rs:338-343`); the core rewrites it on a spawned thread and emits. Now
+  (`subs.rs:322-323`); the core rewrites it on a spawned thread and emits. Now
   `aegis.subs.onChanged` exists and `useSubscriptions` re-reads the list on it.
   Two corrections to the original audit finding, both from reading the code: it was **not**
   a visible-staleness bug (`FilterListsTab` renders only `enabled`/`listId`/`url`/`builtin`
   — never `lastUpdated`/`etag`/`hash`), and `subs` is **not** in
   `sync_stores::SYNCABLE`, so there was no second device to diverge from either. It was a
   trap for whoever next adds a "last updated" column.
-- **`sync.vaultQuarantined`** was emitted (`sync.rs:562-568`) and delivered to nobody, and
+- **`sync.vaultQuarantined`** was emitted (`sync.rs:623-629`) and delivered to nobody, and
   it is the **only** channel for it — a grep for `quarantin` across every `src-tauri/src/*.rs`
   shows it is in no `state_json`, so there is no polling fallback. Both the core's own
   comment and `shared/types.ts` call it a security outcome worth surfacing, and a forged or

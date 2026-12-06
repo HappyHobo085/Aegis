@@ -152,12 +152,6 @@ pub fn parse_set(payload: &Value) -> Result<Option<Placed>, String> {
         .ok_or("popover.set: `id` must be a non-empty string")?
         .to_string();
 
-    // The rect is a NESTED object, matching `shared/types.ts::PopoverSetArgs.rect`
-    // (`PopoverRect`). It was flat here first, and the two tests agreed with each other and
-    // disagreed with the integration: the Rust unit test built a flat literal and the TS
-    // contract test asserted a nested one, so both were green while the live app rejected
-    // every popover with "`width` must be a number". `shared/ipcCatalog.drift.test.ts` now
-    // pins these key paths across the language boundary so it cannot recur.
     let rect = obj
         .get("rect")
         .and_then(Value::as_object)
@@ -173,8 +167,6 @@ pub fn parse_set(payload: &Value) -> Result<Option<Placed>, String> {
         Ok(v)
     };
     let (width, height) = (num("width")?, num("height")?);
-    // A zero-sized surface is invisible, so its rows could never be clicked; a negative one
-    // asks the platform layer for a size no toolkit can honour.
     if width <= 0.0 {
         return Err("popover.set: `rect.width` must be positive".into());
     }
@@ -182,8 +174,6 @@ pub fn parse_set(payload: &Value) -> Result<Option<Placed>, String> {
         return Err("popover.set: `rect.height` must be positive".into());
     }
 
-    // `as_u64` rather than `as_i64` + cast: a negative count would become usize::MAX and
-    // make every index "in range".
     let items = obj
         .get("itemCount")
         .and_then(Value::as_u64)
@@ -207,8 +197,6 @@ pub fn parse_set(payload: &Value) -> Result<Option<Placed>, String> {
         rect: Rect {
             x: num("x")?,
             y: num("y")?,
-            // Clamped rather than rejected: an over-wide measurement is cosmetic, and a
-            // rejected popover is invisible.
             width: width.min(MAX_DIMENSION),
             height: height.min(MAX_DIMENSION),
         },
@@ -298,13 +286,8 @@ fn set<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Result<Value, String>
         }
         Some(placed) => {
             let rect = placed.rect;
-            // The frame is built from the value WE were handed, not from a second read of the
-            // registry: one lock, one source, and no window in which a concurrent `set` could
-            // change what is stored between the two.
             let frame = surface_frame(&placed);
             registry.show(placed);
-            // Targeted, never broadcast: the payload carries browsing-history titles, and
-            // `emit` would hand them to every content webview in every tab.
             emit_to_surface(app, EVENT_PAYLOAD, frame);
             place(app, Some(rect));
             Ok(Value::Null)
@@ -336,8 +319,6 @@ pub fn popover_picked<R: Runtime>(
     };
     let open = registry.open();
     if !validate_pick(open.as_ref(), &id, index, action.as_deref()) {
-        // Dropped, not reported: the chrome learns nothing about a rejected pick, so a
-        // surface probing for a valid index learns nothing either.
         return Ok(());
     }
     let mut out = serde_json::Map::new();
@@ -378,16 +359,8 @@ pub fn create_surface<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     };
     let builder =
         tauri::webview::WebviewBuilder::new(LABEL, tauri::WebviewUrl::App("popover.html".into()))
-            // The chrome's honest user agent, NOT `content_ua()`. This webview renders our own
-            // bundle from the app's own origin, so it is not a "content engine" impersonating
-            // anything — see `nav::content_ua_for` for why that distinction exists at all.
             .user_agent(crate::nav::content_ua());
 
-    // Windows (fractional DPI): PHYSICAL bounds, for the same reason `nav.rs` uses them —
-    // with logical bounds at e.g. 125% the WebView2 controller's hit region does not match
-    // its render region, and the surface would swallow clicks meant for the chrome. The
-    // initial rect is 0x0, so there is no scale to apply here; `place_webview` does the
-    // conversion once a real rect arrives.
     #[cfg(target_os = "windows")]
     window.add_child(
         builder,
@@ -401,8 +374,6 @@ pub fn create_surface<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         tauri::LogicalSize::new(0.0, 0.0),
     )?;
 
-    // Linux: stamp the widget so `linux_layout::layout()` can recognise the surface and
-    // leave its geometry alone instead of mistaking it for the chrome.
     #[cfg(target_os = "linux")]
     if let Some(surface) = app.get_webview(LABEL) {
         let _ = surface.with_webview(move |pw| {
@@ -453,8 +424,6 @@ pub fn popover_ready<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
 ) -> Result<(), String> {
-    // The same caller-label check as `popover_picked`: a permission is one string in one JSON
-    // file, and this is the check that cannot drift from the behaviour it protects.
     if webview.label() != LABEL {
         return Err(format!(
             "popover_ready is only callable by {LABEL}; {:?} refused",
@@ -464,8 +433,6 @@ pub fn popover_ready<R: Runtime>(
     let Some(registry) = app.try_state::<Registry>() else {
         return Err("popover_ready: the popover registry is not managed".into());
     };
-    // Nothing open is the correct answer, not an error: the surface simply has nothing to
-    // render, and renders nothing until a `popover.set` arrives.
     let Some(placed) = registry.open() else {
         return Ok(());
     };
@@ -501,9 +468,6 @@ fn place<R: Runtime>(app: &AppHandle<R>, rect: Option<Rect>) {
 
 #[cfg(target_os = "linux")]
 fn place_webview<R: Runtime>(surface: &tauri::Webview<R>, rect: Option<Rect>) {
-    // The container works in whole logical pixels (GTK allocations are integers), so the
-    // rect is rounded here rather than inside `aegis_layout` — that module stays free of
-    // floats and testable as plain integer geometry.
     let rect = rect.map(|r| {
         crate::aegis_layout::Rect::new(
             r.x.round() as i32,
@@ -515,12 +479,6 @@ fn place_webview<R: Runtime>(surface: &tauri::Webview<R>, rect: Option<Rect>) {
     let _ = surface.with_webview(move |pw| {
         use gtk::glib::Cast;
         let widget: gtk::Widget = pw.inner().clone().upcast();
-        // The container sizes every child from its ROLE, and re-resolves it against its own
-        // live allocation on every pass — so the surface is registered with the same entry
-        // point as the chrome and the tabs, and never with `move_`/`set_size_request`.
-        //
-        // `put` owns ORDERING (registration order is z-order on X11) and `set_role` owns
-        // GEOMETRY. That is why the surface is re-registered last on every layout pass.
         crate::aegis_container::register_surface(&widget, rect);
     });
 }
@@ -533,23 +491,10 @@ fn place_webview<R: Runtime>(_surface: &tauri::Webview<R>, _rect: Option<Rect>) 
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn place_webview<R: Runtime>(surface: &tauri::Webview<R>, rect: Option<Rect>) {
-    // Windows and macOS have no container to hand a role to: their content webviews are
-    // positioned with set_position/set_size, so the surface joins that same set. Closed is
-    // (0,0) size 0 plus hide, which is the convention `view.setContentVisible` already uses.
     let (x, y, w, h) = match rect {
         Some(r) => (r.x, r.y, r.width, r.height),
         None => (0.0, 0.0, 0.0, 0.0),
     };
-    // Windows needs PHYSICAL bounds, and the conversion happens HERE — exactly as
-    // `create_surface`'s comment above promises. Gotcha 17 in `src-tauri/AGENTS.md` records the
-    // measured failure: with logical child bounds at fractional DPI, WebView2's HIT region ends
-    // up far above the host window, so the child webview swallows clicks meant for the chrome
-    // (the favourites bar in the recorded case). `nav::spawn_tab` is the reference
-    // implementation. `Rect` is in CSS pixels, so multiplying by the scale is the right
-    // direction.
-    //
-    // The lookup is Windows-only, not just inside a `windows` arm: this function is compiled for
-    // macOS too, and a `let scale` macOS never reads is a `-D warnings` failure there.
     #[cfg(target_os = "windows")]
     let scale = surface.window().scale_factor().unwrap_or(1.0);
     #[cfg(target_os = "windows")]
@@ -566,8 +511,6 @@ fn place_webview<R: Runtime>(surface: &tauri::Webview<R>, rect: Option<Rect>) {
     let _ = surface.set_size(tauri::LogicalSize::new(w, h));
     #[cfg(target_os = "macos")]
     let _ = surface.set_position(tauri::LogicalPosition::new(x, y));
-    // `Webview` has `show`/`hide`, not `set_visible` — and `hide` rather than
-    // `set_visible(false)` is what `view.setContentVisible` already uses on these platforms.
     if rect.is_some() {
         let _ = surface.show();
     } else {

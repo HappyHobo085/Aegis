@@ -1,8 +1,3 @@
-// src/lib/commandPaletteData.ts
-//
-// Data-gathering module for the command palette.
-// Each function queries the relevant IPC source and returns fuzzy-searchable results.
-
 import { aegis } from './ipcClient';
 import { TAB_ORDER } from '../components/SettingsModal';
 import type { SettingsTab } from '../components/SettingsModal';
@@ -31,10 +26,6 @@ async function activeViewId(): Promise<number> {
   return tabs.activeId;
 }
 
-// ---------------------------------------------------------------------------
-// Tab results
-// ---------------------------------------------------------------------------
-
 export async function getTabResults(query: string): Promise<PaletteResult[]> {
   const state = await aegis.tabs.list();
   const results: PaletteResult[] = [];
@@ -57,10 +48,6 @@ export async function getTabResults(query: string): Promise<PaletteResult[]> {
   return results;
 }
 
-// ---------------------------------------------------------------------------
-// Bookmark results
-// ---------------------------------------------------------------------------
-
 export async function getBookmarkResults(query: string): Promise<PaletteResult[]> {
   const favs = await aegis.favorites.list();
   const results: PaletteResult[] = [];
@@ -81,10 +68,6 @@ export async function getBookmarkResults(query: string): Promise<PaletteResult[]
   }
   return results;
 }
-
-// ---------------------------------------------------------------------------
-// History results
-// ---------------------------------------------------------------------------
 
 export async function getHistoryResults(query: string): Promise<PaletteResult[]> {
   const entries = await aegis.history.list({ limit: 200 });
@@ -108,10 +91,6 @@ export async function getHistoryResults(query: string): Promise<PaletteResult[]>
   return results;
 }
 
-// ---------------------------------------------------------------------------
-// Action results (static, always available)
-// ---------------------------------------------------------------------------
-
 /// `viewId` is the ACTIVE tab, passed in rather than read from a module global because this
 /// file is deliberately pure (see the comment in App.tsx). The palette's ad-block action
 /// reads only the global `enabled` flag, but `adblock.getState` also reports the view's
@@ -120,7 +99,6 @@ export async function getHistoryResults(query: string): Promise<PaletteResult[]>
 /// caller.
 export function getActionResults(query: string, viewId: ViewId): PaletteResult[] {
   const actions: PaletteResult[] = [
-    // Tab actions
     {
       id: 'action.newTab',
       title: 'New tab',
@@ -138,7 +116,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '🕵️',
     },
 
-    // Navigation actions
     {
       id: 'action.back',
       title: 'Go back',
@@ -180,7 +157,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '🏠',
     },
 
-    // Zoom actions
     {
       id: 'action.zoomIn',
       title: 'Zoom in',
@@ -220,14 +196,12 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '💯',
     },
 
-    // Find
     {
       id: 'action.findInPage',
       title: 'Find in page',
       subtitle: 'Search for text on this page',
       category: 'actions',
       action: () => {
-        // Dispatch a keyboard event that App.tsx listens for (Ctrl+F)
         window.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }),
         );
@@ -235,7 +209,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '🔎',
     },
 
-    // Ad-block toggle
     {
       id: 'action.toggleAdblock',
       title: 'Toggle ad-block',
@@ -248,7 +221,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '🛡️',
     },
 
-    // Sidebar toggle
     {
       id: 'action.toggleSidebar',
       title: 'Toggle sidebar',
@@ -260,7 +232,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '📋',
     },
 
-    // Favorites bar toggle
     {
       id: 'action.toggleFavoritesBar',
       title: 'Toggle favorites bar',
@@ -272,10 +243,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
       icon: '⭐',
     },
 
-    // Open the sidebar on a SPECIFIC tab. `aegis:toggleSidebar` alone can only ever land on
-    // whatever tab the sidebar was last showing, and the shell's own default is 'saved' —
-    // so "I want History" was unreachable from the keyboard, and App's
-    // `setSidebarInitialTab` had no call site at all. This is the seam that reaches it.
     {
       id: 'action.openSidebarHistory',
       title: 'Open history',
@@ -302,10 +269,6 @@ export function getActionResults(query: string, viewId: ViewId): PaletteResult[]
     (a) => fuzzyMatch(query, a.title) !== null || fuzzyMatch(query, a.subtitle ?? '') !== null,
   );
 }
-
-// ---------------------------------------------------------------------------
-// Settings results (derived from SettingsModal TAB_ORDER)
-// ---------------------------------------------------------------------------
 
 const SETTINGS_LABELS: Record<SettingsTab, string> = {
   appearance: 'Appearance',

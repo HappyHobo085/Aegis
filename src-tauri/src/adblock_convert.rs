@@ -36,7 +36,6 @@ pub fn to_content_blocker_chunks(
     max_per_chunk: usize,
     allowlist: &[String],
 ) -> Result<Vec<String>, String> {
-    // `into_content_blocking` requires debug mode (it reads each rule's raw text).
     let mut set = FilterSet::new(true);
     for list in filter_lists {
         set.add_filter_list(list.to_string(), ParseOptions::default());
@@ -45,22 +44,6 @@ pub fn to_content_blocker_chunks(
         .into_content_blocking()
         .map_err(|_| "into_content_blocking failed".to_string())?;
     let exemptions = allowlist_exemptions(allowlist);
-    // Every chunk gets its own copy of the exemptions — and this is the whole subtlety of
-    // the feature, so it is worth being explicit about why.
-    //
-    // `adblock_webkit::install_on` loads EACH chunk as its own WebKit content filter
-    // (`aegis-{i}`), and WebKit's `ignore-previous-rules` reaches only rules in the SAME
-    // filter: "it is not possible to ignore the rules of an other extension; each
-    // extension is isolated from the others" (webkit.org/blog/3476). With ~78k bundled
-    // rules at 25k per chunk that is 4 filters, so a single exemption appended at the end
-    // of the rule list would land in the LAST filter alone — where it can only undo that
-    // filter's own rules, leaving the other ~53k still blocking an allowlisted site. The
-    // output would look completely correct and exempt almost nothing.
-    //
-    // So the exemptions are appended to the tail of every chunk: each copy undoes the block
-    // rules in its own filter plus every earlier one, since filters are added in order.
-    // The cost is a handful of extra rules per chunk (a few dozen bytes against a 25k-rule
-    // chunk, and WebKit's cap is ~50k), which is far cheaper than the feature being a no-op.
     let mut chunks = Vec::new();
     for chunk in rules.chunks(max_per_chunk.max(1)) {
         let mut owned = chunk.to_vec();
@@ -125,8 +108,6 @@ fn usable_if_domain(host: &str) -> Option<String> {
     if h.is_empty() {
         return None;
     }
-    // Hostname labels only: letters, digits, `-`, and the `.` separators. No `_`, no
-    // `:port`, no wildcard (the caller adds exactly one leading `*`), no path.
     if !h
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
@@ -170,9 +151,6 @@ mod tests {
 
     #[test]
     fn bundled_lists_convert_and_cover_trackers() {
-        // The Linux tier blocks page subresources via these converted content filters
-        // (NOT the engine), so prove EasyPrivacy's tracker rules survive conversion to
-        // WebKit JSON — a tracker EasyList alone would miss must appear in the output.
         let chunks = to_content_blocker_chunks(&crate::adblock_lists::ALL, 25_000, &[]).unwrap();
         assert!(
             !chunks.is_empty(),
@@ -198,37 +176,11 @@ mod tests {
             "expected several chunks, got {}",
             chunks.len()
         );
-        // each chunk is a valid JSON array
         for c in &chunks {
             assert!(c.starts_with('[') && c.ends_with(']'));
         }
     }
 
-    // ── WAVE 1 PROBE: the ad-block allowlist never reaches the declarative tier ────
-    //
-    // On Linux the *only* thing that blocks a page's subresources is these content
-    // filters — there is no request interception to fall back on. An allowlisted site
-    // is therefore still fully filtered, the opposite of what the toggle promises.
-    // The exemption mechanism already exists in the content-blocker format: an
-    // `ignore-previous-rules` action scoped by `if-domain`.
-    //
-    // WebKit's own docs are explicit that this reaches only rules in the SAME rule
-    // list ("it is not possible to ignore the rules of an other extension; each
-    // extension is isolated from the others"), and `adblock_webkit::install_on` loads
-    // each chunk as a SEPARATE filter — so the exception must be appended INSIDE the
-    // final chunk's array, not emitted as an extra chunk of its own.
-    //
-    // The assertion is keyed on `if-domain` + the allowlisted host, NOT on the mere
-    // presence of `ignore-previous-rules`: Brave's converter always appends a
-    // default `{"url-filter":".*","resource-type":["document"],"load-type":
-    // ["first-party"]}` exception so a top-level first-party navigation is never
-    // blocked. An earlier version of this probe asserted only on the action type and
-    // PASSED against the unfixed converter — vacuously, for that unrelated default.
-    //
-    // Written against the current signature on purpose so it compiles and FAILS today
-    // rather than failing to compile: the converter has no allowlist input at all,
-    // which is precisely the defect. The claim is the assertion; only the way it names
-    // the allowlisted case changes once that input exists.
     #[test]
     fn allowlisted_hosts_get_an_ignore_previous_rules_exception() {
         let chunks = to_content_blocker_chunks(
@@ -247,19 +199,11 @@ mod tests {
              first-party-document default, so asserting on that alone is vacuous.) \
              output: {all}"
         );
-        // The exemption must be scoped to the host AND its subdomains, since
-        // `adblock::host_allowlisted` treats allowlisting `example.com` as also covering
-        // `www.example.com` and the UI says so. A single `*host` entry is how the
-        // content-blocker format expresses that ("Add * in front to match domain and
-        // subdomains"), and it is the form Brave's own converter emits.
         assert!(
             all.contains("*trusted.example"),
             "the exemption must cover subdomains of an allowlisted host (star-prefixed \
              if-domain entry). output: {all}"
         );
-        // The host itself must still be a plain `*`-prefixed LABEL, not a bare
-        // `*example.com`-shaped wildcard that also swallows unrelated hosts, and the
-        // block rule must be untouched.
         assert!(
             all.contains("ads\\\\.example\\\\.com"),
             "the block rule must still be present alongside the exemption. output: {all}"
@@ -297,11 +241,6 @@ mod tests {
                 chunks.len()
             );
         }
-        // The exemption must be ADDED to each chunk, never substituted for its rules. A
-        // chunk holding only exception rules is legitimate and expected — Brave appends a
-        // default first-party-document exception, which can be the sole member of the final
-        // chunk — so the invariant is stated against the no-allowlist baseline: every chunk
-        // that blocks without the allowlist must still block with it.
         let baseline = to_content_blocker_chunks(&[&rules], 10, &[]).unwrap();
         assert_eq!(
             chunks.len(),
@@ -354,14 +293,14 @@ mod tests {
     #[test]
     fn unusable_allowlist_hosts_are_dropped_not_emitted() {
         for bad in [
-            "",                 // empty
-            "  ",               // whitespace
-            ".example.com",     // leading dot only -> normalises to example.com, OK
-            "ex ample.com",     // space
-            "example.com/ads",  // path
-            "exämple.com",      // non-ASCII (not punycode)
-            "example.com:8080", // port
-            "exa_mple.com",     // underscore
+            "",
+            "  ",
+            ".example.com",
+            "ex ample.com",
+            "example.com/ads",
+            "exämple.com",
+            "example.com:8080",
+            "exa_mple.com",
         ] {
             let chunks =
                 to_content_blocker_chunks(&["||ads.example.com^"], usize::MAX, &[bad.to_string()])

@@ -42,9 +42,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
   private val edgePx = 20f * density
   private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
   private val pullMaxPx = 140f * density
-  // Android's per-edge budget for system-gesture exclusion. A request LARGER than this is
-  // IGNORED, not clamped — so a full-height strip on a tall phone drops the request
-  // entirely (see updateGestureExclusion).
   private val exclusionBudgetPx = 200f * density
 
   private var mode = Mode.NONE
@@ -52,14 +49,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
   private var startY = 0f
   private var curX = 0f
   private var curY = 0f
-  // Pull-to-refresh latch, keyed by the OWNING TAB. The container is shared by every tab,
-  // and the gesture always runs on the active one — but a tab that switched away before
-  // its load finished never got the old single stopRefresh() (its onPageFinished was
-  // filtered out on activeTabId), which left the latch set for the rest of the process:
-  // onInterceptTouchEvent then refused every edge-swipe AND pull-to-refresh, mode stayed
-  // REFRESH, and drawSpinner's postInvalidateOnAnimation() spun at 60fps forever. There
-  // are now three ways out — this tab's onPageFinished, a tab switch (cancelRefresh), and
-  // the hard timeout in startRefresh for a load that never finishes at all.
   private var refreshing = false
   private var refreshTabId = -1
   /** The ONE pending hard timeout. Stored so a new refresh (or a release) can remove it: a bare
@@ -123,15 +112,12 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
         if (ev.pointerCount > 1 || refreshing) return false
         val dx = ev.x - startX
         val dy = ev.y - startY
-        // Left edge, drag right -> back.
         if (startX <= edgePx && dx > slop && dx > abs(dy) && host.gestureCanGoBack()) {
           mode = Mode.BACK; curX = ev.x; curY = ev.y; return true
         }
-        // Right edge, drag left -> forward.
         if (startX >= width - edgePx && -dx > slop && abs(dx) > abs(dy) && host.gestureCanGoForward()) {
           mode = Mode.FORWARD; curX = ev.x; curY = ev.y; return true
         }
-        // Pull to refresh: downward drag while the page is at the very top.
         if (dy > slop && dy > abs(dx) && host.gestureAtTop()) {
           mode = Mode.REFRESH; curX = ev.x; curY = ev.y; return true
         }
@@ -199,9 +185,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
     invalidate()
   }
 
-  // Draw the indicator AFTER the child WebViews so it isn't occluded by the active
-  // (opaque, MATCH_PARENT) tab WebView. A ViewGroup's onDraw() paints *behind* its
-  // children; dispatchDraw() after super.dispatchDraw() paints on top.
   override fun dispatchDraw(canvas: Canvas) {
     super.dispatchDraw(canvas)
     when (mode) {

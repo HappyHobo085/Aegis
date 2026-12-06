@@ -3,11 +3,10 @@ import { Plus, X, Globe, EyeOff } from 'lucide-react';
 import type { TabMeta, ViewId } from '../../shared/types';
 import { hostOf } from '../lib/url';
 
-// --- Conditional virtualization constants ---
 const OVERSCAN = 3;
 const VIRTUALIZATION_THRESHOLD = 50;
-const PINNED_EST_WIDTH = 38; // ~36px max-width + 2px gap
-const UNPINNED_EST_WIDTH = 142; // ~140px avg + 2px gap
+const PINNED_EST_WIDTH = 38;
+const UNPINNED_EST_WIDTH = 142;
 
 function estTabWidth(tab: TabMeta): number {
   return tab.pinned ? PINNED_EST_WIDTH : UNPINNED_EST_WIDTH;
@@ -43,16 +42,12 @@ export function TabStrip({
 }: TabStripProps) {
   const stripRef = useRef<HTMLDivElement | null>(null);
 
-  // Track the dragged tab id for the duration of a drag operation.
   const draggedTabIdRef = useRef<number | null>(null);
 
-  // --- Virtualization state ---
   const isVirtualized = tabs.length > VIRTUALIZATION_THRESHOLD;
   const [scrollLeft, setScrollLeft] = useState(0);
   const rafRef = useRef<number>(0);
 
-  // Precompute cumulative estimated positions for every tab.
-  // positions[i] = the pixel offset where tab i would start.
   const { positions, totalWidth } = useMemo(() => {
     if (!isVirtualized) return { positions: [] as number[], totalWidth: 0 };
     const pos = new Array<number>(tabs.length);
@@ -64,7 +59,6 @@ export function TabStrip({
     return { positions: pos, totalWidth: acc };
   }, [tabs, isVirtualized]);
 
-  // Derive the visible range from the current scroll offset.
   const { start, end } = useMemo(() => {
     if (!isVirtualized || positions.length === 0) {
       return { start: 0, end: tabs.length - 1 };
@@ -73,7 +67,7 @@ export function TabStrip({
     const viewLeft = scrollLeft;
     const viewRight = scrollLeft + (el?.clientWidth ?? 800);
 
-    let s = tabs.length; // sentinel: no visible tab yet
+    let s = tabs.length;
     let e = -1;
 
     for (let i = 0; i < tabs.length; i++) {
@@ -84,14 +78,12 @@ export function TabStrip({
       }
     }
 
-    // Clamp with overscan
     s = Math.max(0, s - OVERSCAN);
     e = Math.min(tabs.length - 1, (e < 0 ? 0 : e) + OVERSCAN);
 
     return { start: s, end: e };
   }, [scrollLeft, isVirtualized, positions, tabs]);
 
-  // RAF-debounced scroll handler
   const onScroll = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
@@ -99,7 +91,6 @@ export function TabStrip({
     });
   }, []);
 
-  // Attach scroll listener only in virtualized mode; sync initial scrollLeft
   useEffect(() => {
     const el = stripRef.current;
     if (!el || !isVirtualized) return;
@@ -111,15 +102,6 @@ export function TabStrip({
     };
   }, [onScroll, isVirtualized]);
 
-  // Roving-tabindex keyboard nav: arrows move focus between tabs, Enter/Space
-  // activates, Delete/Backspace closes. (The strip was pointer-only before.)
-  //
-  // `index` is ABSOLUTE (into `tabs`), but the DOM only holds the virtualized window
-  // `tabs.slice(start, end + 1)` once `tabs.length > VIRTUALIZATION_THRESHOLD`. Wrapping over
-  // the DOM length therefore jumped to a wrong tab (e.g. ArrowRight on the first rendered tab
-  // computed `n+1 % windowLength`, which can land back on the same tab, and End jumped into the
-  // middle of the window instead of the last tab). Wrap over the FULL list, then resolve the
-  // absolute index to a rendered node by its `data-tab-index`.
   const focusTabAt = (index: number): void => {
     const strip = stripRef.current;
     if (!strip || tabs.length === 0) return;
@@ -129,8 +111,6 @@ export function TabStrip({
       el.focus();
       return;
     }
-    // The target is outside the rendered window — scroll it into view. The window is derived
-    // from scrollLeft, so scrolling re-renders and then the node exists.
     const px = positions[clamped];
     if (px !== undefined) {
       strip.scrollTo({ left: Math.max(0, px - strip.clientWidth / 2), behavior: 'auto' });
@@ -169,15 +149,12 @@ export function TabStrip({
     }
   };
 
-  // Shared tab-node renderer (used by both paths).
   const renderTabNode = (t: TabMeta, index: number) => {
     const title = labelFor(t);
     const isActive = t.id === activeId;
     return (
       <div
         key={t.id}
-        // Absolute index into `tabs` — `focusTabAt` uses it to map keyboard nav onto the
-        // virtualized window (the DOM only holds tabs.slice(start, end + 1)).
         data-tab-index={index}
         role="tab"
         aria-selected={isActive}
@@ -211,7 +188,6 @@ export function TabStrip({
           draggedTabIdRef.current = null;
           if (!dragged || dragged === t.id) return;
 
-          // Reorder: move the dragged tab to just before the drop target.
           const order = tabs.map((x) => x.id).filter((id) => id !== dragged);
           const at = order.indexOf(t.id);
           order.splice(at, 0, dragged);
@@ -259,7 +235,6 @@ export function TabStrip({
     );
   };
 
-  // New-tab buttons (always rendered at the end).
   const newTabButtons = (
     <>
       <button
@@ -283,14 +258,12 @@ export function TabStrip({
     </>
   );
 
-  // --- Virtualized padding (used only when isVirtualized is true) ---
   const leftPad = isVirtualized ? (positions[start] ?? 0) : 0;
   const rightPad = isVirtualized
     ? totalWidth -
       (positions[end] !== undefined ? positions[end] + estTabWidth(tabs[end]) : totalWidth)
     : 0;
 
-  // --- Non-virtualized: render all tabs (unchanged behavior for <=50 tabs) ---
   const tabStripNode = !isVirtualized ? (
     <div className="tabstrip" role="tablist" aria-label="Open tabs" ref={stripRef}>
       {tabs.map((t, index) => renderTabNode(t, index))}

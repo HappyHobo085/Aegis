@@ -1,7 +1,3 @@
-// Find-in-page dispatcher (PLACE 2). Routes `find.*` channels to per-platform
-// native find implementations. Returns `None` for non-find channels.
-// Real implementations: Task 6 (Linux), Task 7 (Windows), Task 8 (macOS).
-
 use serde_json::Value;
 #[cfg(any(windows, test))]
 use std::collections::HashMap;
@@ -85,7 +81,7 @@ pub(crate) fn forget_query_on_close(id: u32) {
 
 /// Returns true iff `channel` is one of the four find channels.
 /// AppHandle-free so it can be unit-tested directly.
-#[allow(dead_code)] // pub fn called from platform find modules — lib-crate analysis can't trace cross-platform dispatch
+#[allow(dead_code)]
 pub fn is_find_channel(channel: &str) -> bool {
     matches!(
         channel,
@@ -112,8 +108,6 @@ pub fn dispatch<R: Runtime>(
     channel: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
-    // Resolve the target tab id (default = active), mirroring the pattern in nav::dispatch
-    // (nav.rs lines 468-472: try_state::<Tabs>().map(active_id).unwrap_or(1)).
     let id = payload
         .get("viewId")
         .and_then(Value::as_u64)
@@ -135,10 +129,6 @@ pub fn dispatch<R: Runtime>(
                 .get("caseSensitive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            // The platform call's own answer, not a hardcoded `Ok(Value::Null)`: on a
-            // platform with no native find it is the refusal, and the `?` here is safe
-            // because `res` is a `Result` (unlike `downloads::dispatch`, whose `Option`
-            // outer layer would swallow it into "channel unhandled").
             start(app, id, &q, cs).map(|()| Value::Null)
         }
         "find.next" => next(app, id).map(|()| Value::Null),
@@ -151,9 +141,6 @@ pub fn dispatch<R: Runtime>(
 
 /// Emit a find.state snapshot to the chrome (dotted name; emit_event rewrites .→:).
 /// Called by Tasks 6-8 platform modules once native find delivers match counts.
-// Linux: find_linux (Task 6). Windows: find_win (Task 7). macOS: find_mac (Task 8).
-// Android: find is handled natively in Kotlin (no Rust caller), so dead_code is
-// expected there; suppress it only on android, not on the three desktop targets.
 ///
 /// # Contract: every emit must carry the LIVE query
 ///
@@ -206,18 +193,6 @@ const NATIVE_FIND: bool = cfg!(any(
 /// when no highlight would ever appear and no error was raised anywhere.
 const NO_NATIVE_FIND: &str = "In-page find is not available on this platform.";
 
-// A test-only override for the "this platform has a native find" answer, so the four
-// dispatch arms' REFUSAL path is reachable from a Linux test run.
-//
-// Why this exists: `NATIVE_FIND` is a `const`, and a Linux host always has
-// `find_linux`, so without an override every arm can only ever answer `Ok` here — a
-// probe that made the arms throw the platform answer away produced no red test on the
-// arm wiring at all. Testing `refuse_without_native` directly did not close that gap,
-// because the thing that must not lie is the ARM.
-//
-// Thread-local for the same reasons as `downloads::TEST_OPENER`: the crate's tests run
-// in parallel threads, and `test_support::with_tmp_app` already holds
-// `test_support::LOCK`, so a global lock here would deadlock rather than serialise.
 #[cfg(test)]
 std::thread_local! {
     static TEST_NATIVE_FIND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -257,9 +232,6 @@ fn refuse_without_native(native: bool) -> Result<(), String> {
     }
 }
 
-// Platform dispatch: each is a thin cfg-routed call into the per-platform module.
-// Each returns the refusal above rather than `()` so an unimplemented platform cannot
-// report a find session it never started — see `NO_NATIVE_FIND`.
 fn start<R: Runtime>(
     app: &AppHandle<R>,
     id: u32,
@@ -272,7 +244,6 @@ fn start<R: Runtime>(
     crate::find_win::start(app, id, query, case_sensitive);
     #[cfg(target_os = "macos")]
     crate::find_mac::start(app, id, query, case_sensitive);
-    // Suppress "unused" warnings on platforms where cfg blocks don't expand.
     let _ = (app, id, query, case_sensitive);
     refuse_without_native(native_find())
 }

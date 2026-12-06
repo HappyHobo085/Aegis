@@ -120,8 +120,6 @@ fn cancelled<R: Runtime>(app: &AppHandle<R>, gen: u64) -> bool {
     g.generation != gen || !g.enabled
 }
 
-// A durable "user disabled sync" marker so disable() sticks across restarts (the seed may
-// remain in the keychain when not forgotten, but boot must NOT auto-re-enable).
 fn disabled_flag_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     app.path()
         .app_data_dir()
@@ -158,8 +156,6 @@ fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
         "enabled": g.enabled,
         "status": g.status.as_str(),
         "serverUrl": crate::settings::sync_server_url(app),
-        // The core's own view of the `syncAllowInsecure` waiver, so the UI can report the
-        // decision that is actually in force rather than echoing the checkbox back.
         "allowInsecure": crate::settings::sync_allow_insecure(app),
         "lastSyncMs": g.last_sync_ms,
         "lastError": g.last_error,
@@ -174,8 +170,6 @@ fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
 fn emit_state<R: Runtime>(app: &AppHandle<R>) {
     crate::emit_event(app, "sync.state", state_json(app));
 }
-
-// --- wire (ciphertext) record <-> local record. The testable crypto seam. ---
 
 /// Seal a local record into a wire record `{uuid, hlc, deleted, nonce, ct}` — cleartext
 /// uuid/hlc/deleted (so the server can key/order without decrypting) + the sealed record.
@@ -215,34 +209,10 @@ pub(crate) fn open_wire(data_key: &[u8; 32], ns: &str, w: &Value) -> Result<Valu
         .and_then(Value::as_str)
         .and_then(unhex)
         .ok_or("wire bad ct")?;
-    // The recovered plaintext is user data (history titles, favorite URLs, vault records). Wrap
-    // it in `Zeroizing` so the buffer is wiped as soon as this function returns instead of being
-    // left on the freed heap — the sync root path already does this.
     let pt = crypto::open(data_key, &nonce, &ct, ns, uuid, &hlc.bytes())?;
     let pt = zeroize::Zeroizing::new(pt);
-    // Defence in depth, and PROVABLY NOT NEEDED TODAY: this parses into a `Value`, not a typed
-    // struct, so a serde *type* error is impossible here — and the only failures left are syntax
-    // errors, whose messages are content-free by design. The vault's `open_kind` is the real
-    // leak (it deserialises into `Cred`), and that is where the `Display` change was
-    // load-bearing. Kept anyway, because the failure it forecloses is a plausible refactor —
-    // parsing this into a typed record — and because the error reaches stderr via the pull
-    // loop's `eprintln!` while the buffer it came from is decrypted user data.
     let mut rec: Value =
         serde_json::from_slice(&pt).map_err(|e| crate::crypto::redact_json_error(&e))?;
-    // Adopt the server's ORDERING stamp. `hlc` is AEAD-bound (see `crypto::aad_for`), so the
-    // server must never rewrite it — when it needs to break a cross-record HLC tie it records
-    // the bump in a separate `ord` field and leaves `hlc` byte-identical. We take `ord` as the
-    // record's HLC so our merge and our HLC clock agree with the server's total order instead of
-    // re-deriving an arbitrary local tie-break. The AAD check above is unaffected: it ran against
-    // the wire `hlc`, exactly as sent. Safe to repeat — the next push seals with whatever we
-    // adopted, and the server echoes that same value back as `hlc`.
-    //
-    // BUT `ord` is the one field the server AUTHORS instead of relaying, so the AEAD check does
-    // not cover it and it needs its own bound: adopted blind, `ord.wall_ms = i64::MAX` is a
-    // namespace-wide permanent poison (no later local edit can ever dominate it, on any device).
-    // `ord_is_adoptable` requires a well-formed HLC no further ahead than the same
-    // `MAX_REMOTE_SKEW_MS` window the receive path already trusts; a refused `ord` falls back to
-    // the wire `hlc`, which IS authenticated, so the cost is a lost tie-break and nothing else.
     if let Some(ord) = w
         .get("ord")
         .filter(|o| !o.is_null())
@@ -256,8 +226,6 @@ pub(crate) fn open_wire(data_key: &[u8; 32], ns: &str, w: &Value) -> Result<Valu
     }
     Ok(rec)
 }
-
-// --- HTTP (reqwest blocking on a dedicated thread, per the subs.rs pattern) ---
 
 /// Background sync/registration HTTP timeout (these run off the UI thread, so generous).
 const SYNC_TIMEOUT_SECS: u64 = 30;
@@ -306,9 +274,6 @@ fn read_body_capped<R: Read>(reader: &mut R) -> Result<String, String> {
             "the sync server's response is larger than the {MAX_RESPONSE_BYTES}-byte limit"
         ));
     }
-    // `from_utf8_lossy`, not `String::from_utf8(..).unwrap_or_default()`: the old
-    // `resp.text().unwrap_or_default()` turned a decode failure into an EMPTY body, which
-    // then parsed as "no records" — a server could hide a real change set that way.
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
 
@@ -395,13 +360,6 @@ fn http_with(
     let status = resp.status();
     let text = read_body_capped(&mut resp)?;
     if !status.is_success() {
-        // A 429 is the ONE failure the client can do something useful about: the server is
-        // rate-limiting this device, and the lockout is a sliding window that only clears as
-        // the tokens already issued expire (`sync_auth::DEFAULT_TTL_MS`). Retrying sooner just
-        // re-enters the window, so it gets a recognisable prefix and drives an exponential
-        // backoff in `nudge`. Every other status is genuinely indistinguishable to us, so it
-        // keeps the plain form. Tagged (not merely formatted) so `is_rate_limit_error` cannot
-        // match on a server's own body text by accident.
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(format!("{RATE_LIMIT_ERR_PREFIX} ({text})"));
         }
@@ -445,9 +403,6 @@ pub(crate) fn is_rate_limit_error(e: &str) -> bool {
 /// has expired and the map has necessarily been swept.
 pub(crate) fn rate_limit_backoff(consecutive: u32) -> Duration {
     const BASE_SECS: u64 = 30;
-    // Cap the shift at 32 so a client left rate-limited for a very long time cannot overflow the
-    // shift into nonsense; the `min` then saturates it at the TTL, which is the right answer
-    // anyway because waiting longer than the TTL can never help.
     let shift = consecutive.saturating_sub(1).min(32);
     let secs = BASE_SECS
         .saturating_mul(1u64 << shift)
@@ -487,7 +442,6 @@ fn auth_header(
 
 /// One sync pass: per namespace pull→merge→push. Runs on the caller's (background) thread.
 fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
-    // Snapshot what we need under the lock (clone the root; the clone zeroizes on drop).
     let (root, account_id, device_seed) = {
         let st = app.state::<SyncState>();
         let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -505,10 +459,8 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
     }
     let base = validated_base_for(app, &server)?;
 
-    // Clone app handle for use in threads (we'll clone it further inside each closure)
     let app_clone = app.clone();
 
-    // Define the three sync operations - clone values separately for each closure
     let array_stores_op = {
         let root = root.clone();
         let account_id = account_id.clone();
@@ -516,14 +468,9 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         let base = base.clone();
         let app_clone = app_clone.clone();
         move || -> Result<Vec<(String, Vec<String>)>, String> {
-            let app = app_clone.clone(); // Clone the app handle for this thread
+            let app = app_clone.clone();
 
             let mut changed_arrays = Vec::new();
-            // Per-namespace tolerance. This loop used `?`, so the FIRST failure
-            // stranded every namespace after it: one 413 on `favorites` meant
-            // `allowlist` (which drives the ad-block engine) and `saved` silently
-            // stopped syncing too. The outer `sync_once` handler already isolates
-            // namespaces this way; this intra-thread loop did not.
             let mut first_err: Option<String> = None;
             for &ns in sync_stores::SYNCABLE {
                 let dk = crypto::data_key(&root, ns);
@@ -547,9 +494,6 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
                     }
                 }
             }
-            // A partial sync is far better than none, so only surface an error
-            // when NOTHING synced — otherwise the caller would report the whole
-            // pass as failed and the successful namespaces' changes would be lost.
             if changed_arrays.is_empty() {
                 return Err(first_err.unwrap_or_else(|| "no namespaces synced".into()));
             }
@@ -564,7 +508,7 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         let base = base.clone();
         let app_clone = app_clone.clone();
         move || -> Result<(String, Vec<String>), String> {
-            let app = app_clone.clone(); // Clone the app handle for this thread
+            let app = app_clone.clone();
 
             let dk = crypto::data_key(&root, "settings");
             let changed = sync_ns(
@@ -589,7 +533,7 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         let base = base.clone();
         let app_clone = app_clone.clone();
         move || -> Result<(String, Vec<String>), String> {
-            let app = app_clone.clone(); // Clone the app handle for this thread
+            let app = app_clone.clone();
 
             let dk = crypto::data_key(&root, "customFilters");
             let changed = sync_ns(
@@ -617,11 +561,6 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         }
     };
 
-    // The vault is a FOURTH, independent operation, and deliberately not one of the array
-    // stores: its records are sealed under a master-password key, so the generic
-    // pull→merge→push shape does not apply (see `sync_vault`'s module docs). It also runs even
-    // when the vault is locked, because the salt-publication half of the handshake must still
-    // reach the account for a device that is waiting to adopt it.
     let vault_op = {
         let root = root.clone();
         let account_id = account_id.clone();
@@ -634,13 +573,11 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         }
     };
 
-    // Execute the four operations in parallel
     let array_handles = std::thread::spawn(array_stores_op);
     let settings_handle = std::thread::spawn(settings_op);
     let custom_filters_handle = std::thread::spawn(custom_filters_op);
     let vault_handle = std::thread::spawn(vault_op);
 
-    // Collect results
     let array_results = array_handles
         .join()
         .map_err(|_| "Array stores thread panicked".to_string())?;
@@ -654,13 +591,6 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         .join()
         .map_err(|_| "Vault thread panicked".to_string())?;
 
-    // Emit changed events.
-    //
-    // Every merge thread has ALREADY run and written its store by this point, so a failure in
-    // one of them must not suppress the events for the others — the renderer would otherwise
-    // keep showing pre-merge data for stores that were in fact updated, with no way to notice.
-    // Emit whatever succeeded, then surface the first error (if any) so the caller still learns
-    // that this pass was incomplete.
     let mut first_err: Option<String> = None;
 
     match array_results {
@@ -681,11 +611,6 @@ fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
         Err(e) if first_err.is_none() => first_err = Some(e),
         Err(_) => {}
     }
-    // The vault reports `(changed, quarantined)`. Quarantined records are ones a peer sent that
-    // did not authenticate under this device's vault key — they are dropped, never written, and
-    // logged by `vault::merge_remote`. Surfacing the count as an event (rather than an error) is
-    // deliberate: an unauthenticated write is a rejected attack, not a sync failure, and the
-    // user's other namespaces must not be reported as failed because of it.
     match vault_result {
         Ok((changed, quarantined)) => {
             if !changed.is_empty() {
@@ -776,9 +701,6 @@ pub(crate) fn pull_url(base: &str, ns: &str, cursor: Option<&str>) -> String {
     let Some(c) = cursor else {
         return format!("{base}/v1/records?ns={ns}");
     };
-    // `form_urlencoded` rather than a hand-rolled `replace('&', "%26")`: a cursor is
-    // server-supplied, so it can contain `&`, `#`, `+` or `%`, and getting any of them wrong
-    // either truncates the query or silently re-encodes to a DIFFERENT cursor value.
     let enc = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("cursor", c)
         .finish();
@@ -856,9 +778,6 @@ impl Held {
             return;
         };
         let stamp = (hlc.wall_ms, hlc.counter);
-        // The server answers at most one record per uuid, so this only fires against a server
-        // that broke its own contract. Keeping the HIGHER stamp is the direction that costs one
-        // redundant upload rather than losing one.
         self.by_uuid
             .entry(uuid.to_string())
             .and_modify(|cur| *cur = (*cur).max(stamp))
@@ -895,13 +814,9 @@ pub(crate) fn push_is_redundant(held: &Held, local: &[Value]) -> bool {
     }
     local.iter().all(|r| {
         let Some(uuid) = r.get("uuid").and_then(Value::as_str) else {
-            // A record we cannot even NAME is not one we can assume the server has.
             return false;
         };
         let Some(hlc) = crate::sync_envelope::from_value(r) else {
-            // Likewise for one we cannot DATE. `from_value` fails on a missing field and on a
-            // counter serde refuses to range-check, so this arm is reachable from a hand-edited
-            // store or a restored bundle, not only from a hypothetical.
             return false;
         };
         held.by_uuid
@@ -910,15 +825,6 @@ pub(crate) fn push_is_redundant(held: &Held, local: &[Value]) -> bool {
     })
 }
 
-// The nine parameters are genuinely independent (transport base, namespace, its derived
-// key, the two auth inputs, the cancellation generation, and the two store seams) and
-// every one is threaded straight into a helper that takes it alone. Bundling them into
-// a context struct would move the arity problem rather than solve it while making the
-// single call site harder to read. Clippy's 7-arg default is a style rule, not a
-// correctness one, and CI runs `-D warnings`, so the lint is allowed explicitly here
-// rather than left to fail the build.
-// `read_local`/`merge` are the store seams: they let the array stores and the vault share
-// this transport without either knowing about the other's storage.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_ns<R: Runtime>(
     app: &AppHandle<R>,
@@ -931,20 +837,9 @@ pub(crate) fn sync_ns<R: Runtime>(
     read_local: impl Fn() -> Vec<Value>,
     merge: impl Fn(&[Value]) -> Result<Vec<String>, String>,
 ) -> Result<Vec<String>, String> {
-    // Page through the namespace. The server caps one response at MAX_RESPONSE_RECORDS and hands
-    // back a `next` cursor when there is more, so a namespace larger than that cap is only fully
-    // pullable by following it. The bound is what stops a server that always answers with a
-    // cursor from spinning us forever; see MAX_PULL_PAGES.
     let mut decrypted: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
-    // `served` counts what the SERVER returned and `decrypted.len()` what we could actually open,
-    // so the two "nothing to do" shapes stay distinguishable: an empty namespace and a namespace
-    // in which nothing opens both used to look like "nothing changed".
     let mut served: usize = 0;
-    // What the server is holding for this namespace, read off the wire records it just sent
-    // back. Collected here, in the one place that has both the wire form and the verdict on
-    // whether it opens, because `push_is_redundant` below needs the server's view of the world
-    // and the pull is the only thing in this pass that has one.
     let mut held = Held::default();
     let signer = RequestSigner {
         base,
@@ -952,10 +847,6 @@ pub(crate) fn sync_ns<R: Runtime>(
         device_seed,
     };
     for page_no in 0..MAX_PULL_PAGES {
-        // A fresh token (fresh nonce) per HTTP request: the server enforces single-use nonces for
-        // replay defense (sync-server `verify_auth`), so reusing one token across the GETs (or
-        // the POSTs) below would get the later request rejected. Minting is cheap (one Ed25519
-        // sign).
         let pulled = http(
             "GET",
             pull_url(base, ns, cursor.as_deref()),
@@ -968,9 +859,6 @@ pub(crate) fn sync_ns<R: Runtime>(
             for w in arr {
                 match open_wire(data_key, ns, w) {
                     Ok(rec) => {
-                        // AFTER the open, and only on this arm: the wire record's own `hlc` is
-                        // what the server stored, and it is authenticated precisely because
-                        // `open_wire` verified it as AEAD associated data.
                         held.see(w);
                         decrypted.push(rec)
                     }
@@ -989,28 +877,13 @@ pub(crate) fn sync_ns<R: Runtime>(
             );
         }
     }
-    // BEFORE the merge and, critically, before the push below. This used to return `Ok(())`
-    // indistinguishably from an empty namespace, so the engine cleared the namespace's dirty flag
-    // and the UI showed a clean sync while nothing was readable — and then the push sealed the
-    // local records under a key that does not open them, leaving the namespace unreadable on
-    // every device. See `pull_verdict` for why a PARTIAL failure is still tolerated.
     pull_verdict(ns, served, decrypted.len())?;
-    // A merge that could not persist is a FAILED pass: nothing below may push, GC or report
-    // the namespace as synced on top of rows that never reached disk.
     let changed = merge(&decrypted)?;
-    // Re-check immediately before the push: a `sync.disable` during the pull must not be
-    // followed by an upload the user explicitly asked us to stop. The merge above is local
-    // and already durable, so returning here loses nothing that wasn't already saved.
     if cancelled(app, gen) {
         return Ok(changed);
     }
     let local = read_local();
     if push_is_redundant(&held, &local) {
-        // The pull above already proved the server holds every record in `local` at this stamp
-        // or newer, so re-sealing and re-uploading the namespace could not change a single row
-        // there. Paying for it anyway means every idle device re-uploads its whole namespace —
-        // a few hundred KB of AEAD ciphertext per store — once per `syncIntervalSec`, forever,
-        // on a link that may be metered, for a result the server would discard.
         eprintln!(
             "[aegis-sync] {ns}: nothing to push, the server already holds all {} record(s)",
             local.len()
@@ -1023,7 +896,6 @@ pub(crate) fn sync_ns<R: Runtime>(
                 Err(e) => eprintln!("[aegis-sync] skip unsealable {ns} record: {e}"),
             }
         }
-        // Chunk the push — see `push_batches` for why the 413 cliff was permanent.
         let batches = push_batches(&wire);
         for (i, batch) in batches.iter().enumerate() {
             if cancelled(app, gen) {
@@ -1039,16 +911,6 @@ pub(crate) fn sync_ns<R: Runtime>(
             .map_err(|e| format!("{ns}: push batch {}/{} failed: {e}", i + 1, batches.len()))?;
         }
     }
-    // Reap tombstones that are older than the GC horizon. This is the ONLY safe place to do
-    // it, and the placement is the whole point: the pull's `merge` above has already landed
-    // durably, and the server has demonstrably seen every tombstone still sitting locally —
-    // either because every push batch above returned `Ok` (the `?` would have bailed out
-    // otherwise) or because the push was skipped by `push_is_redundant`, whose whole claim is
-    // that the server holds each of those records at this stamp or newer. Run it on the pull
-    // path instead and a namespace whose PUSH failed would have its fresh, never-uploaded
-    // delete silently discarded — losing the delete permanently and letting the record reappear
-    // from a peer. Scoped to the array stores, which are the ones whose tombstones ride
-    // `merge_into`; the settings/vault projections have their own lifecycle.
     if sync_stores::SYNCABLE.contains(&ns) {
         let reaped = sync_stores::gc_tombstones(app, ns, crate::jsonstore::now_ms());
         if reaped > 0 {
@@ -1074,8 +936,6 @@ fn register_device<R: Runtime>(
     if server.trim().is_empty() {
         return Ok(false);
     }
-    // Best-effort: a URL that fails validation skips device registration rather than
-    // sending the device token in the clear. The sync pass surfaces the error to the user.
     let base = match validated_base_for(app, &server) {
         Ok(b) => b,
         Err(e) => {
@@ -1094,8 +954,6 @@ fn register_device<R: Runtime>(
         device_seed,
     };
     let label = format!("{} device", std::env::consts::OS);
-    // The server's `AEGIS_SYNC_REGISTRATION_SECRET` (D1), needed only to create a NEW account.
-    // Sent only when the user supplied one, and never stored: it is a one-time setup input.
     let headers: Vec<(&'static str, String)> = registration_code
         .map(str::trim)
         .filter(|c| !c.is_empty())
@@ -1112,8 +970,6 @@ fn register_device<R: Runtime>(
         })),
         SYNC_TIMEOUT_SECS,
     )?;
-    // `pending: true` = this device asked to join an EXISTING account and is waiting for the
-    // owner device to approve it (D2). Absent on an older server, which registers immediately.
     Ok(reply
         .get("pending")
         .and_then(Value::as_bool)
@@ -1161,12 +1017,7 @@ fn enable_with_root<R: Runtime>(
     passphrase: Option<&str>,
     registration_code: Option<String>,
 ) {
-    set_disabled_flag(app, false); // re-enabling clears any prior durable "disabled" marker
-                                   // A NEW install needs a random per-install salt, and there is no safe constant to
-                                   // substitute for it (see `sync_keystore::fresh_salt`): a zero salt derives one signing
-                                   // key every install of every account shares, which is precisely what `removeDevice`
-                                   // cannot then revoke. So an RNG failure REFUSES to enable sync and says why, rather than
-                                   // registering a device whose identity is already someone else's.
+    set_disabled_flag(app, false);
     let salt = match sync_keystore::device_local_salt(app) {
         Ok(salt) => salt,
         Err(e) => {
@@ -1190,7 +1041,7 @@ fn enable_with_root<R: Runtime>(
         let st = app.state::<SyncState>();
         let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
         g.root = Some(root.clone());
-        g.device_seed = Some(device_seed.clone()); // already Zeroizing (crypto::device_signing_seed)
+        g.device_seed = Some(device_seed.clone());
         g.enabled = true;
         g.account_id = account_id.clone();
         g.device_id = device_id.clone();
@@ -1214,9 +1065,6 @@ fn enable_with_root<R: Runtime>(
             registration_code.as_deref(),
         );
         note_registration(&app_bg, &registered);
-        // Kick off an initial sync if a server is configured — but not into a refusal: a
-        // device the server refused or is holding for approval can only be answered 403, which
-        // would overwrite the explanation `note_registration` just recorded.
         if sync_after_registration(&registered) {
             nudge(&app_bg);
         }
@@ -1255,8 +1103,6 @@ pub fn nudge<R: Runtime>(app: &AppHandle<R>) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        // Panic-safe: a panic in sync_once must reset status to Error, not leave it stuck
-        // on "syncing" forever (SyncState's lock isn't held across sync_once, so no poison).
         let result =
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_once(&app, gen))) {
                 Ok(r) => r,
@@ -1264,8 +1110,6 @@ pub fn nudge<R: Runtime>(app: &AppHandle<R>) {
             };
         let st = app.state::<SyncState>();
         let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
-        // A disable/enable that landed while this pass was in flight owns the status now —
-        // don't stomp `Disabled` (or a fresh `Syncing`) with this pass's outcome.
         if g.generation != gen {
             drop(g);
             emit_state(&app);
@@ -1276,19 +1120,13 @@ pub fn nudge<R: Runtime>(app: &AppHandle<R>) {
                 g.status = Status::Idle;
                 g.last_sync_ms = crate::jsonstore::now_ms();
                 g.last_error.clear();
-                // A pass the server accepted means the owner has approved this device.
                 g.pending_approval = false;
-                // The server is answering again, so whatever window it was enforcing has cleared.
-                // Forgetting the counter is what makes the next rate-limit start from the short
-                // end of the curve again instead of inheriting an hours-old streak.
                 g.rate_limit_until_ms = 0;
                 g.consecutive_rate_limits = 0;
             }
             Err(e) => {
                 g.status = Status::Error;
                 if is_rate_limit_error(&e) {
-                    // Bump BEFORE computing, so the first refusal waits the base delay rather
-                    // than the doubled one.
                     g.consecutive_rate_limits = g.consecutive_rate_limits.saturating_add(1);
                     let wait = rate_limit_backoff(g.consecutive_rate_limits);
                     g.rate_limit_until_ms = crate::jsonstore::now_ms()
@@ -1352,13 +1190,9 @@ const PERIODIC_OFF_POLL_SECS: u64 = 30;
 /// At boot: spawn the periodic background sync, then (unless the user durably disabled
 /// sync) auto-unlock from the OS keychain and enable.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
-    // Low-frequency periodic sync so peers converge even without local edits. A no-op while
-    // disabled; debounced by the Syncing guard. One thread for the process lifetime.
     {
         let app = app.clone();
         std::thread::spawn(move || loop {
-            // Read the backoff under the lock here, not the configured interval alone, so a
-            // 429 seen by any pass (periodic or user-initiated) actually delays the next one.
             let rate_limit_until_ms = {
                 let st = app.state::<SyncState>();
                 let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -1373,21 +1207,16 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                     std::thread::sleep(d);
                     nudge(&app);
                 }
-                // Periodic sync is switched off. Park instead of passing — but keep reading the
-                // setting so switching it back on resumes without a restart.
                 None => std::thread::sleep(Duration::from_secs(PERIODIC_OFF_POLL_SECS)),
             }
         });
     }
-    // Respect a durable disable (the seed may still be in the keychain if not forgotten).
     if is_disabled_flag(app) {
         return;
     }
     if !sync_keystore::has_stored_root(app) {
         return;
     }
-    // Passphrase-backed vaults can't auto-unlock at boot (no passphrase yet) — they unlock
-    // when the user provides it. The keychain path returns the root here.
     if let Some(root) = sync_keystore::load_root(app, None) {
         enable_with_root(app, root, None, None);
     }
@@ -1425,11 +1254,6 @@ fn validated_base(raw: &str, allow_insecure: bool) -> Result<String, String> {
         return Ok(base.to_string());
     }
     if lower.starts_with("http://") {
-        // The host is read from the SAME parser reqwest connects with (the WHATWG `url` crate),
-        // never from a hand-rolled split. The old split took the authority after the last `@`,
-        // but WHATWG treats `\` as a path separator in http(s) URLs, so
-        // `http://evil.com\@127.0.0.1` passed as loopback and then sent the device token in
-        // cleartext to `evil.com`. A URL that does not parse is refused.
         let is_loopback = match url::Url::parse(base).ok().as_ref().and_then(url::Url::host) {
             Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -1465,8 +1289,6 @@ fn healthz_url(raw: &str, allow_insecure: bool) -> Option<String> {
 fn test_connection<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Value {
     let allow_insecure = crate::settings::sync_allow_insecure(app);
     let Some(target) = healthz_url(raw_url, allow_insecure) else {
-        // Distinguish "you left it blank" from "that URL would send your device token in
-        // the clear", so the user learns *why* rather than just seeing a failed probe.
         return match validated_base(raw_url, allow_insecure) {
             Err(e) => json!({ "ok": false, "error": e }),
             Ok(_) => json!({ "ok": false, "error": "Enter a server URL first" }),
@@ -1527,7 +1349,6 @@ pub fn dispatch<R: Runtime>(
                 .and_then(Value::as_str)
                 .map(String::from);
             unlock_with_root(app, root, passphrase, registration_code(payload));
-            // Show-once: the phrase is returned here and never retrievable without confirm.
             Some(Ok(json!({ "recoveryPhrase": phrase })))
         }
 
@@ -1566,11 +1387,11 @@ pub fn dispatch<R: Runtime>(
                 .get("forget")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            set_disabled_flag(app, true); // durable: don't auto-re-enable on next boot
+            set_disabled_flag(app, true);
             {
                 let st = app.state::<SyncState>();
                 let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
-                g.root = None; // dropped → zeroized
+                g.root = None;
                 g.device_seed = None;
                 g.enabled = false;
                 g.status = Status::Disabled;
@@ -1597,7 +1418,6 @@ pub fn dispatch<R: Runtime>(
         }
 
         "sync.getRecoveryPhrase" => {
-            // Highest-sensitivity channel: gated on an explicit confirm; never logged.
             if !payload
                 .get("confirm")
                 .and_then(Value::as_bool)
@@ -1671,7 +1491,6 @@ pub fn dispatch<R: Runtime>(
                                 if let Some(o) = d.as_object_mut() {
                                     o.insert("isThisDevice".into(), json!(is_this));
                                     o.insert("isOwner".into(), json!(is_owner));
-                                    // A join request waiting for the owner's approval (D2).
                                     o.insert("pending".into(), json!(pending));
                                 }
                                 d
@@ -1720,11 +1539,6 @@ pub fn dispatch<R: Runtime>(
             if let Err(e) = result {
                 return Some(Err(format!("failed to remove device: {e}")));
             }
-            // Removing THIS device revokes its identity on the server permanently, so every later
-            // pass could only be refused — the engine used to stay enabled and retry into 403s
-            // forever. Turn sync off exactly as `sync.disable` does (durable flag included, so a
-            // restart does not re-enable into a revoked identity). `forget: false` keeps the
-            // stored root, as the user's own "turn off sync" does.
             let is_self = {
                 let st = app.state::<SyncState>();
                 let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -1736,12 +1550,9 @@ pub fn dispatch<R: Runtime>(
                 }
                 return Some(Ok(json!([])));
             }
-            // Return the refreshed list.
             dispatch(app, "sync.listDevices", &Value::Null)
         }
 
-        // The owner admits a device that asked to join this account (sync-server D2). Only the
-        // owner may; the server answers anyone else with 403, which is reported as-is.
         "sync.approveDevice" => {
             let device_id = payload
                 .get("deviceId")
@@ -1795,7 +1606,6 @@ pub fn dispatch<R: Runtime>(
 /// its resolver's `*.localhost` rule. Anything that is not a mesh name is delegated to the
 /// system resolver unchanged, so a real remote host still resolves normally.
 fn mesh_localhost_addr(host: &str) -> Option<IpAddr> {
-    // ONE trailing dot is a legal DNS root label; two are not a mesh name.
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     if host == "mesh.localhost" || host.ends_with(".mesh.localhost") {
         Some(IpAddr::V4(Ipv4Addr::LOCALHOST))

@@ -68,7 +68,6 @@ object AegisPublicDownloads {
       put(MediaStore.MediaColumns.DISPLAY_NAME, name)
       put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
       put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-      // Pending until the bytes are all there, so nothing sees a half-written backup.
       put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -78,11 +77,9 @@ object AegisPublicDownloads {
       out.use { o -> src.inputStream().use { it.copyTo(o) } }
       resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     } catch (t: Throwable) {
-      // Never leave a pending, partial row behind.
       try { resolver.delete(uri, null, null) } catch (_: Throwable) {}
       throw t
     }
-    // MediaStore may rename on a collision ("… (1).json"), so report what it actually chose.
     val shown = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
       ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: name
     return "ok:${Environment.DIRECTORY_DOWNLOADS}/$shown"
@@ -117,7 +114,6 @@ object NativeDataExport {
     try {
       System.loadLibrary("app_lib")
     } catch (_: Throwable) {
-      // already loaded by the Tauri runtime; ignore
     }
   }
 

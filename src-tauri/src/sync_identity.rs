@@ -35,8 +35,6 @@ pub fn node_id<R: Runtime>(app: &AppHandle<R>) -> String {
                 let id = uuid::Uuid::new_v4().to_string();
                 let txt =
                     serde_json::to_string_pretty(&json!({ "nodeId": id })).unwrap_or_default();
-                // Best-effort, but never silent: an unsaved id is regenerated next launch,
-                // which changes this device's HLC node identity.
                 if let Err(e) = crate::jsonstore::write_atomic(&p, txt.as_bytes()) {
                     eprintln!(
                         "[aegis] failed to persist sync node id (it will change next launch): {e}"

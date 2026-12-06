@@ -242,13 +242,6 @@ pub fn dispatch<R: Runtime>(
                 .get("permission")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            // Load, mutate, save under the store lock, and REPORT the save. The old body
-            // answered `Some(Ok(json!(items)))` built from the IN-MEMORY list and threw the
-            // save's `Result` away, so a write that did not land reported success: the UI
-            // dropped the row, the file still held it, and a grant the user had just
-            // revoked came back on the next start. The `?` is the fix, and the lock is what
-            // stops a concurrent `persist` (a prompt answer on another tab) from being
-            // clobbered by this arm's save.
             Some(jsonstore::with_store_lock("permissions", || {
                 let mut items = jsonstore::load(app, "permissions");
                 items.retain(|it| {
@@ -259,15 +252,11 @@ pub fn dispatch<R: Runtime>(
                 Ok(json!(items))
             }))
         }
-        "permissions.clear" => {
-            // Same obligation as `remove`: `let _ = …` here made "Clear all permissions"
-            // report success while the file kept every row.
-            Some(jsonstore::with_store_lock("permissions", || {
-                let empty: [Value; 0] = [];
-                jsonstore::save(app, "permissions", &empty)?;
-                Ok(json!([]))
-            }))
-        }
+        "permissions.clear" => Some(jsonstore::with_store_lock("permissions", || {
+            let empty: [Value; 0] = [];
+            jsonstore::save(app, "permissions", &empty)?;
+            Ok(json!([]))
+        })),
         "permissions.resolve" => {
             let id = payload
                 .get("requestId")
@@ -280,12 +269,6 @@ pub fn dispatch<R: Runtime>(
                 .to_string();
             let allow = decision == "allow" || decision == "allow-once";
             let remember = decision != "allow-once";
-            // Resolve the pending request EAGERLY so an unknown/duplicate id is reported instead
-            // of being silently swallowed. Previously the `PENDING.remove` only ran inside
-            // `if let Some(..)`, so a resolve for an id the chrome had already dropped (double
-            // click, or a prompt for a webview that went away) still answered `ok`, the chrome
-            // dismissed the row, and the page's `PermissionRequest` stayed pending forever —
-            // WebKit then blocks that permission on the page with no way for the user to answer.
             #[cfg(target_os = "linux")]
             {
                 let app2 = app.clone();
@@ -305,10 +288,6 @@ pub fn dispatch<R: Runtime>(
                         req.deny();
                     }
                     if remember {
-                        // A save that did not land is a real failure: the page already has its
-                        // answer, so the store falling behind means the same prompt returns on
-                        // the next load. Log it — this runs inside `run_on_main_thread`, where
-                        // there is no caller left to return an `Err` to.
                         if let Err(e) = persist(&app2, &origin, &permission, allow) {
                             eprintln!(
                                 "[aegis-perm] could not remember {permission} for {origin}: {e}"
@@ -317,12 +296,6 @@ pub fn dispatch<R: Runtime>(
                     }
                 });
             }
-            // Off Linux the pending request is held by the PLATFORM, not by this map, so
-            // there is nothing here to resolve. It is not silently a no-op any more: the
-            // renderer routes the decision to the native bridge on Android (there is no
-            // Kotlin-to-Rust up-call, and a JNI export cannot reach a WebView callback),
-            // and a direct IPC caller gets told so instead of a bare `let _ = (...)` that
-            // looked like working code.
             #[cfg(not(target_os = "linux"))]
             {
                 eprintln!(
@@ -366,11 +339,6 @@ pub fn verdict<R: Runtime>(app: &AppHandle<R>, origin: &str, permission: &str) -
 /// `history.rs`'s `recordVisit`; lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol name
-// means two libraries could export the same symbol, which the linker leaves undefined. That
-// is inherent to every JNI entry point (Kotlin resolves the symbol by name), so it is
-// allowed here explicitly rather than by the module scope — `deny(unsafe_code)` in lib.rs
-// would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativePermissions_normalizeOrigin(
     mut env: jni::JNIEnv,
@@ -402,13 +370,9 @@ pub extern "system" fn Java_com_aegis_browser_NativePermissions_decision(
         .get_string(&permission)
         .map(|s| s.into())
         .unwrap_or_default();
-    // An empty side is refused rather than answered: a request with no origin would key
-    // every such site to the same row, so "ask" is the only safe verdict.
     let text = if origin.is_empty() || permission.is_empty() {
         String::new()
     } else {
-        // `match` rather than `let ... else`: the else arm must diverge, and "no app
-        // handle" is a value here, not an early return.
         match crate::android_app() {
             None => String::new(),
             Some(app) => match crate::ffi_guard(|| verdict(app, &origin, &permission)) {

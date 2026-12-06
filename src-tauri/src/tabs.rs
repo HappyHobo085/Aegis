@@ -122,7 +122,7 @@ pub fn on_tab_url<R: Runtime>(app: &AppHandle<R>, id: u32, url: &str) {
 
 /// Record a tab's page title (from the WebKit title-changed signal). Updates the
 /// strip + persists it so restored "asleep" tabs show their title.
-#[allow(dead_code)] // only called from the Linux WebKit title-changed signal (linux_layout)
+#[allow(dead_code)]
 pub fn on_tab_title<R: Runtime>(app: &AppHandle<R>, id: u32, title: &str) {
     if let Some(s) = app.try_state::<Tabs>() {
         s.reg
@@ -156,9 +156,6 @@ pub fn on_spawn_failed<R: Runtime>(app: &AppHandle<R>, id: u32, err: &str) -> bo
 }
 
 fn spawn(app: &AppHandle, id: u32, url: &str, private: bool) {
-    // An unparseable url (a hand-edited or corrupt tabs.json reaches here via session
-    // restore) is a failed spawn like any other: roll the live flag back, or the tab is a
-    // permanently blank entry that activation never retries.
     let u = match Url::parse(url) {
         Ok(u) => u,
         Err(e) => {
@@ -166,18 +163,11 @@ fn spawn(app: &AppHandle, id: u32, url: &str, private: bool) {
             return;
         }
     };
-    // Windows: WebView2 DEADLOCKS the UI thread if a webview is created synchronously on
-    // the event-loop thread — i.e. directly from the sync `ipc` command (see the Tauri
-    // WebviewBuilder docs / wry#583: the async CreateCoreWebView2Controller can't complete
-    // because the loop is blocked waiting on it). So create the webview on a SEPARATE
-    // thread, then re-apply the content layout on the main thread once it exists.
     #[cfg(target_os = "windows")]
     {
         let app = app.clone();
         std::thread::spawn(move || {
             if let Err(e) = crate::nav::spawn_tab(&app, id, u, private) {
-                // The row is already live and already persisted, so it must be rolled
-                // back here or the tab is a permanently dead entry in the strip.
                 on_spawn_failed(&app, id, &e.to_string());
                 return;
             }
@@ -209,27 +199,21 @@ pub fn is_private<R: Runtime>(app: &AppHandle<R>, id: u32) -> bool {
 /// no-op stub there — see `nav::spawn_tab`), so there's no child webview to close.
 #[cfg(desktop)]
 fn close_webview(app: &AppHandle, id: u32) {
-    // Get the webview once to ensure we operate on the same instance throughout
     let label = crate::nav::content_label(id);
     let Some(webview) = app.get_webview(&label) else {
         return;
     };
 
-    // On Linux, remove the webview from the container before closing to avoid dangling pointers.
     #[cfg(target_os = "linux")]
     {
         crate::linux_layout::remove_webview_label(app, &label);
     }
 
-    // macOS: release this tab's KVO observers, which hold a strong ref to its WKWebView
-    // (audit 7.5 — they used to be leaked for the app's lifetime). Main thread: the registry
-    // is thread-local to it.
     #[cfg(target_os = "macos")]
     {
         let _ = app.run_on_main_thread(move || crate::nav_url_mac::uninstall(id));
     }
 
-    // Close the webview (this should not fail even if already closed)
     let _ = webview.close();
 }
 
@@ -242,21 +226,14 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
         "tabs.list" => Some(Ok(state_value(app))),
         "tabs.create" => {
             let url = match payload.get("url").and_then(Value::as_str) {
-                // No url = a fresh tab; the registry seeds it with about:blank.
                 None => None,
                 Some(raw) => {
-                    // Checked HERE, not at the webview, because `create_private`
-                    // persists the url into tabs.json. A `file:` target accepted once
-                    // would be re-spawned as a tab on every later launch, turning a
-                    // single bad navigation into a durable local-file read.
                     if let Err(e) = crate::nav::parse_navigable(raw) {
                         return Some(Err(e));
                     }
                     Some(raw.to_string())
                 }
             };
-            // background = true opens the tab without switching the active tab (target=_blank
-            // / window.open on mobile; matches on_new_window's open_background on desktop).
             let background = payload
                 .get("background")
                 .and_then(Value::as_bool)
@@ -274,7 +251,7 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
             if !background {
                 spawn(app, id, &u, private);
             }
-            crate::view::apply_inset(app); // show the active tab (unchanged when background)
+            crate::view::apply_inset(app);
             emit_and_persist(app);
             Some(Ok(state_value(app)))
         }
@@ -287,8 +264,6 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
                 .unwrap_or_else(|e| e.into_inner())
                 .activate(id, now);
             if let Some(u) = to_spawn {
-                // Read privateness from the registry: only non-private discarded tabs
-                // are ever respawned (private tabs are exempt from the idle sweep).
                 let private = is_private(app, id);
                 spawn(app, id, &u, private);
             }
@@ -307,12 +282,8 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
             if out.closed_live {
                 close_webview(app, id);
             }
-            // Unconditional, like the programmatic path: the id is gone from the
-            // registry either way, and both side tables are keyed by id.
             forget_closed_tab(app, id);
             if let Some((nid, u)) = out.spawn {
-                // Neighbor respawn: read privateness from the registry (private tabs are
-                // exempt from the idle sweep, so any discarded neighbor is always non-private).
                 let private = is_private(app, nid);
                 spawn(app, nid, &u, private);
             }
@@ -328,7 +299,6 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
                 .unwrap_or_else(|e| e.into_inner())
                 .reopen_closed(now);
             if let Some((id, u)) = reopened {
-                // Reopened tabs are always non-private (reopen_closed creates non-private tabs).
                 spawn(app, id, &u, false);
             }
             crate::view::apply_inset(app);
@@ -386,10 +356,6 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
             let id = payload.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
             let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
             let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
-            // The renderer reports what the content webview actually loaded, so this
-            // is the last point at which a non-navigable scheme can be caught before it
-            // is written to tabs.json — and tabs.json is what session restore re-spawns
-            // from on the next launch. Refuse loudly rather than persisting it.
             if !url.is_empty() {
                 if let Err(e) = crate::nav::parse_navigable(url) {
                     return Some(Err(e));
@@ -398,7 +364,6 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
             record_nav(app, id, url, title);
             Some(Ok(state_value(app)))
         }
-        // ── workspace dispatch ────────────────────────────────────────────────
         "workspace.list" => Some(Ok(workspace_state_value(app))),
         "workspace.create" => {
             let name = payload
@@ -507,7 +472,7 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
 /// Close tab `id` programmatically (e.g. nav.rs auto-closing a pop-under shell whose
 /// only navigation was a blocked ad). Applies the same registry + webview + neighbour-
 /// respawn steps as the `tabs.close` IPC. No-op if the id is unknown.
-#[allow(dead_code)] // desktop-only caller (nav::on_navigation); the mobile build stubs spawn_tab
+#[allow(dead_code)]
 /// Side-table state a closed tab must not leave behind, for EVERY close path.
 ///
 /// Two process-global sets are keyed by tab id, and both are suppression flags
@@ -525,40 +490,13 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
 fn forget_closed_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     crate::nav::forget_tab_content(id);
     crate::nav::forget_tab_loading(id);
-    // Process-global tables keyed by tab. Closing a tab is the only cleanup reachable on
-    // EVERY platform, so it is what bounds them. The real defect is `Chains`: it is written
-    // on BOTH the two-phase (`note_nav`) and single-phase (`block_at_start`) paths but
-    // cleared only on Linux, so on Windows, Android and macOS a closed tab's entry survived
-    // for the process lifetime and `chain_origin` could hand a reusing id another tab's
-    // chain. `NavActions` is Linux-only by construction, so clearing it here is a superset
-    // of the fix — free, and it removes within-tab staleness too.
     crate::redirect_guard::clear_tab_actions(app, id);
     crate::redirect_guard::clear_chain(app, id);
-    // …and the tab's one-shot app-navigation exemption (audit 3.5), which a reused id would
-    // otherwise inherit.
     if let Some(p) = app.try_state::<crate::redirect_guard::PendingNavs>() {
         p.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
-    // `adblock::PAGE_BLOCKED` is the last of the process-global tab-keyed tables, and the
-    // only one nothing ever removed an entry from. It is the INPUT to the shield badge, so
-    // the cost is not just a slow leak: `alloc_tab_id` only skips ids still in the registry,
-    // so a hand-edited `tabs.json` or a restored backup can hand back a reused id, and the
-    // reusing tab then starts with the dead tab's count and reports blocks for a page the
-    // user never visited.
     crate::adblock::forget_page_blocked(id);
-    // `find::FIND_QUERIES` is the SIXTH process-global keyed by tab, and the only
-    // one this function did not clear — so a closed tab's search term survived it
-    // and, because ids are reused, was reported into the FindBar of whatever tab
-    // was later given that id (Windows' one-way `ICoreWebView2Find` is why the
-    // term is stored at all). The wrapper is called unconditionally on every
-    // platform; only its body is cfg-gated. See `find::forget_query_on_close`.
     crate::find::forget_query_on_close(id);
-    // `zoom::ZoomStore` is the SEVENTH table keyed by tab, and the last one nothing
-    // ever removed an entry from. Unlike the others its cost is visible rather than
-    // invisible: `zoom::apply_to_tab` REPLAYS the stored factor at `nav::spawn_tab`,
-    // and `alloc_tab_id` only skips ids still in the registry, so a hand-edited
-    // `tabs.json` or a restored backup can hand back a reused id and the reusing tab
-    // would open zoomed to the dead tab's factor.
     crate::zoom::forget_zoom_on_close(app, id);
 }
 
@@ -574,8 +512,6 @@ pub fn close_tab(app: &AppHandle, id: u32) {
         close_webview(app, id);
     }
     if let Some((nid, u)) = out.spawn {
-        // Neighbor respawn: private tabs are exempt from the idle sweep, so any
-        // discarded neighbor is always non-private; read from registry for safety.
         let private = is_private(app, nid);
         spawn(app, nid, &u, private);
     }
@@ -598,11 +534,6 @@ pub fn open_background(app: &AppHandle, url: &str, private: bool) {
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn open_redirect_background<R: Runtime>(app: &AppHandle<R>, url: &str, private: bool) -> u32 {
     let now = now_ms(app);
-    // Last gate before a background tab's url is PERSISTED. `on_new_window` already
-    // refuses a page-supplied non-navigable scheme, but this function is also the
-    // redirect-blocker's spawn point, and it cannot return an error — so substitute
-    // about:blank (an inert tab) rather than creating one that would load the URL on
-    // every future launch.
     let safe = match tauri::Url::parse(url) {
         Ok(u) if crate::nav::is_navigable(&u) => url.to_string(),
         _ => {
@@ -638,8 +569,6 @@ pub fn persist<R: Runtime>(app: &AppHandle<R>) {
         None => return,
     };
     if let Ok(txt) = serde_json::to_string_pretty(&session) {
-        // Durable write (atomic temp→rename + .bak) — tabs.json is rewritten on every
-        // tab/nav change, so a crash mid-write must not truncate it and lose the session.
         if let Err(e) = crate::jsonstore::write_atomic(&p, txt.as_bytes()) {
             eprintln!("[aegis] failed to persist tab session: {e}");
         }
@@ -658,51 +587,44 @@ pub fn load_session<R: Runtime>(
 /// Start the idle-sweep thread: every 30s, discard tabs idle past the timeout.
 pub fn start_idle_sweep(app: &AppHandle) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            let timeout_ms = crate::settings::tab_idle_timeout_min(&app).saturating_mul(60_000);
-            if timeout_ms == 0 {
-                continue;
-            }
-            let bg_timeout_ms = crate::settings::background_tab_timeout_ms(&app);
-            let aggressive_threshold = crate::settings::aggressive_sweep_threshold(&app);
-            let now = now_ms(&app);
-            let victims = match app.try_state::<Tabs>() {
-                Some(s) => s.reg.lock().unwrap_or_else(|e| e.into_inner()).sweep_idle(
-                    now,
-                    timeout_ms,
-                    bg_timeout_ms,
-                    aggressive_threshold,
-                ),
-                None => continue,
-            };
-            if victims.is_empty() {
-                continue;
-            }
-            // On desktop, tearing down webviews + emitting must happen on the main thread
-            // (native GTK/WebKit/WebView2 objects are main-thread-only). On mobile there is
-            // no child webview to tear down (`close_webview` is a no-op there) and
-            // `run_on_main_thread` does not reliably execute on the Android UI thread, so
-            // run the close inline to keep the strip in sync.
-            #[cfg(desktop)]
-            {
-                let app2 = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    for id in &victims {
-                        close_webview(&app2, *id);
-                    }
-                    emit_and_persist(&app2);
-                });
-            }
-            #[cfg(mobile)]
-            {
-                let app2 = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let timeout_ms = crate::settings::tab_idle_timeout_min(&app).saturating_mul(60_000);
+        if timeout_ms == 0 {
+            continue;
+        }
+        let bg_timeout_ms = crate::settings::background_tab_timeout_ms(&app);
+        let aggressive_threshold = crate::settings::aggressive_sweep_threshold(&app);
+        let now = now_ms(&app);
+        let victims = match app.try_state::<Tabs>() {
+            Some(s) => s.reg.lock().unwrap_or_else(|e| e.into_inner()).sweep_idle(
+                now,
+                timeout_ms,
+                bg_timeout_ms,
+                aggressive_threshold,
+            ),
+            None => continue,
+        };
+        if victims.is_empty() {
+            continue;
+        }
+        #[cfg(desktop)]
+        {
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
                 for id in &victims {
                     close_webview(&app2, *id);
                 }
                 emit_and_persist(&app2);
+            });
+        }
+        #[cfg(mobile)]
+        {
+            let app2 = app.clone();
+            for id in &victims {
+                close_webview(&app2, *id);
             }
+            emit_and_persist(&app2);
         }
     });
 }
@@ -715,8 +637,6 @@ mod tests {
     /// the app's lifetime. They now live in a per-tab registry that `close_webview` empties.
     #[test]
     fn macos_tab_observers_are_released_when_the_webview_closes() {
-        // nav_url_mac.rs has no test module of its own to cut at; dropping comment lines is
-        // enough, since a comment quoting `mem::forget` must not satisfy (or fail) the pin.
         let mac: String = include_str!("nav_url_mac.rs")
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
@@ -769,8 +689,6 @@ mod tests {
     #[test]
     fn a_reused_tab_id_starts_the_shield_badge_at_zero_not_the_dead_tabs_count() {
         crate::test_support::with_tmp_app(|app| {
-            // `PAGE_BLOCKED` is a process-global `OnceLock`, so start from a known state —
-            // otherwise this test's result depends on which tests ran before it.
             crate::adblock::forget_page_blocked(1);
             for _ in 0..5 {
                 crate::adblock::note_blocked(app, 1);
@@ -781,7 +699,6 @@ mod tests {
                 "precondition: the closed tab must have accumulated a count"
             );
 
-            // Close it, the way the product closes a tab.
             super::forget_closed_tab(app, 1);
             assert_eq!(
                 crate::adblock::test_page_blocked(1),
@@ -790,7 +707,6 @@ mod tests {
                  inherits it, so the shield badge reports blocks for a page never visited"
             );
 
-            // And the reused id must start from zero, not resume from 5.
             crate::adblock::note_blocked(app, 1);
             assert_eq!(
                 crate::adblock::test_page_blocked(1),
@@ -823,25 +739,19 @@ mod tests {
     use super::*;
     use crate::test_support::with_tmp_app;
 
-    // ── session persistence ───────────────────────────────────────────────────
-
     /// persist() serialises the managed registry to tabs.json; load_session() reads
     /// it back.  Roundtrip must preserve tab count, active id, and next_id.
     #[test]
     fn session_round_trips_through_the_app_data_dir() {
         with_tmp_app(|app| {
-            // Seed the managed registry with an extra tab so the persisted session
-            // has 2 tabs (the boot tab + the new one).
             {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
                 reg.create(Some("https://a.test/".into()), false, 0);
             }
 
-            // Write the session via the production persist() helper.
             persist(app);
 
-            // The session file must exist under the temp data dir.
             let data_dir = app.path().app_data_dir().expect("data dir resolves");
             let session_file = data_dir.join("tabs.json");
             assert!(
@@ -849,10 +759,8 @@ mod tests {
                 "tabs.json must exist after persist()"
             );
 
-            // Read it back.
             let loaded = load_session(app).expect("load_session must succeed after persist()");
 
-            // Capture the expected values from the registry.
             let expected = {
                 let tabs = app.state::<Tabs>();
                 let reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -870,7 +778,6 @@ mod tests {
             );
             assert_eq!(loaded.next_id, expected.next_id, "next_id must round-trip");
 
-            // The extra tab's URL must survive the roundtrip.
             let found = loaded.tabs.iter().any(|t| t.url == "https://a.test/");
             assert!(found, "persisted tab URL must be present after load");
         });
@@ -881,7 +788,6 @@ mod tests {
     #[test]
     fn missing_session_file_returns_none() {
         with_tmp_app(|app| {
-            // No tabs.json written — load_session must return None, not panic.
             let loaded = load_session(app);
             assert!(
                 loaded.is_none(),
@@ -897,7 +803,6 @@ mod tests {
             {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
-                // Create a pinned tab with a title.
                 let (id, _) = reg.create(Some("https://pinned.test/".into()), false, 0);
                 reg.set_pinned(id, true);
                 reg.set_title(id, "Pinned Page".into());
@@ -920,8 +825,6 @@ mod tests {
         });
     }
 
-    // ── tabs_state from the managed registry ──────────────────────────────────
-
     /// The managed registry's tabs_state() returns a well-formed TabsState:
     /// at least one tab and a non-zero activeId.  This covers the same surface as
     /// `tabs.list` without calling the non-generic dispatch() function.
@@ -938,34 +841,26 @@ mod tests {
             );
             assert!(ts.active_id > 0, "active_id must be non-zero");
 
-            // activeId must correspond to a tab in the list.
             let found = ts.tabs.iter().any(|t| t.id == ts.active_id);
             assert!(found, "active_id must correspond to a tab in the tabs list");
         });
     }
-
-    // ── is_private ───────────────────────────────────────────────────────────
 
     /// is_private returns false for the boot tab (always non-private) and false for
     /// an unknown id.
     #[test]
     fn is_private_false_for_normal_tab_and_unknown_id() {
         with_tmp_app(|app| {
-            // Boot tab id is 1.
             assert!(!is_private(app, 1), "boot tab must not be private");
-            // Unknown id: must return false, not panic.
             assert!(!is_private(app, 9999), "unknown id must return false");
         });
     }
-
-    // ── pure-state registry mutations ─────────────────────────────────────────
 
     /// set_title updates the title in the managed registry; persist + load_session
     /// preserve it (end-to-end Tauri-layer test without webview spawn).
     #[test]
     fn set_title_persists_through_session_roundtrip() {
         with_tmp_app(|app| {
-            // Mutate via the registry directly (same code dispatch("tabs.setTitle") calls).
             {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1033,7 +928,6 @@ mod tests {
     #[test]
     fn reorder_changes_tab_order_in_managed_registry() {
         with_tmp_app(|app| {
-            // Create a second tab so we have ids [1, 2].
             let id2 = {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1041,7 +935,6 @@ mod tests {
                 id
             };
 
-            // Reorder to [id2, 1].
             {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1053,7 +946,6 @@ mod tests {
             let ts = reg.tabs_state();
 
             assert!(ts.tabs.len() >= 2, "must have at least 2 tabs after create");
-            // After reorder, id2 should appear before tab 1.
             let pos_id2 = ts
                 .tabs
                 .iter()
@@ -1070,8 +962,6 @@ mod tests {
             );
         });
     }
-
-    // ── persist + session path ────────────────────────────────────────────────
 
     /// persist() is idempotent: calling it twice with the same state produces the
     /// same file content.
@@ -1115,16 +1005,13 @@ mod tests {
             {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
-                // create_private(url, background, now_ms, private=true)
                 reg.create_private(Some("https://private.test/".into()), false, 0, true);
             }
 
-            // is_private returns true for the new tab; we check by inspecting the registry.
             let private_id = {
                 let tabs = app.state::<Tabs>();
                 let reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
                 let ts = reg.tabs_state();
-                // The private tab is the most recently created (active, id > 1).
                 ts.active_id
             };
             assert!(
@@ -1135,7 +1022,6 @@ mod tests {
             persist(app);
             let loaded = load_session(app).expect("load_session must succeed");
 
-            // The private tab's URL must NOT appear in the persisted session.
             let found = loaded.tabs.iter().any(|t| t.url == "https://private.test/");
             assert!(
                 !found,
@@ -1158,8 +1044,6 @@ mod tests {
         use crate::test_support::with_tmp_app;
         use tauri::Manager;
         with_tmp_app(|app| {
-            // Two tabs: `id` and its neighbour, which stays active so switching to
-            // `id` is a real switch (and not the "already active" no-op).
             let (id, url) = {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1169,13 +1053,11 @@ mod tests {
                 (id, url)
             };
 
-            // A tab whose spawn failed is reported…
             assert!(
                 super::on_spawn_failed(app, id, "test failure"),
                 "a live tab must be rolled back when its spawn fails"
             );
 
-            // …and is respawnable, which is the user-visible property.
             let to_spawn = {
                 let tabs = app.state::<Tabs>();
                 let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1188,8 +1070,6 @@ mod tests {
                  session and every later launch"
             );
 
-            // A report for a tab that does not exist is reported, not fatal: a late
-            // failure can arrive after the tab was closed.
             assert!(
                 !super::on_spawn_failed(app, 9_999_001, "late failure"),
                 "an unknown tab must be reported, not panic"
@@ -1285,12 +1165,7 @@ mod tests {
         crate::test_support::with_tmp_app(|app| {
             crate::nav::mark_tab_has_content(4242);
             crate::nav::note_tab_loading(4242, true);
-            // The find session is a per-tab table too: a reusing id must not
-            // inherit the closed tab's search term.
             crate::find::note_query(4242, "needle");
-            // The per-tab zoom store is one too: a reusing id must not open
-            // zoomed to whatever the closed tab had. Primed through the real
-            // dispatcher, so this is the state a user actually produces.
             crate::zoom::dispatch(
                 app,
                 "zoom.set",
@@ -1382,7 +1257,6 @@ mod tests {
                 false,
                 true,
             );
-            // The path Windows and Android take: this is the writer that had no cleanup.
             block_at_start(
                 app,
                 2,
@@ -1453,8 +1327,6 @@ mod tests {
         let src = kotlin_source("MainActivity.kt");
         let production = kotlin_production_source(&src);
 
-        // 1. One writer, over the whole file. The strip is what makes this an assertion rather
-        //    than a count of the prose that documents the old keying.
         let writers = production.matches("setAcceptCookie(").count();
         assert_eq!(
             writers,
@@ -1474,7 +1346,6 @@ mod tests {
             "the gate must refuse cookies while ANY private tab is alive; it reads: {gate}"
         );
 
-        // 2. Every mutation of `privateTabs` is followed by a re-sync, in that order.
         for (signature, member, why) in [
             (
                 "override fun onDestroy(",
@@ -1512,8 +1383,6 @@ mod tests {
             );
         }
 
-        // The old keying must be gone, not merely unused: a re-keyed gate would still pass
-        // every assert above while the bug is live.
         for gone in [
             "setAcceptCookie(!privateTabs.contains(id))",
             "privateTabs.contains(activeTabId)",

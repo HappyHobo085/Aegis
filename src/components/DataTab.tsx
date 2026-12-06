@@ -1,4 +1,3 @@
-// src/components/DataTab.tsx
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { DataExportResult, ImportMode } from '../../shared/types';
@@ -38,22 +37,11 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
       if (res.ok) {
         toast.success(`Exported to ${res.path ?? 'file'}.`);
       } else {
-        // A refusal here is a failed WRITE, not a cancellation: there is no save
-        // dialog (the core picks the path), so `ok: false` means the bundle is NOT
-        // on disk. Saying nothing was the worst option available — the user is left
-        // believing they have a backup they do not have, and a restore later finds
-        // nothing. The core's reason is shown when there is one, because "no space
-        // left" and "the folder is not writable" need different things from the
-        // reader; the fallback still says plainly that the export failed.
         toast.error(
           res.error ? `Export failed: ${res.error}` : 'Export failed — no backup was written.',
         );
       }
     } catch (err) {
-      // A REJECTION is the third outcome: the bridge's two-hop reply never arrived, or the
-      // kick-off call itself was refused. Without this it escaped as an unhandled
-      // rejection and the user saw nothing — the same "you think you have a backup" trap
-      // as the `ok: false` arm above.
       toast.error(`Export failed: ${saveErrorText(err)}`);
     } finally {
       setBusy(false);
@@ -74,9 +62,6 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
    */
   const handleFile = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
-    // Reset the value FIRST. `change` only fires when the value actually changes, so
-    // picking the same file twice in a row would otherwise silently do nothing the
-    // second time. The `File` is already in hand, so clearing cannot lose it.
     e.target.value = '';
     if (!file) return;
     try {
@@ -105,8 +90,6 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
         setPasteText('');
         setFileName(null);
       } else {
-        // The draft is deliberately NOT cleared on a failure: it is the user's only copy of
-        // the backup, and discarding it would strand them with a restore that did not finish.
         const failed = res.failed ?? [];
         toast.error(
           failed.length > 0
@@ -152,9 +135,6 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
         </label>
       </fieldset>
 
-      {/* The input is the real control; the button above it is what a user clicks.
-          `tabIndex={-1}` keeps the hidden input out of the tab order so it is not a
-          second, invisible stop between the mode radios and the Import button. */}
       <div className="data-tab__pick">
         <input
           ref={fileRef}

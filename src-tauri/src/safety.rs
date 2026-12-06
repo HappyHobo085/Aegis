@@ -21,7 +21,6 @@ fn malware_hosts() -> &'static HashSet<String> {
                 if l.is_empty() || l.starts_with('#') {
                     return None;
                 }
-                // hosts format: "127.0.0.1<ws>domain"
                 l.split_whitespace().nth(1).map(str::to_lowercase)
             })
             .collect()
@@ -79,11 +78,6 @@ pub fn is_malware_host(host: &str) -> bool {
 /// bridge). Same pattern as `adblock_engine.rs`; lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeSafety_isMalwareHost(
     mut env: jni::JNIEnv,
@@ -91,8 +85,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeSafety_isMalwareHost(
     host: jni::objects::JString,
 ) -> jni::sys::jboolean {
     let host: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default();
-    // Fails OPEN on a panic, matching `is_malware_host`'s own contract: malware blocking
-    // must never be the reason a page fails to load.
     match crate::ffi_guard(|| is_malware_host(&host)) {
         Some(bad) => bad as jni::sys::jboolean,
         None => {
@@ -114,8 +106,6 @@ pub fn raise<R: Runtime>(app: &AppHandle<R>, url: &str) {
 
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
-        // No '#' or '&' in the body — they'd be parsed as URL fragment/query and
-        // truncate the data: URL. Colors use %23 (percent-encoded #).
         const WARN: &str = "data:text/html,<body style='font:16px system-ui;margin:0;padding:48px;background:%23450a0a;color:%23fff'><h1>Malicious site blocked</h1><p>Aegis blocked a known-malware site (URLhaus blocklist). Go back to leave this page.</p></body>";
         let label = crate::nav::active_content_label(&app2);
         if let (Some(w), Ok(u)) = (app2.get_webview(&label), Url::parse(WARN)) {
@@ -148,19 +138,6 @@ pub fn dispatch<R: Runtime>(
             let Ok(u) = Url::parse(url) else {
                 return Some(Err(format!("`{url}` is not a URL")));
             };
-            // Scheme gate. This arm is the one channel that says "load it anyway", so it is
-            // the LAST place a scheme policy can be applied — and it is the only path here
-            // that both lifts a block and navigates, so a non-web scheme here is a local-file
-            // read or script injection in a webview that can reach the IPC chokepoint. It
-            // reuses `nav::is_navigable` rather than keeping a second scheme list, because
-            // two lists is how `file:` reached tabs.json in the first place (see
-            // `tabs::on_tab_url`).
-            //
-            // The old shape also LIED on refusal: the exception insert and the interstitial
-            // clear were both inside `if let (Some(host), Some(state))`, so a hostless
-            // scheme (`javascript:`, `data:`) recorded nothing — the block stayed armed — yet
-            // the warning was dismissed and the navigation happened anyway. Gate first, so a
-            // refusal leaves the user looking at the block that is still in force.
             if !crate::nav::is_navigable(&u) {
                 return Some(Err(format!(
                     "refusing to proceed to a `{}:` URL — Aegis only opens web (http and \
@@ -219,7 +196,6 @@ mod tests {
     use super::*;
     use crate::test_support::with_tmp_app;
 
-    // Filled from resources/malware-hosts.txt (first data line, second field).
     const MALWARE_HOST: &str = "0022a601.pphost.net";
 
     #[test]
@@ -269,7 +245,6 @@ mod tests {
         with_tmp_app(|app| {
             let bad = Url::parse(&format!("https://{MALWARE_HOST}/x")).unwrap();
             assert!(is_blocked(app, &bad));
-            // Add a session exception directly (the same set `proceed` writes).
             app.state::<SafetyState>()
                 .exceptions
                 .lock()
@@ -285,7 +260,6 @@ mod tests {
     #[test]
     fn proceed_records_exception_and_clears_interstitial() {
         with_tmp_app(|app| {
-            // Seed an interstitial as raise() would.
             *app.state::<SafetyState>()
                 .interstitial
                 .lock()
@@ -295,12 +269,10 @@ mod tests {
             dispatch(app, "safety.proceed", &json!({ "url": url }))
                 .unwrap()
                 .unwrap();
-            // interstitial cleared.
             let state = dispatch(app, "safety.getState", &json!({}))
                 .unwrap()
                 .unwrap();
             assert_eq!(state, Value::Null);
-            // exception recorded → listExceptions contains the host.
             let list = dispatch(app, "safety.listExceptions", &json!({}))
                 .unwrap()
                 .unwrap();

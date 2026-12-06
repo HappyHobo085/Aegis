@@ -1,4 +1,3 @@
-// src/components/SkipLink.tsx
 import type React from 'react';
 
 export interface SkipLinkProps {

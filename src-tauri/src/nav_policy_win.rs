@@ -17,14 +17,12 @@ use webview2_com::NavigationStartingEventHandler;
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     let controller = pw.controller();
     // SAFETY: COM objects are single-threaded apartment; this runs inside a
-    // `with_webview` closure on the UI thread.
     unsafe {
         let Ok(core) = controller.CoreWebView2() else {
             return;
         };
         let handler = NavigationStartingEventHandler::create(Box::new(move |core, args| {
             if let (Some(core), Some(args)) = (core, args) {
-                // Fail open: never break navigation if our check errors.
                 let _ = handle(&app, id, &core, &args);
             }
             Ok(())
@@ -45,7 +43,6 @@ unsafe fn handle(
     let target = {
         let mut p = windows::core::PWSTR::null();
         args.Uri(&mut p)?;
-        // Copies AND frees the caller-owned WebView2 string; null-safe (audit 4.5).
         webview2_com::take_pwstr(p)
     };
     let current = {
@@ -58,11 +55,6 @@ unsafe fn handle(
     let mut redirected = windows::core::BOOL::default();
     args.IsRedirected(&mut redirected)?;
     let scripted = !user.as_bool();
-    // NavigationStarting fires for top-frame navigations only (main_frame is always
-    // true), and once per redirect hop. Judge the hop by its chain's ORIGIN — begin a
-    // chain on a fresh nav, continue it on a redirect — so a scripted cross-origin
-    // redirect (e.g. google.com → www.google.com) is blocked even though the final hop
-    // looks like "just a redirect", while user/app-initiated redirect chains pass.
     if let Some(from) = crate::redirect_guard::block_at_start(
         app,
         id,

@@ -1,4 +1,3 @@
-// src/components/DownloadsPanel.tsx
 import { FileText, Folder, Inbox, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { DownloadEntry } from '../../shared/types';
@@ -50,9 +49,6 @@ export function DownloadsPanel({
   cancel,
 }: DownloadsPanelProps) {
   const [filter, setFilter] = useState<'active' | 'recent' | 'failed' | 'all'>('all');
-  // Long lists fold to COLLAPSED_ROWS with a "Show all" toggle — the same
-  // affordance Chrome uses, so a 60-item downloads list doesn't bury the
-  // failures. Reset whenever the filter changes so a new view starts folded.
   const [expanded, setExpanded] = useState(false);
   const activeCount = downloads.filter((d) => d.state === 'progressing').length;
   const failedCount = downloads.filter((d) => isErrorState(d.state)).length;
@@ -158,9 +154,6 @@ export function DownloadsPanel({
               .map((d) => {
                 const pct = percentOf(d.receivedBytes, d.totalBytes);
                 const host = formatHost(d.url);
-                // Chrome-style size line: "1.2 MB of 4.5 MB" mid-flight, "4.5 MB" once
-                // the bytes have landed. A progress bar alone doesn't say how big the
-                // file is, and that is the number people actually want.
                 const size =
                   d.state === 'progressing'
                     ? `${formatBytes(d.receivedBytes)} of ${formatBytes(d.totalBytes)}`

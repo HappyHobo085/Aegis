@@ -96,7 +96,6 @@ fn remaining_backoff_ms() -> u64 {
     }
     let elapsed = (now_ms().max(0) as u64).saturating_sub(last);
     if elapsed >= window {
-        // The window elapsed unused — decay the streak and let the attempt through.
         FAILED_ATTEMPTS.store(0, Ordering::Relaxed);
         LAST_FAILURE_MS.store(0, Ordering::Relaxed);
         return 0;
@@ -125,7 +124,7 @@ fn backoff_message(wait_ms: u64, after_failure: bool) -> String {
 pub(crate) const NS: &str = "pwvault";
 const VERIFIER_UUID: &str = "verifier";
 const VERIFIER_PLAINTEXT: &[u8] = b"aegis-vault-verifier-v1";
-const VERIFIER_HLC: &[u8] = b"aegis-vault-verifier-v1"; // fixed AAD version tag for the verifier
+const VERIFIER_HLC: &[u8] = b"aegis-vault-verifier-v1";
 
 /// The vault file's KDF version, stored in its `"v"` field.
 ///
@@ -165,7 +164,7 @@ pub fn file_salt(file: &Value) -> Option<Vec<u8>> {
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop, PartialEq)]
 pub struct Cred {
     pub uuid: String,
-    #[zeroize(skip)] // a millisecond timestamp isn't secret and is needed as cleartext AAD
+    #[zeroize(skip)]
     pub updated_at: i64,
     pub site: String,
     pub username: String,
@@ -340,9 +339,6 @@ pub(crate) fn open_kind(vk: &[u8; 32], w: &Value) -> Result<Opened, String> {
     if pt.as_slice() == TOMBSTONE_BODY {
         return Ok(Opened::Tombstone);
     }
-    // The parse happens on the DECRYPTED body, so serde's `Display` would describe recovered
-    // user data (see `crypto::redact_json_error`). This string is what the quarantine log and
-    // the IPC error both carry.
     serde_json::from_slice(&pt)
         .map(Opened::Cred)
         .map_err(|e| crate::crypto::redact_json_error(&e))
@@ -398,10 +394,6 @@ fn check_verifier(vk: &[u8; 32], v: &Value) -> Result<(), String> {
         .and_then(Value::as_str)
         .and_then(unhex)
         .ok_or("bad verifier")?;
-    // `Zeroizing`, matching `open_kind`/`open_tombstone` above: the decrypted verifier is a
-    // copy of a known constant, so it is not itself a secret — but it is a plaintext buffer
-    // on the heap, and the point of zeroizing the other two is that this class of buffer
-    // never survives the function that made it.
     let pt = Zeroizing::new(
         crate::crypto::open(vk, &nonce, &ct, NS, VERIFIER_UUID, VERIFIER_HLC)
             .map_err(|_| "wrong master password".to_string())?,
@@ -442,20 +434,12 @@ fn file_json_kdf(
 pub struct Inner {
     key: Option<Zeroizing<[u8; 32]>>,
     records: Vec<Cred>,
-    // Raw wire records that failed to decrypt on unlock (corrupt/truncated ciphertext). Kept
-    // VERBATIM and re-written by `persist` so a later mutation's re-seal never silently drops
-    // them — a password vault must not destroy data it can't read. Surfaced as the
-    // `undecryptable` count in `vault.state` so the user is warned. These are sealed
-    // ciphertext, never plaintext.
     orphans: Vec<Value>,
-    // Deletion markers (uuid, deleted-at) — see `seal_tombstone`. A credential the user deleted
-    // must STAY deleted when a peer that still has it pushes again, so the delete has to be a
-    // first-class, synced, ordered record rather than a local removal.
     tombstones: Vec<(String, i64)>,
-    salt: Vec<u8>, // the Argon2 salt for THIS vault (loaded from the file)
-    version: u64,  // the file's KDF version — see `KDF_V_LOCAL` / `KDF_V_SYNCED`
-    created: bool, // a vault file exists
-    kdf: crate::crypto::KdfParams, // the Argon2id parameters `key` was derived under (D7)
+    salt: Vec<u8>,
+    version: u64,
+    created: bool,
+    kdf: crate::crypto::KdfParams,
 }
 
 /// Tauri managed state for the vault — a single Mutex around the inner state.
@@ -498,9 +482,6 @@ impl From<String> for VaultError {
         VaultError::Crypto(s)
     }
 }
-
-// Pure vault operations that work directly on a `file_json` Value — no AppHandle needed.
-// Tasks 2 and 3 wrap these with file I/O and Tauri IPC respectively.
 
 /// Initialize a brand-new vault: derive the key from `password`, seal the verifier,
 /// return the on-disk JSON (no records yet) and the derived key so the caller can
@@ -573,22 +554,16 @@ pub fn unlock_vault(file: &Value, password: &str) -> Result<UnlockedVault, Vault
     let salt = unhex(salt_hex).ok_or_else(|| VaultError::Crypto("bad salt hex".into()))?;
     let vk = derive_vault_key_with(password, &salt, file_kdf(file))?;
 
-    // Authenticate via the verifier before attempting to decrypt any records.
     let verifier = file
         .get("verifier")
         .ok_or_else(|| VaultError::Crypto("missing verifier".into()))?;
     check_verifier(&vk, verifier).map_err(|_| VaultError::WrongPassword)?;
 
-    // Decrypt records; preserve any that fail (corrupt/truncated ciphertext) as orphans
-    // rather than erroring out the whole unlock and losing the readable records with them.
     let mut records = Vec::new();
     let mut orphans = Vec::new();
     let mut tombstones: Vec<(String, i64)> = Vec::new();
     if let Some(arr) = file.get("records").and_then(Value::as_array) {
         for w in arr {
-            // A tombstone and a credential are both just sealed records in this same array, so
-            // classify on the AUTHENTICATED body (`open_kind`) — never on the cleartext
-            // `deleted` hint. Only a genuine decrypt failure is an orphan.
             match open_kind(&vk, w) {
                 Ok(Opened::Cred(c)) => records.push(c),
                 Ok(Opened::Tombstone) => {
@@ -629,8 +604,6 @@ pub fn reseal_with_salt(
     new_salt: &[u8],
 ) -> Result<Value, VaultError> {
     let cur_salt = file_salt(file).ok_or_else(|| VaultError::Crypto("missing salt".into()))?;
-    // Authenticate the password against the CURRENT key first. Without this a wrong password
-    // would "succeed", producing an empty vault under the new salt and destroying the records.
     let unlocked = unlock_vault(file, password)?;
     if !unlocked.orphans.is_empty() {
         return Err(VaultError::Crypto(format!(
@@ -640,7 +613,6 @@ pub fn reseal_with_salt(
         )));
     }
     if cur_salt == new_salt {
-        // Already on the shared salt — just stamp the version so `state_json` can report it.
         let mut out = file.clone();
         if let Some(o) = out.as_object_mut() {
             o.insert("v".into(), json!(KDF_V_SYNCED));
@@ -715,8 +687,6 @@ pub(crate) fn adopt_resealed<R: Runtime>(
 ) -> Result<(), String> {
     let salt = file_salt(new_file).ok_or("re-sealed vault is missing its salt")?;
     let version = file_version(new_file);
-    // Re-derive under the new salt. `reseal_with_salt` already authenticated the password
-    // against the old file, so a wrong password cannot reach here.
     let kdf = file_kdf(new_file);
     let vk = derive_vault_key_with(password, &salt, kdf)?;
     let st = app
@@ -727,8 +697,6 @@ pub(crate) fn adopt_resealed<R: Runtime>(
     g.version = version;
     g.kdf = kdf;
     g.key = Some(vk);
-    // `g.records` / `g.orphans` are deliberately untouched: a re-seal moves bytes, not data.
-    // If a re-seal ever did change the record set, that would be a bug worth failing on.
     persist(app, &g)
 }
 
@@ -762,17 +730,8 @@ pub(crate) fn merge_remote<R: Runtime>(
     let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
     let vk = g.key.clone().ok_or("vault is locked")?;
     let mut out = MergeOutcome::default();
-    // A tombstone that moved is itself a durable change, and it is the ONLY change a delete
-    // for a uuid this device never held makes: `records.retain` below removes nothing, so
-    // `changed` stays empty and — before this flag existed — `persist` was skipped and the
-    // marker was left in memory only. `vault.lock` then clears `g.tombstones` and
-    // `unlock_vault` rebuilds them from `vault.json`, so the delete was simply forgotten, and
-    // the credential the peer still holds came back the next time the user typed the password.
     let mut tombstone_dirty = false;
     let now = now_ms();
-    // Restored if the final write fails, so memory never holds a merge the disk does not: the
-    // sync push reads the in-memory records, and pushing a merge that was never saved would
-    // report state this device does not have.
     let before = (g.records.clone(), g.tombstones.clone());
 
     for r in remote {
@@ -780,17 +739,12 @@ pub(crate) fn merge_remote<R: Runtime>(
             out.quarantined.push("<no-uuid>".into());
             continue;
         };
-        // LWW here is on `updatedAt`, so a peer stamp far ahead of this clock would beat every
-        // later local edit (audit 2.1). Deferred, not quarantined: the record may be authentic,
-        // and "quarantined" tells the user it failed its integrity check, which it did not.
         if let Some(at) = r.get("updatedAt").and_then(Value::as_i64) {
             if !crate::sync_envelope::within_remote_skew(at, now) {
                 eprintln!("[aegis-vault] deferring {uuid}: its stamp is too far in the future");
                 continue;
             }
         }
-        // Authenticate FIRST. An unauthenticated record must not be able to displace a good one,
-        // and only an authenticated tombstone is allowed to delete anything.
         let cred = match open_kind(&vk, r) {
             Ok(Opened::Cred(c)) => c,
             Ok(Opened::Tombstone) => {
@@ -798,12 +752,6 @@ pub(crate) fn merge_remote<R: Runtime>(
                     out.quarantined.push(uuid.to_string());
                     continue;
                 };
-                // Last-writer-wins, like every other record: a local edit NEWER than this delete
-                // (made on this device while it had not yet seen the delete, typically offline)
-                // wins, and the delete is superseded — so it is neither applied nor recorded. A
-                // recorded marker would leave a credential and a tombstone for one uuid, which the
-                // file and the push would then both carry. Dropping the edit instead lost the
-                // user's newer data here and, through the next push, on every device.
                 if g.records
                     .iter()
                     .any(|c| c.uuid == uuid && c.updated_at > at)
@@ -811,7 +759,6 @@ pub(crate) fn merge_remote<R: Runtime>(
                     continue;
                 }
                 tombstone_dirty |= upsert_tombstone(&mut g.tombstones, uuid.to_string(), at);
-                // The delete is at least as new as any local copy: drop it.
                 let before = g.records.len();
                 g.records.retain(|c| c.uuid != uuid);
                 if g.records.len() != before {
@@ -825,20 +772,12 @@ pub(crate) fn merge_remote<R: Runtime>(
                 continue;
             }
         };
-        // The cleartext uuid the record claims must match the one the ciphertext authenticated
-        // under — `open_kind` binds uuid into the AAD, so a mismatch cannot have decrypted.
         debug_assert_eq!(cred.uuid, uuid);
-        // A delete at least as new as this edit wins. THIS is what makes a delete stick: the peer
-        // is pushing a version the user already removed, and accepting it would resurrect the
-        // credential — permanently, since that peer would re-push it on every pass.
         if is_tombstoned(&g.tombstones, &cred.uuid, cred.updated_at) {
             eprintln!(
                 "[aegis-vault] dropped {} — deleted at/after this edit",
                 cred.uuid
             );
-            // Only report a change if there WAS a local copy to remove. A peer re-pushing an
-            // already-deleted credential is a no-op, and listing it in `changed` would claim
-            // local state moved when it did not (and drive a pointless re-seal/push).
             let before = g.records.len();
             g.records.retain(|c| c.uuid != cred.uuid);
             if g.records.len() != before {
@@ -846,10 +785,6 @@ pub(crate) fn merge_remote<R: Runtime>(
             }
             continue;
         }
-        // Genuinely newer than the delete ⇒ the credential was re-added after the delete, so the
-        // delete no longer applies to it. A pass that reaches here has already put `uuid` in
-        // `changed` below (it either replaces the record or adds it), so this retire is never
-        // the only durable change in the pass and does not need the flag.
         g.tombstones.retain(|(u, _)| *u != cred.uuid);
         match g.records.iter_mut().find(|c| c.uuid == cred.uuid) {
             Some(local) => {
@@ -865,9 +800,6 @@ pub(crate) fn merge_remote<R: Runtime>(
         }
     }
 
-    // `tombstone_dirty` is load-bearing, not belt-and-braces: it is the ONLY signal that a
-    // delete with no local copy — the ordinary case on a device that never held the credential
-    // — has to reach the file at all.
     if !out.changed.is_empty() || tombstone_dirty {
         if let Err(e) = persist(app, &g) {
             (g.records, g.tombstones) = before;
@@ -928,19 +860,15 @@ pub(crate) fn stamp_shared_salt<R: Runtime>(
         .ok_or("vault state unavailable")?;
     let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
     let Some(file) = read_file(app) else {
-        return Ok(false); // no vault on this device
+        return Ok(false);
     };
     if file_salt(&file).as_deref() != Some(shared) {
-        return Ok(false); // our own salt is not the account's; that is adoption's job
+        return Ok(false);
     }
     if file_version(&file) >= KDF_V_SYNCED {
-        return Ok(false); // already stamped
+        return Ok(false);
     }
     if g.key.is_some() {
-        // Unlocked, so the live state is authoritative: stamp through `persist` rather than
-        // writing a snapshot of the file back. Refuse if the two disagree about the salt —
-        // stamping a file whose records are sealed under a different key would publish
-        // unopenable records, which is strictly worse than not syncing at all.
         if g.salt.as_slice() != shared {
             return Err(format!(
                 "the live vault is sealed under a different salt than its file ({} bytes vs {} \
@@ -953,9 +881,6 @@ pub(crate) fn stamp_shared_salt<R: Runtime>(
         persist(app, &g)?;
         return Ok(true);
     }
-    // Locked, so nothing can mutate the file and rewriting the one field in place is safe.
-    // The next `unlock` reads this version into `Inner::version`, which is what the next
-    // `persist` re-stamps from — so the stamp survives the next credential write too.
     let mut out = file;
     let Some(o) = out.as_object_mut() else {
         return Err("vault file is not a JSON object".into());
@@ -993,9 +918,7 @@ pub fn seal_vault_versioned(
     Ok(file_json_kdf(salt, verifier, &wire, v, kdf))
 }
 
-// ─── VaultState methods (pure, AppHandle-free) ──────────────────────────────
-
-#[allow(dead_code)] // pub methods called via ipc dispatcher — lib-crate analysis can't trace the dispatch
+#[allow(dead_code)]
 impl VaultState {
     /// Load an existing vault file into memory and derive the key.
     /// Returns `WrongPassword` if the password is wrong; `NotCreated` if `file` is None.
@@ -1005,10 +928,9 @@ impl VaultState {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.key = Some(unlocked.key);
         inner.records = unlocked.records;
-        inner.orphans = unlocked.orphans; // preserve undecryptable records (surfaced as `undecryptable`)
+        inner.orphans = unlocked.orphans;
         inner.tombstones = unlocked.tombstones;
         inner.created = true;
-        // Extract salt for re-sealing later, and the KDF version so `persist` keeps stamping it.
         if let Some(s) = file_salt(file) {
             inner.salt = s;
         }
@@ -1035,10 +957,10 @@ impl VaultState {
     /// Lock the vault: zeroize the derived key and drop all decrypted records.
     pub fn lock(&self) {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        inner.key = None; // Zeroizing<[u8;32]> zeroizes on drop
-        inner.records.clear(); // Cred implements ZeroizeOnDrop
+        inner.key = None;
+        inner.records.clear();
         inner.records.shrink_to_fit();
-        inner.orphans.clear(); // re-read from disk on next unlock
+        inner.orphans.clear();
         inner.tombstones.clear();
     }
 
@@ -1063,10 +985,7 @@ impl VaultState {
     /// Add or replace a credential (matched by uuid). Returns the updated on-disk JSON.
     pub fn upsert(&self, cred: Cred) -> Result<Value, VaultError> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // Copy the key bytes into a Zeroizing wrapper so the copy is zeroized on return,
-        // leaving no key residue on the stack after the function exits.
         let vk = Zeroizing::new(*inner.key.as_deref().ok_or(VaultError::Locked)?);
-        // Replace if uuid exists, otherwise append.
         if let Some(pos) = inner.records.iter().position(|r| r.uuid == cred.uuid) {
             inner.records[pos] = cred;
         } else {
@@ -1080,8 +999,6 @@ impl VaultState {
     /// Remove a credential by uuid. Returns the updated on-disk JSON.
     pub fn remove(&self, uuid: &str) -> Result<Value, VaultError> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // Copy the key bytes into a Zeroizing wrapper so the copy is zeroized on return,
-        // leaving no key residue on the stack after the function exits.
         let vk = Zeroizing::new(*inner.key.as_deref().ok_or(VaultError::Locked)?);
         inner.records.retain(|r| r.uuid != uuid);
         let file =
@@ -1104,13 +1021,6 @@ impl VaultState {
         Ok(inner
             .records
             .iter()
-            // A credential applies to the site it was saved for and to that site's SUBDOMAINS —
-            // child page → parent credential — never up or sideways (audit 2.6; it used to be
-            // inverted, offering `api.example.com`'s login on `example.com`). The suffix arm
-            // requires a dotted site, so a bare TLD typed as a "site" cannot match every page
-            // under it. Honest limit: there is no public-suffix list here (adding the `psl`
-            // crate would be a new dependency), so a site saved as e.g. `co.uk` WOULD match
-            // every `*.co.uk` page; only a user can create such a record.
             .filter(|c| {
                 let site = c.site.trim().to_lowercase();
                 site == needle || (site.contains('.') && needle.ends_with(&format!(".{site}")))
@@ -1119,8 +1029,6 @@ impl VaultState {
             .collect())
     }
 }
-
-// ─── Pure CRUD helpers (no AppHandle) ────────────────────────────────────────
 
 /// Push a new `Cred` with a fresh uuid and `updated_at = now` onto `recs`, returning
 /// a clone of the inserted record. Pure — no I/O, no AppHandle.
@@ -1168,9 +1076,6 @@ pub fn update_record(
         if let Some(v) = notes {
             c.notes = v.to_string();
         }
-        // `max(now, prev + 1)`, as `vault.remove` already stamps its tombstone: after a peer's
-        // edit stamped a few seconds ahead (inside the accepted skew window), the raw clock gave
-        // this LATER local edit a SMALLER stamp, and it lost LWW on every device (audit 2.2).
         c.updated_at = now.max(c.updated_at.saturating_add(1));
         true
     } else {
@@ -1191,8 +1096,6 @@ pub fn search<'a>(recs: &'a [Cred], q: &str) -> Vec<&'a Cred> {
         })
         .collect()
 }
-
-// ─── File I/O layer (generic over Runtime so tests use MockRuntime) ───────────
 
 /// Absolute path to the vault's at-rest file inside the app data dir.
 pub fn vault_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
@@ -1221,28 +1124,16 @@ pub fn persist<R: Runtime>(app: &AppHandle<R>, g: &Inner) -> Result<(), String> 
     for c in &g.records {
         records.push(seal_record(vk, c)?);
     }
-    // Deletion markers are sealed alongside the credentials so a delete survives a restart and,
-    // once synced, is what stops a peer re-adding the record. They must round-trip through the
-    // file exactly like a credential does — dropping them here would silently un-delete
-    // everything on the next launch.
-    // …except markers older than the store-wide GC age, which every device has long since
-    // synced past (the same `TOMBSTONE_GC_AGE_MS` the other synced stores reap at; the server
-    // keeps them three times as long). Without this the file grew by one marker per delete,
-    // forever (audit 2.8a).
     let cutoff = now_ms().saturating_sub(crate::sync_stores::TOMBSTONE_GC_AGE_MS);
     for (uuid, at) in g.tombstones.iter().filter(|(_, at)| *at >= cutoff) {
         records.push(seal_tombstone(vk, uuid, *at)?);
     }
-    // Pass through records that couldn't be decrypted on unlock verbatim — re-sealing only the
-    // decrypted set would permanently drop them (silent credential loss). They stay sealed as-is.
     records.extend(g.orphans.iter().cloned());
     let file = file_json_kdf(&g.salt, verifier, &records, g.version, g.kdf);
     let p = vault_path(app).ok_or("no app data dir")?;
     let txt = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
     crate::jsonstore::write_atomic(&p, txt.as_bytes()).map_err(|e| e.to_string())
 }
-
-// ─── IPC dispatcher ──────────────────────────────────────────────────────────
 
 fn now_ms() -> i64 {
     crate::jsonstore::now_ms()
@@ -1267,18 +1158,12 @@ fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     let (created, unlocked, count, undecryptable) = {
         let g = g.0.lock().unwrap_or_else(|e| e.into_inner());
         (g.created, g.key.is_some(), g.records.len(), g.orphans.len())
-    }; // guard dropped here — see the doc comment
+    };
     json!({
         "exists": created || vault_exists(app),
         "unlocked": unlocked,
         "count": count,
-        // Records present on disk that couldn't be decrypted (corrupt/truncated). Preserved,
-        // not dropped — the UI warns the user instead of silently losing credentials.
         "undecryptable": undecryptable,
-        // The vault is part of E2E sync, but only when BOTH the separate `syncVault` opt-in is
-        // on AND this device has adopted the account's shared salt. Until adoption happens the
-        // honest answer is false: records sealed here are unreadable on the account's other
-        // devices, so syncing them would only push blobs nobody can open.
         "syncEnabled": crate::sync_vault::is_sync_enabled(app),
     })
 }
@@ -1314,11 +1199,6 @@ pub fn dispatch<R: Runtime>(
     channel: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
-    // Zeroizing: this is the MASTER PASSWORD, and the closure hands out a fresh copy per call
-    // (3 call sites). A plain `String` left each copy in the heap until it was reused. The type
-    // is the fix rather than a manual `.zeroize()` at each of the three sites, because a new
-    // arm that forgot the wipe would then be a silent leak — with `Zeroizing` the compiler
-    // requires nothing and leaks nothing.
     let pw = || {
         Zeroizing::new(
             payload
@@ -1342,9 +1222,6 @@ pub fn dispatch<R: Runtime>(
             if password.len() < 8 {
                 return Some(Err("master password must be at least 8 characters".into()));
             }
-            // A vault created while the account already has a published shared salt is born
-            // sync-capable, so its very first record is readable by the other devices. This
-            // is the common "new phone joins an existing account" path.
             let shared = crate::sync_vault::cached_salt(app);
             let (salt, version) = match shared {
                 Some(s) => (s, KDF_V_SYNCED),
@@ -1356,7 +1233,6 @@ pub fn dispatch<R: Runtime>(
                     (s.to_vec(), KDF_V_LOCAL)
                 }
             };
-            // Every new vault is born on the current Argon2 parameters (D7).
             let kdf = crate::crypto::KdfParams::V2;
             let vk = match derive_vault_key_with(&password, &salt, kdf) {
                 Ok(k) => k,
@@ -1386,18 +1262,6 @@ pub fn dispatch<R: Runtime>(
             let Some(file) = read_file(app) else {
                 return Some(Err("no vault to unlock".into()));
             };
-            // Single source of truth: route through the same `VaultState::unlock` the unit
-            // tests exercise. It preserves undecryptable records as orphans (surfaced as
-            // `undecryptable` in state) instead of erroring and losing the readable records.
-            // Rate limit, checked BEFORE deriving the key.
-            //
-            // This used to `thread::sleep` the backoff after a wrong password. That is a hard
-            // freeze: `ipc` is a *synchronous* Tauri command, so it runs on the GUI thread
-            // (see src-tauri/AGENTS.md), and after 8 typos the sleep was 5 minutes *per
-            // attempt*, forever, with no way for the user to recover short of restarting.
-            // Refusing the attempt for the length of the window instead keeps the throttle
-            // while never blocking the UI, and skipping the Argon2id makes a rejected attempt
-            // cheap instead of merely slow.
             let wait = remaining_backoff_ms();
             if wait > 0 {
                 return Some(Err(backoff_message(wait, false)));
@@ -1411,14 +1275,8 @@ pub fn dispatch<R: Runtime>(
             }
             FAILED_ATTEMPTS.store(0, Ordering::Relaxed);
             LAST_FAILURE_MS.store(0, Ordering::Relaxed);
-            // D7: a vault still on the old Argon2 parameters is migrated now that the password is
-            // known to be right. Best-effort — the unlock already succeeded, so a migration that
-            // fails (a write error) leaves the vault on v1 and tries again at the next unlock.
             match migrate_kdf(&file, &pw()) {
                 Ok(Some(migrated)) => {
-                    // No `.bak`, and any older one goes too: both hold the v1 vault, which would
-                    // hand an offline attacker the weaker KDF this migration retires (final
-                    // review #2) — the same rule `sync_keystore` applies to its key blobs.
                     let written = vault_path(app)
                         .ok_or_else(|| "no app data dir".to_string())
                         .and_then(|p| {
@@ -1449,10 +1307,6 @@ pub fn dispatch<R: Runtime>(
                 Ok(None) => {}
                 Err(e) => eprintln!("[aegis-vault] KDF migration skipped: {e}"),
             }
-            // The password is only available here (not in the background sync pass), so this is
-            // where a local vault ADOPTS the account's shared salt and re-seals its records.
-            // Best-effort: a refusal leaves the vault local-only and is reported in state, never
-            // a failed unlock — the user's own records stay readable either way.
             let mut adopt_note: Option<String> = None;
             if let Err(e) = crate::sync_vault::try_adopt(app, &pw()) {
                 adopt_note = Some(e);
@@ -1513,8 +1367,6 @@ pub fn dispatch<R: Runtime>(
             if g.key.is_none() {
                 return Some(Err("vault is locked".into()));
             }
-            // Snapshot first: a failed write must leave memory matching disk, or the list (and
-            // the next sync push) would carry a record the file never got.
             let before = g.records.clone();
             add_record(
                 &mut g.records,
@@ -1542,7 +1394,6 @@ pub fn dispatch<R: Runtime>(
                 .unwrap_or("")
                 .to_string();
             let p = payload.get("partial").cloned().unwrap_or_else(|| json!({}));
-            // Must bind to owned Strings so the &str references live long enough.
             let opt_site_s = p.get("site").and_then(Value::as_str).map(str::to_string);
             let opt_username_s = p
                 .get("username")
@@ -1597,12 +1448,6 @@ pub fn dispatch<R: Runtime>(
                 .map(|c| c.updated_at);
             let before = (g.records.clone(), g.tombstones.clone());
             g.records.retain(|c| c.uuid != uuid);
-            // A delete that only vanished locally gets undone by the next pull from any peer that
-            // still has the record. Write a tombstone instead: sealed under the vault key (see
-            // `seal_tombstone`) and carried by the normal sync path, so the record stops coming
-            // back AND the server can finally reap its ciphertext. Strictly newer than the
-            // version being removed, so it wins the LWW comparison even when the delete lands in
-            // the same millisecond as the edit it removes.
             let at = now_ms().max(removed_at.map_or(i64::MIN, |a| a.saturating_add(1)));
             upsert_tombstone(&mut g.tombstones, uuid, at);
             if let Err(e) = persist(app, &g) {
@@ -1639,14 +1484,6 @@ pub fn dispatch<R: Runtime>(
             Some(Ok(json!(arr)))
         }
 
-        // `vault.autofill` was declared in `shared/types.ts` and typed as
-        // `Promise<VaultRecord[]>`, consumed by `useVaultAutofill`, and covered by tests —
-        // but every one of those tests runs against the IPC MOCK, so nothing ever proved a
-        // Rust arm existed. There was none, and the `ipc` chokepoint resolved unknown channels
-        // to `Ok(Value::Null)`, so in a release build it silently returned `null` and the
-        // declared return type was a lie. Now implemented: same lookup as
-        // `autofillSuggestions`, plus the optional `username` narrowing that is the only
-        // difference between the two channels.
         "vault.autofill" => {
             let domain = payload.get("domain").and_then(Value::as_str).unwrap_or("");
             let want_user = payload.get("username").and_then(Value::as_str);
@@ -1696,8 +1533,6 @@ pub fn dispatch<R: Runtime>(
         _ => None,
     }
 }
-
-// ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

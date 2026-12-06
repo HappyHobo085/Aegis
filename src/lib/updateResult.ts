@@ -1,9 +1,3 @@
-// src/lib/updateResult.ts
-//
-// The "Update all" button in the Filter Lists settings tab is a promise the user waits
-// on. That promise is built from a ONE-SHOT event, and a one-shot event is a promise the
-// core is under no obligation to ever fire.
-
 import type { ListUpdateResult } from '../../shared/types';
 
 /**
@@ -59,19 +53,11 @@ export function awaitUpdateResult<T = ListUpdateResult>(
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    // The unsubscribe handle and the timer handle are mutually referential: `finish`
-    // needs the timer to clear it, and the timer's callback needs `finish`. They are
-    // therefore properties of one mutable box rather than two `let` bindings — a `const`
-    // for `off` would be in the temporal dead zone if a transport delivered the event
-    // synchronously during registration, and `prefer-const` is right that each is
-    // assigned exactly once.
     const io: { off?: () => void; timer?: ReturnType<typeof setTimeout> } = {};
     const finish = (settle: () => void): void => {
       if (settled) return;
       settled = true;
       if (io.timer !== undefined) clearTimeout(io.timer);
-      // Release the one-shot listener on EVERY path, including the timeout — otherwise
-      // a lost refresh leaves a listener that will fire into nothing, forever.
       io.off?.();
       settle();
     };

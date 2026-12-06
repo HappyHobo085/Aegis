@@ -1,4 +1,3 @@
-// src/components/SyncSettingsTab.tsx
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Settings, SyncDevice, SyncState, VaultState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
@@ -41,7 +40,6 @@ function vaultBackingLabel(backing: SyncState['vaultBacking']): string {
 function isLoopbackHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h === '::1') return true;
-  // 127.0.0.0/8 is all loopback.
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (!m) return false;
   const octets = [m[1], m[2], m[3], m[4]].map(Number);
@@ -57,7 +55,7 @@ export function isInsecureRemoteUrl(url: string): boolean {
   try {
     u = new URL(url.trim());
   } catch {
-    return false; // unparseable / not yet typed — nothing to warn about
+    return false;
   }
   return u.protocol === 'http:' && !isLoopbackHost(u.hostname);
 }
@@ -140,22 +138,14 @@ export function SyncSettingsTab({
   const [setupPassphrase, setSetupPassphrase] = useState('');
   const [restorePassphrase, setRestorePassphrase] = useState('');
   const [unlockPassphrase, setUnlockPassphrase] = useState('');
-  // The server's registration secret, when it requires one to create a NEW account. Held only
-  // in this component's state and handed to the one setup call that uses it — never persisted.
   const [registrationCode, setRegistrationCode] = useState('');
   const [devices, setDevices] = useState<SyncDevice[]>([]);
   const [forget, setForget] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [testStatus, setTestStatus] = useState('');
-  // The vault's own view of whether it is actually syncing — the opt-in flag alone is not
-  // enough (the vault must also have adopted the account's shared salt), so the UI reports
-  // what the core thinks rather than echoing the checkbox back at the user.
   const [vaultState, setVaultState] = useState<VaultState | null>(null);
 
-  // The core's `state_json` is the source of truth for the waiver (it is what the sync
-  // requests are actually validated against); the settings value is the fallback for a
-  // stale/mocked state so the checkbox still reflects the last write immediately.
   const allowInsecure = state.allowInsecure ?? settings.syncAllowInsecure === true;
   const setAllowInsecure = (on: boolean) => {
     update({ syncAllowInsecure: on });
@@ -173,19 +163,14 @@ export function SyncSettingsTab({
     refreshVaultState();
   }, [refreshVaultState]);
 
-  // Keep the URL field in step with the backend value (e.g. after enable/import).
   useEffect(() => {
     setServerUrl(state.serverUrl);
   }, [state.serverUrl]);
 
-  // Never let a revealed recovery phrase linger across an enable/disable transition (it
-  // would otherwise carry from the enabled view into the setup view, or vice versa).
   useEffect(() => {
     setPhrase(null);
   }, [state.enabled]);
 
-  // Refresh the device list while enabled (and after each sync). Use a ref for sync
-  // to avoid stale closures while keeping stable deps.
   const syncRef = useRef(sync);
   syncRef.current = sync;
 
@@ -248,8 +233,6 @@ export function SyncSettingsTab({
     }
   };
 
-  // The owner is the only device the server lets approve or reject a join request, so only the
-  // owner is offered the buttons (anyone else would get a 403 for pressing them).
   const thisIsOwner = devices.some((d) => d.isThisDevice && d.isOwner === true);
 
   const unlock = async () => {
@@ -487,15 +470,6 @@ export function SyncSettingsTab({
             Settings &rarr; Sync &rarr; Devices and approve it, then press Sync now here.
           </p>
         )}
-        {/*
-          A rejected vault write is the ONLY signal the user gets that a peer tried to write to
-          their vault and the core refused it: the record is quarantined rather than merged, and
-          the sync pass itself still SUCCEEDS, because a forged record is a security outcome and
-          not a sync failure. So it is reported here as its own alert rather than folded into
-          `state.lastError` — folding it in would make a successful pass look like a failed one.
-          `role="alert"` so a screen reader announces it; the count is pluralised so "1 record" is
-          not copy-pasted into "1 records".
-        */}
         {sync.quarantined && (
           <p className="sync-tab__error" role="alert">
             {sync.quarantined.count === 1
@@ -583,10 +557,6 @@ export function SyncSettingsTab({
               type="button"
               disabled={busy}
               onClick={() =>
-                // The core refuses `sync.getRecoveryPhrase` unless `confirm: true`, and the hook
-                // no longer hardcodes that flag — so the user has to actually say yes. This is
-                // the highest-sensitivity value in the app; a single click that silently reveals
-                // 24 words is not a confirmation.
                 void (async () => {
                   if (
                     await confirm(
@@ -680,8 +650,6 @@ export function SyncSettingsTab({
         </ul>
       </section>
 
-      {/* Destructive, so it is visually separated from everything above it: "disable and
-          forget the keys" is not an action anyone should reach by muscle memory. */}
       <section className="settings-section settings-section--danger" aria-label="Disable sync">
         <h3 className="settings-section__title">Disable sync</h3>
         <label className="settings-row">

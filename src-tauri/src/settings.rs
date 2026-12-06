@@ -2,9 +2,6 @@
 //! a single config object doesn't need a DB. Lists (favorites/history/…) get a
 //! real store in Phase 2; settings staying JSON is fine and keeps this contained.
 use std::path::PathBuf;
-// `AtomicBool` is only used by the Android mirror, so it carries the SAME cfg the global does.
-// Gated rather than `allow(dead_code)`d because the absence of a reader off Android is the
-// truth, and because CI injects `-D warnings` from outside the repo.
 #[cfg(any(target_os = "android", test))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,8 +37,6 @@ pub struct SettingsCache {
 /// every write to `settings.json`, or a getter could return a stale value.
 fn invalidate_cache<R: Runtime>(app: &AppHandle<R>) {
     if let Some(cache) = app.try_state::<SettingsCache>() {
-        // Bump even if we cannot take the value lock: a writer that fails to lock is a
-        // writer that did not store anything, and the generation is what `load` checks.
         cache.generation.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut g) = cache.value.write() {
             *g = None;
@@ -129,8 +124,6 @@ pub fn note_https_only(on: bool) {
     LAST_HTTPS_NOTE.with(|c| c.set(Some(on)));
 }
 
-// This THREAD's most recent push, for tests: `ANDROID_HTTPS_ONLY` is process-global, so a
-// parallel test could overwrite it between a call and its assertion.
 #[cfg(test)]
 thread_local! {
     static LAST_HTTPS_NOTE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -159,20 +152,13 @@ pub fn write<R: Runtime>(app: &AppHandle<R>, value: &Value) -> Result<(), String
     let Some(p) = store_path(app) else {
         return Err("no app data dir".to_string());
     };
-    // `unwrap_or_default()` here meant a serialization failure wrote an EMPTY settings file
-    // and reported success. `Value` always serializes, so this cannot happen in practice —
-    // which is exactly why the old shape was free to lie.
     let txt = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     crate::jsonstore::write_atomic(&p, txt.as_bytes()).map_err(|e| {
         eprintln!("[aegis] failed to persist settings: {e}");
         e.to_string()
     })?;
-    // Mirror the policy into the Android JNI global on every write — an imported bundle and
-    // a synced record. (`apply_local` writes the file itself and pushes on its own.)
     #[cfg(any(target_os = "android", test))]
     note_https_only(https_only(app));
-    // The file changed — drop the cache so getters re-read the new values. Only on success:
-    // nothing changed on disk, so the cache is still correct.
     invalidate_cache(app);
     Ok(())
 }
@@ -402,16 +388,9 @@ pub(crate) fn load<R: Runtime>(app: &AppHandle<R>) -> Value {
     if let Some(v) = cache.value.read().ok().and_then(|g| g.clone()) {
         return v;
     }
-    // Capture the generation BEFORE reading the file. If a write lands while we parse, the
-    // generation moves and we must not publish our pre-write result over the fresh value
-    // (see `SettingsCache::generation`). Ordering is Relaxed, which is sufficient: the only
-    // requirement is that this load is not reordered *after* the file read, and Relaxed still
-    // forbids that within a single thread's program order.
     read_and_cache(app, &cache, || read_from_disk(app))
 }
 
-// Test-only: runs just before `read_and_cache` takes the cache's write lock, so a test can land
-// a write in the window between the generation check and the publish (audit 7.2).
 #[cfg(test)]
 thread_local! {
     static PRE_PUBLISH_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -439,16 +418,11 @@ fn read_and_cache<R: Runtime>(
         #[cfg(test)]
         run_pre_publish_hook();
         if let Ok(mut g) = cache.value.write() {
-            // Re-check UNDER the write lock (audit 7.2): a write could land between the check
-            // above and acquiring the lock. `invalidate_cache` bumps the generation before it
-            // takes this lock, so a writer either bumped already (seen here → skip) or will
-            // clear the cache after we release it — never after our stale publish.
             if cache.generation.load(Ordering::Relaxed) == seen {
                 *g = Some(s.clone());
             }
         }
-    } // else: a write landed mid-read and already cleared the cache; publishing now would
-      // resurrect the value it just replaced.
+    }
     s
 }
 
@@ -456,8 +430,6 @@ fn read_and_cache<R: Runtime>(
 fn read_from_disk<R: Runtime>(app: &AppHandle<R>) -> Value {
     let mut s = defaults();
     if let Some(p) = store_path(app) {
-        // read_value_with_backup recovers from settings.json.bak if the primary is corrupt
-        // (instead of resetting every key to its default) and parses it just once.
         if let Some(saved) = crate::jsonstore::read_value_with_backup(&p) {
             merge(&mut s, &saved);
         }
@@ -474,18 +446,6 @@ fn merge(base: &mut Value, over: &Value) {
     }
 }
 
-// Depth of the settings store lock held by THIS thread.
-//
-// A `//` comment, not `///`: this sits on a `thread_local!` macro invocation, and rustdoc
-// does not document macro invocations, so `///` here is an `unused_doc_comments` warning —
-// i.e. a build failure under the `-D warnings` CI injects from outside the repo.
-//
-// `jsonstore::with_store_lock` is a `parking_lot::Mutex`, so taking it twice on one thread
-// DEADLOCKS rather than erroring. The locked regions below call each other by design
-// (`merge_remote` -> `apply_synced`, `apply_local` -> `record_change`), so the invariant is
-// "one level only" — and it is a hand-maintained one, because adding a store lock is a
-// routine-looking edit. This counter turns a violation into a clear panic in `cargo test`
-// instead of a suite that hangs and reads like a slow build.
 #[cfg(test)]
 thread_local! {
     static SETTINGS_LOCK_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -540,15 +500,6 @@ fn with_settings_store_lock<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Per-key sync projection (F2a). settings.json stays FLAT + untouched (all getters and
-// the heavily-tested load/merge path are unchanged), so a deleted key still resurrects to
-// its default via the defaults overlay — which is exactly the "reset to default" semantic
-// we want. The SYNCABLE state lives in a parallel `settings-sync.json`: one record per key
-// `{key, value, uuid, hlc, deleted}`. F2b merges per-key (LWW) and calls `apply_synced` to
-// write the result back into the flat file (or remove a key → it falls to default).
-// ---------------------------------------------------------------------------
-
 fn sync_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path()
         .app_data_dir()
@@ -602,8 +553,6 @@ fn ensure_sync_projection<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
     assert_holding_settings_lock("ensure_sync_projection");
     let mut recs = load_sync_records(app);
     if !recs.is_empty() {
-        // A key that BECAME local-only (e.g. `webrtcPolicy`, audit 4.4) can still sit in a
-        // projection written by an older build, and would otherwise keep being pushed to peers.
         let before = recs.len();
         recs.retain(|r| {
             !r.get("key")
@@ -622,12 +571,10 @@ fn ensure_sync_projection<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
     if let Some(obj) = on_disk.as_ref().and_then(|v| v.as_object()) {
         for (k, v) in obj {
             if is_local_only(k) {
-                continue; // see LOCAL_ONLY_KEYS
+                continue;
             }
             let hlc = crate::sync_envelope::Hlc::zero(&node);
             recs.push(json!({
-                // uuid == the key: deterministic so every device's record for a key shares
-                // one server identity (HLC-LWW dedups; no per-device orphan records).
                 "key": k, "value": v.clone(), "uuid": k,
                 "hlc": serde_json::to_value(&hlc).unwrap_or(Value::Null),
                 "deleted": false,
@@ -647,8 +594,6 @@ fn ensure_sync_projection<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
 /// [`assert_holding_settings_lock`].
 fn record_change<R: Runtime>(app: &AppHandle<R>, key: &str, value: &Value) {
     assert_holding_settings_lock("record_change");
-    // Local-only settings are written to the flat file by `settings.set` but never become
-    // sync records — a waiver one device grants must not grant itself on the others.
     if is_local_only(key) {
         return;
     }
@@ -658,7 +603,6 @@ fn record_change<R: Runtime>(app: &AppHandle<R>, key: &str, value: &Value) {
         .iter_mut()
         .find(|r| r.get("key").and_then(Value::as_str) == Some(key))
     {
-        // No HLC churn if the value didn't actually change (and it isn't a revive).
         if r.get("value") == Some(value)
             && !r.get("deleted").and_then(Value::as_bool).unwrap_or(false)
         {
@@ -676,7 +620,7 @@ fn record_change<R: Runtime>(app: &AppHandle<R>, key: &str, value: &Value) {
     } else {
         let hlc = crate::sync_envelope::tick(&node, crate::jsonstore::now_ms());
         recs.push(json!({
-            "key": key, "value": value.clone(), "uuid": key, // deterministic id (see ensure_sync_projection)
+            "key": key, "value": value.clone(), "uuid": key,
             "hlc": serde_json::to_value(&hlc).unwrap_or(Value::Null),
             "deleted": false,
         }));
@@ -720,7 +664,6 @@ fn merge_projection(
         let Some(rhlc) = crate::sync_envelope::from_value(r) else {
             continue;
         };
-        // A far-future stamp would out-rank every later local change (audit 2.1).
         if !crate::sync_envelope::within_remote_skew(rhlc.wall_ms, now_ms) {
             eprintln!("[aegis] deferring synced setting {key:?}: its stamp is too far ahead");
             continue;
@@ -784,12 +727,6 @@ pub fn merge_remote_for_sync<R: Runtime>(
             return Ok(Vec::new());
         }
         if !apply_synced(app, &merged) {
-            // The flat write failed, so the projection was deliberately NOT advanced (see
-            // `apply_synced`). Two consequences, both wanted: these keys genuinely did not
-            // change, so no `sync.changed` event is owed; and the peer's record still wins the
-            // next merge, so a transient failure (a full disk, a read-only mount) heals on the
-            // next pass instead of being lost for good. The sync pass is told, so it fails
-            // this namespace instead of calling it synced.
             return Err("failed to save synced settings".to_string());
         }
         Ok(changed)
@@ -826,17 +763,11 @@ pub fn sync_records<R: Runtime>(app: &AppHandle<R>) -> Vec<Value> {
 /// the only self-healing direction available.
 pub fn apply_synced<R: Runtime>(app: &AppHandle<R>, records: &[Value]) -> bool {
     assert_holding_settings_lock("apply_synced");
-    // Start from the saved flat file (NOT defaults overlay) so we only touch synced keys.
     let path = store_path(app);
     let saved = path
         .as_ref()
         .and_then(|p| crate::jsonstore::read_with_backup(p))
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    // A file that EXISTS but cannot be read (neither it nor its `.bak` parses, or the read
-    // failed) is not an empty one (audit 7.3). Starting from `{}` and writing that back
-    // replaced every local-only and unsynced key on disk with nothing. Refuse instead: the
-    // file stays recoverable, and returning false leaves the projection where it was, so the
-    // same records win again on the next pass. Only a genuinely ABSENT file starts empty.
     let mut flat = match saved {
         Some(v) => v,
         None if path.as_ref().is_some_and(|p| p.exists()) => {
@@ -850,26 +781,12 @@ pub fn apply_synced<R: Runtime>(app: &AppHandle<R>, records: &[Value]) -> bool {
             let Some(key) = r.get("key").and_then(Value::as_str) else {
                 continue;
             };
-            // Defense in depth against `LOCAL_ONLY_KEYS`: even a record that somehow reached
-            // the projection (an older build, a hand-edited file) must not decide a local-only
-            // setting on this device.
             if is_local_only(key) {
                 continue;
             }
             if r.get("deleted").and_then(Value::as_bool).unwrap_or(false) {
-                obj.remove(key); // → load() falls back to the default for this key
+                obj.remove(key);
             } else if let Some(v) = r.get("value") {
-                // A sync record is attacker-writable input: the account's sync root is all a
-                // peer needs, and the record is replayed verbatim on every device. Without this
-                // check a peer could set `homeUrl` to `file:///home/u/.ssh/id_rsa` — which
-                // `home_url()` accepts, because it only checks that the string parses as a URL —
-                // and the content webview would load that local file on every launch.
-                //
-                // `settings.set` runs the same validator, so enforcing it here is what makes the
-                // allowlist an actual invariant rather than a renderer-only courtesy. A record
-                // that fails is skipped (leaving the local value) and logged: skipping is the
-                // safe direction, since a rejected delete leaves a setting the user set, never
-                // silently resets one.
                 match validate_setting(key, v) {
                     Ok(()) => {
                         obj.insert(key.to_string(), v.clone());
@@ -885,15 +802,9 @@ pub fn apply_synced<R: Runtime>(app: &AppHandle<R>, records: &[Value]) -> bool {
         eprintln!("[aegis] settings did not land, leaving the sync projection untouched: {e}");
         return false;
     }
-    // Only now is "this peer's record has been applied here" true.
     save_sync_records(app, records);
-    // Android: a synced webrtcPolicy change must update the document-start shim's policy
-    // global too (its JNI getter reads the global, not the file) — mirror settings.set so
-    // a peer-synced change is honored on new tabs without a restart. Cheap; re-push always.
     #[cfg(target_os = "android")]
     crate::webrtc_shim::note_policy(&webrtc_policy(app));
-    // Android: same pattern for antiFingerprint — the farble level global is read by the
-    // NativeFarble JNI getter (no AppHandle available there); re-push on every synced change.
     #[cfg(target_os = "android")]
     crate::farble::note_level(&crate::farble::level(app));
     true
@@ -919,9 +830,6 @@ pub fn apply_synced<R: Runtime>(app: &AppHandle<R>, records: &[Value]) -> bool {
 /// (a peer's sync record) and `data::import` (a pasted/imported bundle). Neither goes through
 /// `settings.set`, so before they were wired in here the allowlist guarded only the renderer.
 pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
-    // Helper: require an absolute, non-`file:` URL. `file:` in particular is reachable from the
-    // chrome webview and would let a compromised renderer turn the home page into a local file
-    // read that re-loads on every launch.
     let http_url = |v: &Value, what: &str| -> Result<String, String> {
         let s = v
             .as_str()
@@ -935,23 +843,9 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
             .map_err(|_| format!("{what} must be an absolute URL"))?;
         match u.scheme() {
             "http" | "https" => {}
-            // about: is the legitimate "clear it" value for homeUrl.
             "about" if what == "homeUrl" => {}
             other => return Err(format!("{what} must be http(s), got {other:?}")),
         }
-        // Refuse `user:password@host`. This is the one URL shape that makes a user read a
-        // trusted name and be somewhere else: every browser strips userinfo from the address
-        // bar, so `https://bank.example@evil.example/` displays as `evil.example/` and the
-        // part the user should be reading is the part they never see. It is not cosmetic
-        // here — `homeUrl` re-loads on every launch, and `syncServerUrl` is a request the
-        // sync client makes, one that `syncAllowInsecure` may send in CLEARTEXT, so the
-        // userinfo is a credential going to a host the setting never named. The authoritative
-        // host is always `u.host_str()` regardless, which is why nothing downstream has to
-        // know this was checked; the check is here so the CONFIGURATION can never hold one.
-        //
-        // Checked against the PARSED url rather than the raw string, so an `@` in a query or
-        // a path (`?to=a@b.com`) is not a false positive — `Url` puts userinfo before the host
-        // and nowhere else.
         if u.username() != "" || u.password().is_some() {
             return Err(format!(
                 "{what} must not carry userinfo (`user:password@`) — it makes the address bar \
@@ -991,8 +885,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
         "homeUrl" => {
             http_url(v, "homeUrl")?;
         }
-        // A search *template* is interpolated with the query, so it must be an http(s) URL and
-        // must contain the placeholder — a template without `%s` sends every query nowhere.
         "defaultSearchTemplate" => {
             let t = http_url(v, "defaultSearchTemplate")?;
             if !t.contains("%s") {
@@ -1000,16 +892,11 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
             }
         }
         "syncServerUrl" => {
-            // Empty clears it. Non-empty is validated for SHAPE here; the https-unless-loopback
-            // rule is enforced at point of use in `sync::validated_base`, because this field is
-            // also settable via an imported bundle and a sync record.
             if v.as_str().is_some_and(|s| s.trim().is_empty()) {
                 return Ok(());
             }
             http_url(v, "syncServerUrl")?;
         }
-        // A download directory is a *path*, not a URL: it must be absolute and must not contain
-        // a NUL (which would truncate the path at the syscall boundary on unix).
         "downloadDir" => {
             let s = v
                 .as_str()
@@ -1026,8 +913,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                 }
             }
         }
-        // Free-form but bounded: it is rendered as CSS, so cap the length and require it to
-        // look like a CSS colour rather than an arbitrary token stream.
         "primaryColor" => {
             let s = v
                 .as_str()
@@ -1035,7 +920,7 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                 .trim()
                 .to_string();
             if s.is_empty() {
-                return Ok(()); // "use the default"
+                return Ok(());
             }
             if s.len() > 32 {
                 return Err("primaryColor is too long".into());
@@ -1065,17 +950,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                 return Err("searchEngines may hold at most 32 entries".into());
             }
             for e in arr {
-                // The field is `template`, NOT `url`. This validator used to require a `url`
-                // key, which no producer has ever written: `defaults()` seeds
-                // `{id, name, template}` (see the `searchEngines` default), `shared/types.ts`
-                // declares `SearchEngine {id, name, template}`, and `SearchTab` builds exactly
-                // that shape. The effect was that the validator rejected the app's OWN default
-                // value, so every Add/Edit/Delete in Settings → Search failed with "each search
-                // engine needs a url", a `data.import` bundle's engines were refused (and
-                // reported as a refused setting), and — once `apply_synced` began running this
-                // validator — a peer's engines could not sync either. The autopilot spec that
-                // drives that form only asserts `settings.set` was *called* with the array, so
-                // the rejection never showed up as a test failure.
                 let field = |k: &str| -> Result<&str, String> {
                     let s = e
                         .get(k)
@@ -1084,8 +958,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                     if s.trim().is_empty() {
                         return Err(format!("search engine {k} must not be empty"));
                     }
-                    // `id` is slugified into component keys and `name`/`template` are rendered
-                    // as text; cap both so a peer cannot use this array as unbounded storage.
                     if s.len() > 200 {
                         return Err(format!("search engine {k} is too long"));
                     }
@@ -1093,9 +965,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                 };
                 field("id")?;
                 field("name")?;
-                // A template is interpolated with the query, so — exactly like
-                // `defaultSearchTemplate` — it must be an http(s) URL and must carry the
-                // placeholder. A template without `%s` sends every query nowhere.
                 let t = field("template")?;
                 let u = t
                     .parse::<url::Url>()
@@ -1108,14 +977,6 @@ pub(crate) fn validate_setting(key: &str, v: &Value) -> Result<(), String> {
                 }
             }
         }
-        // `proxy` is an object whose fields are sanitised field-by-field in
-        // `proxy.rs::ProxyConfig::from_value` — the one place a `ProxyConfig` is ever built,
-        // and it applies its own stricter rules including the host charset that keeps Windows
-        // arg injection out — so only its presence is checked here. Note the value that
-        // reaches this validator is `serde_json::to_value` of that sanitised struct, never the
-        // caller's bytes verbatim; an object of the wrong shape is blanked to the "off" default
-        // rather than stored. (An earlier version of this comment named a `proxy.rs::set_config`
-        // that has never existed.)
         "proxy" => {
             if !v.is_object() {
                 return Err("proxy must be an object".into());
@@ -1143,27 +1004,11 @@ pub(crate) fn validate_setting_for_test(key: &str, v: &Value) -> Result<(), Stri
 /// user's policy said it should not.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol name
-// means two libraries could export the same symbol, which the linker leaves undefined. That
-// is inherent to every JNI entry point (Kotlin resolves the symbol by name), so it is allowed
-// here explicitly rather than by the module scope — `deny(unsafe_code)` in lib.rs would
-// otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeSettings_httpsOnly(
     _env: jni::JNIEnv<'_>,
     _this: jni::objects::JObject<'_>,
 ) -> jni::sys::jboolean {
-    // Defensive guard: a panic must not unwind across the FFI boundary into Java, which is UB.
-    // The body reads one atomic, so this cannot panic in practice — the guard is here because
-    // "it cannot panic today" is exactly the claim that stops being true after the next edit,
-    // and an FFI abort is not a recoverable failure mode. Uses the crate's shared `ffi_guard`,
-    // the same one every other JNI export uses.
-    //
-    // On a panic the fallback is the PROTECTIVE value, not `false`: a getter that cannot read
-    // policy must keep upgrading, or it silently drops HTTPS-Only protection for every later
-    // navigation. (The ad-block JNI getters fail OPEN instead — there the protective direction
-    // is to not block. Deliberately opposite, because the two defences protect against
-    // different things.)
     match crate::ffi_guard(android_https_only) {
         Some(on) => on as jni::sys::jboolean,
         None => {
@@ -1211,7 +1056,7 @@ pub(crate) fn apply_imported<R: Runtime>(
     incoming: &Value,
 ) -> Result<Vec<String>, String> {
     with_settings_store_lock(|| {
-        let mut merged = load(app); // start from the CURRENT values, not defaults
+        let mut merged = load(app);
         let mut refused = Vec::new();
         if let Some(obj) = incoming.as_object() {
             for (k, v) in obj {
@@ -1229,12 +1074,6 @@ pub(crate) fn apply_imported<R: Runtime>(
             }
         }
         write(app, &merged)?;
-        // Stamp every IMPORTED key with a fresh HLC, so the restore out-ranks what peers hold.
-        // The projection used to be wiped and re-seeded with `Hlc::zero` (the migration floor),
-        // so the very next pull of ANY peer record for an imported key won and the import was
-        // reverted (audit 2.3). Keys the bundle did not carry keep their existing stamps, so a
-        // newer peer edit of THOSE still wins — the import cannot invent a stamp for a value it
-        // did not restore. Refused keys never landed, so they are not stamped either.
         let _ = ensure_sync_projection(app);
         if let Some(obj) = incoming.as_object() {
             for (k, v) in obj {
@@ -1263,14 +1102,9 @@ pub(crate) fn apply_local<R: Runtime>(
     payload: &Value,
 ) -> Result<Value, String> {
     with_settings_store_lock(|| {
-        // Materialize the projection from the PRE-change on-disk settings FIRST, so a
-        // key's first edit is recorded as a real (ticked) change — not folded into the
-        // migration seed (whose floor HLC would lose to a peer's later default).
         let _ = ensure_sync_projection(app);
         let mut current = load(app);
         if let Some(partial) = payload.get("partial") {
-            // Validate BEFORE merging, and reject the whole batch on the first bad entry so
-            // a multi-field form write is all-or-nothing rather than half-applied.
             if let Some(obj) = partial.as_object() {
                 for (k, v) in obj {
                     validate_setting(k, v)?;
@@ -1290,21 +1124,14 @@ pub(crate) fn apply_local<R: Runtime>(
                 Err(e) => return Err(e.to_string()),
             }
         }
-        // The file changed — drop the cache so getters re-read the new values.
         invalidate_cache(app);
-        // Android: refresh the HTTPS-Only JNI global (audit 7.1). This path writes the file
-        // itself rather than through `write`, so it has to push the policy itself too —
-        // without this the toggle only took effect after a restart.
         #[cfg(any(target_os = "android", test))]
         note_https_only(https_only(app));
-        // Update the per-key sync projection for each key the renderer set.
         if let Some(partial) = payload.get("partial").and_then(Value::as_object) {
             for (k, v) in partial {
                 record_change(app, k, v);
             }
         }
-        // Android: keep the WebRTC document-start shim's policy in sync (its JNI getter
-        // has no AppHandle). New tabs pick up the change; desktop reads settings directly.
         #[cfg(target_os = "android")]
         crate::webrtc_shim::note_policy(
             current
@@ -1312,8 +1139,6 @@ pub(crate) fn apply_local<R: Runtime>(
                 .and_then(Value::as_str)
                 .unwrap_or("public-only"),
         );
-        // Android: keep the farble level global in sync — the NativeFarble JNI getter reads
-        // it (no AppHandle). New tabs pick up the change; desktop reads settings directly.
         #[cfg(target_os = "android")]
         crate::farble::note_level(
             current

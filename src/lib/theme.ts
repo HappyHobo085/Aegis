@@ -1,4 +1,3 @@
-// src/lib/theme.ts
 import type { Settings } from '../../shared/types';
 
 export type ThemeMode = 'system' | 'dark' | 'light';
@@ -54,7 +53,6 @@ export function parseHexColor(hex: string): { r: number; g: number; b: number; a
   if (!m) return null;
   let h = m[1];
   if (h.length === 3 || h.length === 4) {
-    // `#abc` → `aabbcc`, `#abcd` → `aabbccdd`
     h = h
       .split('')
       .map((c) => c + c)
@@ -106,9 +104,6 @@ export interface AccentTokens {
 export function accentTokens(accentHex: string): AccentTokens {
   const rgb = parseHexColor(accentHex);
   const onAccent = onAccentTextColor(accentHex);
-  // Unparseable accent: keep the caller's string for the accent itself and degrade the
-  // derived tokens, rather than writing invalid custom properties. (The Rust validator
-  // rejects these upstream; this only guards an imported bundle or a hand-set DOM style.)
   if (!rgb) {
     return {
       accent: accentHex,
@@ -140,15 +135,11 @@ export function applyTheme(
 ): void {
   const root = document.documentElement;
   const t = accentTokens(s.primaryColor);
-  // Canonical tokens FIRST — these are the ones index.css's ~44 `var(--accent)` /
-  // `var(--on-accent)` rules actually read, and the contrast guard only takes effect
-  // because `--on-accent` is one of them.
   root.style.setProperty('--accent', t.accent);
   root.style.setProperty('--on-accent', t.onAccent);
   root.style.setProperty('--accent-hover', t.hover);
   root.style.setProperty('--accent-gradient', t.gradient);
   root.style.setProperty('--accent-glow', t.glow);
-  // Legacy aliases, kept in sync for the rules still referencing the old names.
   root.style.setProperty('--accent-color', t.accentColor);
   root.style.setProperty('--text-on-accent', t.textOnAccent);
   const resolved = resolveTheme(s.themeMode ?? 'system', prefersDarkScheme());

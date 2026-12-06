@@ -1,15 +1,3 @@
-// src/popover/SitePanel.tsx
-//
-// The site-information panel, rendered on the popover surface.
-//
-// This is a MIRROR. The chrome's own `.site-identity` stays mounted — hidden with `opacity: 0`
-// rather than unmounted — because `useDialog`'s focus trap and its two action buttons have to
-// live in a document the keyboard can reach (the surface is `aria-hidden`, and focus cannot
-// cross a webview boundary at all). The cost of that choice is recorded in the Phase-4 ledger:
-// keyboard activation works, but there is no visible focus ring.
-//
-// So this panel renders the same information and nothing else. It never acts: a button press
-// reports an action NAME and the chrome runs its own handler against its own origin.
 import { Trash2 } from 'lucide-react';
 import { parseSitePayload } from './sitePayload';
 import { reportAction } from './PopoverPanel';

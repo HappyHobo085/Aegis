@@ -1,4 +1,3 @@
-// src/components/HomeTab.tsx
 import { useEffect, useRef, useState } from 'react';
 import type { Settings } from '../../shared/types';
 import { toast } from '../lib/toast';
@@ -11,8 +10,6 @@ export interface HomeTabProps {
 
 export function HomeTab({ settings, update }: HomeTabProps) {
   const [homeUrl, setHomeUrl] = useState(settings.homeUrl);
-  // Re-sync the draft when the persisted value changes externally (sync push / data import) —
-  // but keep the user's in-progress edit (only adopt when they haven't touched it).
   const lastPropRef = useRef(settings.homeUrl);
   useEffect(() => {
     if (settings.homeUrl !== lastPropRef.current) {
@@ -27,10 +24,6 @@ export function HomeTab({ settings, update }: HomeTabProps) {
         await update({ homeUrl: homeUrl.trim() });
         toast.success('Saved');
       } catch (e) {
-        // The core validates the home URL and REFUSES a bad one. That rejection used to
-        // escape this floating async IIFE as an unhandled promise rejection — invisible
-        // in the UI, so a refused save looked exactly like a Save button that did nothing.
-        // The draft is deliberately left alone so the user can correct and retry.
         toast.error(saveErrorText(e));
       }
     })();

@@ -1,4 +1,3 @@
-// src/lib/schemes.ts
 import { ALLOWED_NAV_SCHEMES } from '../../shared/types';
 
 /**

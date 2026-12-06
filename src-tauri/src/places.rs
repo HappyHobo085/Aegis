@@ -113,17 +113,9 @@ pub fn dispatch<R: Runtime>(
     channel: &str,
     payload: &Value,
 ) -> Option<Result<Value, String>> {
-    // Every arm below is a read-modify-write on ONE jsonstore collection, and the
-    // background sync thread writes the same files via `sync_stores::merge_into`. Hold that
-    // store's write lock for the whole `match` so the two cannot interleave — otherwise a
-    // `favorites.add` landing between sync's read and sync's save is silently dropped.
-    // The store is the channel's prefix (`favorites.add` → `favorites`), so one rule covers
-    // every arm. Read-only arms are unaffected apart from a little serialization on the
-    // same collection, which is the correct trade for losing no writes.
     let store_arc = crate::jsonstore::store_lock(store_of(channel));
     let _store_guard = store_arc.lock();
     match channel {
-        // ---- favorites ----
         "favorites.list" => Some(Ok(json!(jsonstore::live(jsonstore::load_synced(
             app,
             "favorites"
@@ -132,17 +124,6 @@ pub fn dispatch<R: Runtime>(
         "favorites.add" => {
             let mut items = id_keyed!(app, "favorites");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-            // Dedup against LIVE records using the SAME normalization the sync merge collapses
-            // on (`sync_stores::normalize_url`: no `#fragment`, no trailing slash).
-            //
-            // Exact-string comparison is not enough, and the reason is a real data loss rather
-            // than a tidy-up. `saved.add` checks `live_has_url` (verbatim); `favorites.add`
-            // checked nothing, so favoriting `https://x/p` from the address bar and then
-            // `https://x/p#comments` from an in-page link left two rows that normalize alike.
-            // The next periodic sync pass (300 s by default) tombstoned one of them and PUSHED
-            // the tombstone, so the user's own bookmark disappeared from `favorites.list` here
-            // and on every paired device. Refusing the second add is the honest outcome — the
-            // page is already bookmarked — and it loses nothing.
             let url_str = input.get("url").and_then(Value::as_str).unwrap_or("");
             if let Err(e) = check_bookmark_url(url_str) {
                 return Some(Err(e));
@@ -162,7 +143,6 @@ pub fn dispatch<R: Runtime>(
                 return Some(Err("that page is already bookmarked".into()));
             }
             let id = jsonstore::next_id(&items);
-            // Position = end of the LIVE list (tombstones don't occupy a slot).
             let position = items.iter().filter(|it| !jsonstore::is_deleted(it)).count() as i64;
             let mut item = json!({
                 "id": id,
@@ -209,12 +189,10 @@ pub fn dispatch<R: Runtime>(
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_i64).collect())
                 .unwrap_or_default();
-            // Live rows sort by the requested order; tombstones sink to the end (MAX).
             items.sort_by_key(|it| {
                 let id = id_of(it).unwrap_or(0);
                 order.iter().position(|x| *x == id).unwrap_or(usize::MAX)
             });
-            // Reassign positions over the LIVE rows only, bumping each row's hlc.
             let mut pos: i64 = 0;
             for it in items.iter_mut() {
                 if jsonstore::is_deleted(it) {
@@ -229,7 +207,6 @@ pub fn dispatch<R: Runtime>(
             Some(persist(app, "favorites", items))
         }
 
-        // ---- saved (with tags) ----
         "saved.list" => Some(Ok(json!(jsonstore::live(jsonstore::load_synced(
             app, "saved"
         ))))),
@@ -243,7 +220,6 @@ pub fn dispatch<R: Runtime>(
         "saved.add" => {
             let mut items = id_keyed!(app, "saved");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-            // Dedup against LIVE records only (a previously-removed url can be re-added).
             let url_str = input.get("url").and_then(Value::as_str).unwrap_or("");
             if let Err(e) = check_bookmark_url(url_str) {
                 return Some(Err(e));
@@ -357,7 +333,6 @@ fn store_of(channel: &str) -> &str {
 
 fn persist<R: Runtime>(app: &AppHandle<R>, name: &str, items: Vec<Value>) -> Result<Value, String> {
     jsonstore::save(app, name, &items)?;
-    // favorites + saved are SYNCABLE → nudge a sync (no-op when sync is disabled).
     crate::sync::nudge(app);
     Ok(json!(jsonstore::live(items)))
 }
@@ -370,12 +345,6 @@ mod tests {
     fn arr(v: Result<Value, String>) -> Vec<Value> {
         v.unwrap().as_array().cloned().unwrap()
     }
-
-    // ---- duplicate-id healing ----------------------------------------------
-    //
-    // The broken store this guards against really existed: 104 `saved` rows all carrying
-    // `id: 0`, written by the deleted `next_id_optimized` cache. Every one of them was
-    // individually deletable only at the price of all the others.
 
     #[test]
     fn loading_for_mutation_heals_a_store_where_every_row_shares_one_id() {
@@ -398,8 +367,6 @@ mod tests {
                 "every id must now be distinct, got {ids:?}"
             );
 
-            // The repair must be ON DISK, not just in the returned array — otherwise the next
-            // process start reloads the duplicates and the hazard returns.
             let disk_ids: std::collections::HashSet<i64> = jsonstore::load(app, "saved")
                 .iter()
                 .filter_map(|v| v.get("id").and_then(Value::as_i64))
@@ -410,8 +377,6 @@ mod tests {
 
     #[test]
     fn healing_keeps_the_first_holder_of_an_id_so_live_references_stay_valid() {
-        // Re-keying the LATER duplicate is the least destructive choice: anything holding a
-        // reference to the first row (an open menu, a pending action) still points at it.
         let mut items = vec![
             json!({ "id": 7, "url": "https://first.test/" }),
             json!({ "id": 7, "url": "https://second.test/" }),
@@ -428,8 +393,6 @@ mod tests {
 
     #[test]
     fn healing_leaves_id_less_and_already_unique_stores_alone() {
-        // `allowlist`/`fp-allowlist` are host-keyed and have no id at all; inventing one would
-        // be noise. A clean store must not be rewritten either.
         let mut host_keyed = vec![json!({ "host": "a.test" }), json!({ "host": "b.test" })];
         assert_eq!(jsonstore::rekey_duplicate_ids(&mut host_keyed), 0);
 
@@ -440,7 +403,6 @@ mod tests {
 
     #[test]
     fn removing_one_row_from_a_healed_store_leaves_the_others_live() {
-        // End to end: the exact user action that wiped 104 rows, against a healed store.
         with_tmp_app(|app| {
             let rows: Vec<Value> = (0..4)
                 .map(|i| json!({ "id": 0, "url": format!("https://y{i}.test/"), "uuid": format!("v{i}") }))
@@ -485,7 +447,6 @@ mod tests {
                 .len();
             assert_eq!(before, 3, "three pages seeded");
 
-            // Missing id, and an id of the wrong type — both must be refused.
             for bad in [json!({}), json!({ "id": null }), json!({ "id": "3" })] {
                 let r = dispatch(app, "saved.remove", &bad).unwrap();
                 assert!(
@@ -543,8 +504,6 @@ mod tests {
             );
         });
     }
-
-    // ---- Audit 7.7: what a renderer `*.update` / `*.add` may write ----
 
     #[test]
     fn an_update_writes_only_the_documented_fields() {
@@ -655,7 +614,6 @@ mod tests {
             assert_eq!(live.len(), 1);
             assert_eq!(live[0].get("name").and_then(Value::as_str), Some("A"));
             assert_eq!(live[0].get("position").and_then(Value::as_i64), Some(0));
-            // list reflects the same single live record.
             let listed = dispatch(app, "favorites.list", &json!({}))
                 .unwrap()
                 .unwrap();
@@ -678,7 +636,6 @@ mod tests {
                 after.is_empty(),
                 "removed favorite is gone from the live list"
             );
-            // The tombstone is still on disk (full array via load_synced).
             let full = load_id_keyed(app, "favorites").expect("load must succeed");
             assert_eq!(full.len(), 1);
             assert!(jsonstore::is_deleted(&full[0]));
@@ -770,7 +727,6 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            // Adding the same live URL again is a no-op (still one live row).
             let again = arr(dispatch(
                 app,
                 "saved.add",
@@ -796,7 +752,6 @@ mod tests {
                     .as_bool()
                     .unwrap()
             );
-            // Re-add of a removed URL is allowed.
             let re = arr(dispatch(
                 app,
                 "saved.add",
@@ -824,7 +779,6 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            // union is sorted + deduped over live rows.
             let union = dispatch(app, "saved.tagUnion", &json!({}))
                 .unwrap()
                 .unwrap();
@@ -835,7 +789,6 @@ mod tests {
                 .filter_map(Value::as_str)
                 .collect();
             assert_eq!(tags, vec!["news", "rust"]);
-            // rename rust → crab everywhere.
             dispatch(
                 app,
                 "saved.renameTag",
@@ -853,7 +806,6 @@ mod tests {
                 .filter_map(Value::as_str)
                 .collect();
             assert_eq!(tags2, vec!["crab", "news"]);
-            // delete news → only crab remains.
             dispatch(app, "saved.deleteTag", &json!({ "tag": "news" }))
                 .unwrap()
                 .unwrap();
@@ -923,9 +875,6 @@ mod tests {
                 "the row the user actually added is untouched"
             );
 
-            // The guard is "the SAME page", not "only one bookmark": a different path, and a
-            // different query on the same path (`normalize_url` deliberately preserves the
-            // query), are both distinct bookmarks and must still be accepted.
             for other in ["https://x.test/q", "https://x.test/p?id=1"] {
                 dispatch(
                     app,
@@ -940,8 +889,6 @@ mod tests {
                 3
             );
 
-            // Dedup is against LIVE rows only, so removing the bookmark frees the URL again —
-            // the same contract `saved_add_dedups_live_but_allows_readd_after_remove` pins.
             let id = live[0].get("id").and_then(Value::as_i64).unwrap();
             dispatch(app, "favorites.remove", &json!({ "id": id }))
                 .unwrap()

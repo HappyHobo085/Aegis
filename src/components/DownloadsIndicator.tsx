@@ -1,4 +1,3 @@
-// src/components/DownloadsIndicator.tsx
 import { Download } from 'lucide-react';
 
 export interface DownloadsIndicatorProps {

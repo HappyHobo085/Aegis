@@ -1,28 +1,3 @@
-// Linux-only webview container: a `GtkFixed` subclass that allocates each child its role's
-// rectangle instead of that child's size REQUEST.
-//
-// WHY A SUBCLASS AND NOT A PLAIN GtkFixed. `GtkFixed` allocates every child to its size
-// request, and a `WebKitWebView`'s request is GTK's default 1x1 — so every layout pass
-// collapsed both webviews to 1x1 and `size_fixed_children` re-expanded them, re-laying-out
-// the chrome each time. The chrome re-measure then changed the omnibox height, which
-// changed the content inset, which started another pass: measured ~57 Hz for as long as
-// the omnibox dropdown was open. Allocating children their role's rectangle removes the
-// collapse, which removes the feedback link.
-//
-// WHY `GtkFixed` AND NOT `gtk::Container`. A `gtk::Container` subclass was tried first and
-// could not accept a single child: GTK logged `GtkContainerClass::add not implemented`
-// while the Rust `add` still ran, because `ContainerImpl::add` chains to `parent_add`,
-// which calls the BASE class's `add` vfunc — and GTK3's is `gtk_container_add_real`, a
-// `g_warning` stub. `GtkFixed` never routes through it: `gtk_fixed_put` parents a child by
-// calling `gtk_widget_set_parent` directly. `FixedImpl` requires `ContainerImpl` as a
-// supertrait, so that trait is implemented here too, but every method keeps its default
-// and none of them is reached.
-//
-// The geometry rules live in `aegis_layout.rs` (pure, unit-tested); this file is the thin
-// GTK shell around them. `put` still owns ORDERING — stacking is child order, which is
-// what makes a re-registered widget sit on top (see `linux_layout.rs`) — while `set_role`
-// owns GEOMETRY.
-
 use crate::aegis_layout::{Insets, Rect, Role};
 use gtk::glib;
 use gtk::prelude::*;
@@ -56,7 +31,6 @@ mod imp {
 
     impl ObjectImpl for AegisFixed {}
 
-    // Defaults only — see the module header for why none of these is ever reached.
     impl ContainerImpl for AegisFixed {}
 
     impl FixedImpl for AegisFixed {}
@@ -84,36 +58,8 @@ mod imp {
         }
 
         fn size_allocate(&self, allocation: &gtk::Rectangle) {
-            // THE DEFAULT `WidgetImpl::size_allocate` IS `self.parent_size_allocate(allocation)`,
-            // and omitting it is what made the whole window paint NOTHING (a black client area,
-            // screenshot-confirmed, with the surface disabled as well). Two things break without
-            // it: the CONTAINER never records its own allocation — it stays at GTK's unset
-            // `(-1, -1, 1, 1)`, so the window's paint pass finds nothing to draw — and
-            // `GtkFixed` never runs its own child allocation at all.
-            //
-            // Calling it FIRST is not by itself enough, and an earlier version of this comment
-            // claimed it was — it was WRONG IN EFFECT, and the owner found it as a dead toolbar
-            // plus visible flicker. MEASURED on the running app (build 567e3e2d), immediately
-            // after this call and before the loop below:
-            //
-            //     AFTER-PARENT alloc=(0, 0, 1, 1) native=(0,0 1x1)     (every child, every pass)
-            //
-            // `parent_size_allocate` IS `GtkFixed`'s own child allocation, and it allocates each
-            // child to its SIZE REQUEST — which is GTK's default 1x1 for a WebKit webview. So
-            // every pass moved each child's NATIVE GdkWindow to 1x1 at the origin and then back:
-            // a 1x1 window at (0,0) sits on the toolbar and eats clicks meant for settings,
-            // downloads and fullscreen, and the 1x1 -> real resize cycle is the flicker.
-            //
-            // THE FIX: tell GTK the answer BEFORE delegating. Writing each child's request to its
-            // role rectangle means GTK's single pass lands it at the right SIZE, so the loop
-            // below only corrects POSITION and no child is ever resized through 1x1. Note the
-            // direction: this WRITES the request (telling GTK the answer). It never READS one to
-            // derive a rectangle — that is the thing that collapses a webview, and it is what
-            // `size_allocate_never_reads_a_childs_size_request` still forbids.
             let size = (allocation.width(), allocation.height());
             let insets = *self.insets.borrow();
-            // Clone the registry and drop the borrow: `child.size_allocate` must never be
-            // able to re-enter this method against a live `RefCell` borrow.
             let registered: Vec<(gtk::Widget, Role)> =
                 self.roles.borrow().iter().cloned().collect();
 
@@ -129,9 +75,6 @@ mod imp {
                 match rect_for(role, size, insets) {
                     Some(r) => child.size_allocate(&gtk::Rectangle::new(r.x, r.y, r.w, r.h)),
                     None => {
-                        // Left to GTK: keep the position `put` gave it, restore its natural
-                        // size. Calling `size_allocate` at all matters — skipping it is what
-                        // left a stale widget at 1x1.
                         let a = child.allocation();
                         let (_, natural) = child.preferred_size();
                         child.size_allocate(&gtk::Rectangle::new(
@@ -176,8 +119,6 @@ impl AegisFixed {
                 None => roles.push((child.clone(), role)),
             }
         }
-        // Queue the CHILD, never the container: queueing the container re-enters
-        // size_allocate, which is the loop this whole file exists to break.
         child.queue_resize();
     }
 
@@ -230,8 +171,7 @@ pub fn register_surface(widget: &gtk::Widget, rect: Option<Rect>) {
     };
     fixed.remove(widget);
     fixed.put(widget, 0, 0);
-    // `put` does not show a child, and a hidden webview allocates nothing.
-    widget.set_size_request(0, 0); // never what sizes it; kept so it pins nothing
+    widget.set_size_request(0, 0);
     widget.show();
     fixed.set_role(widget, Role::Surface { rect });
 }

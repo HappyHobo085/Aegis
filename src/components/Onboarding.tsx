@@ -1,4 +1,3 @@
-// src/components/Onboarding.tsx
 import { useRef, useState } from 'react';
 import { Shield, EyeOff, Fingerprint, Network } from 'lucide-react';
 import type { SearchEngine } from '../../shared/types';

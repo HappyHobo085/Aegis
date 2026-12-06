@@ -1,4 +1,3 @@
-// src/components/Sidebar.tsx
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type {
   KeyboardEvent as ReactKeyboardEvent,
@@ -14,7 +13,7 @@ type Tab = 'history' | 'saved';
 const WIDTH_KEY = 'aegis.sidebarWidth';
 const MIN_WIDTH = 240;
 const DEFAULT_WIDTH = SIDEBAR_W;
-const KEY_STEP = 24; // px per arrow-key press
+const KEY_STEP = 24;
 
 /** Largest allowed width: leave a sliver of the page visible, never swallow it whole. */
 function maxWidth(): number {
@@ -57,10 +56,6 @@ export function Sidebar({
   onWidthChange,
 }: SidebarProps) {
   const [tab, setTab] = useState<Tab>(initialTab);
-  // Width is read from localStorage once on mount. NOTE: this component does NOT unmount when
-  // closed — App renders it unconditionally and only nulls its subtree — so this initializer
-  // runs at app start, not on each open. That's fine: `width` state persists across closes, so a
-  // resized width is still remembered across re-opens and app restarts.
   const [width, setWidth] = useState<number>(readStoredWidth);
   const [dragging, setDragging] = useState(false);
   const tabsRef = useHorizontalWheel<HTMLDivElement>();
@@ -73,11 +68,6 @@ export function Sidebar({
     if (open) setTab(initialTab);
   }, [open, initialTab]);
 
-  // Report the width up so the content webview's right inset tracks the (resizable)
-  // panel. A pointer DRAG fires dozens of moves/sec and each onWidthChange drives a
-  // synchronous view.setLayout IPC on the GTK main thread, so while dragging we coalesce
-  // to at most one report per animation frame; keyboard/open changes report immediately.
-  // onWidthChange is read through a ref so a queued rAF callback never goes stale.
   const onWidthChangeRef = useRef(onWidthChange);
   onWidthChangeRef.current = onWidthChange;
   const rafRef = useRef<number | null>(null);
@@ -100,9 +90,6 @@ export function Sidebar({
     });
   }, []);
 
-  // Cancel any queued frame on unmount. This only runs when the App itself tears down — the
-  // panel does NOT unmount when it is closed, so a drag in flight is still honoured if the user
-  // closes the sidebar mid-drag.
   useEffect(
     () => () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
@@ -110,22 +97,15 @@ export function Sidebar({
     [],
   );
 
-  // Report the width (coalesced while dragging) and persist it once the drag settles —
-  // a per-pixel localStorage write during a drag is wasteful and unnecessary.
   useEffect(() => {
     reportWidth(width, !dragging);
     if (!dragging) {
       try {
         window.localStorage.setItem(WIDTH_KEY, String(width));
-      } catch {
-        // localStorage unavailable — width simply isn't remembered.
-      }
+      } catch {}
     }
   }, [width, dragging, reportWidth]);
 
-  // Escape closes the panel while it's open. The sidebar is an INSET panel (the page
-  // stays visible beside it), not a modal, so we don't trap focus — we just listen for
-  // Escape on the document and call onClose. The listener is only attached while open.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -146,8 +126,6 @@ export function Sidebar({
 
   const onResizePointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
     if (!dragging) return;
-    // Panel is anchored to the right edge, so its width is the gap from the pointer
-    // to the right edge of the window.
     setWidth(clampWidth(window.innerWidth - e.clientX));
   };
 
@@ -158,7 +136,6 @@ export function Sidebar({
   };
 
   const onResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
-    // Left edge: dragging/arrowing LEFT widens, RIGHT narrows.
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       setWidth((w) => clampWidth(w + KEY_STEP));

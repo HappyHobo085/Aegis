@@ -67,9 +67,6 @@ pub fn host_is_allowlisted(host: &str) -> bool {
 
 /// Lowercased host of a URL (minimal parse — scheme://[user@]host[:port]/...).
 fn host_of(url: &str) -> Option<String> {
-    // The authority ends at the first `/`, `?` or `#` — splitting on `/` alone kept a query or
-    // fragment that directly follows the host (`https://h.example?x=1`) as part of the host,
-    // and no allowlist entry can ever match that (audit 4.9).
     let authority = url.split("://").nth(1)?.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?.split(':').next()?;
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
@@ -119,14 +116,14 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// abuse-TLDs — see `adblock_lists`) plus the caller-supplied `extra` list texts. One
 /// EasyList-scale parse (~20 MB); runs on the engine thread.
 fn build_engine(extra: &[String]) -> Engine {
-    let mut set = FilterSet::new(false); // false = matching engine (not convert)
+    let mut set = FilterSet::new(false);
     for list in crate::adblock_lists::ALL {
         set.add_filter_list(list.to_string(), ParseOptions::default());
     }
     for text in extra {
         set.add_filter_list(text.clone(), ParseOptions::default());
     }
-    Engine::new_with_filter_set(set) // optimised, as `from_filter_set(set, true)` was
+    Engine::new_with_filter_set(set)
 }
 
 /// How many verdicts to memoise before dropping the lot.
@@ -219,7 +216,6 @@ fn tx() -> Sender<Msg> {
     if let Some(t) = g.as_ref() {
         return t.clone();
     }
-    // First use: queries queue in the channel until the boot engine is built, as before.
     let t = spawn_engine_thread(Vec::new(), None);
     *g = Some(t.clone());
     t
@@ -257,49 +253,34 @@ fn spawn_engine_thread(
 /// kill this thread: the `!Send` Engine exists only here, so a dead thread would turn
 /// ad-blocking off silently. Catch per message and keep serving.
 fn serve(engine: Engine, rx: std::sync::mpsc::Receiver<Msg>) {
-    // Owned by this thread, so it needs no synchronisation; a new engine brings a new cache.
     let mut cache = VerdictCache::new();
     while let Ok(msg) = rx.recv() {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match &msg {
-                Msg::Query(q) => {
-                    // The key is built once and used for both the lookup and the
-                    // store, so a hit costs three small allocations (~100 ns)
-                    // against a ~284 us match it avoids.
-                    let key = (q.url.clone(), q.source.clone(), q.rtype.clone());
-                    let blocked = match cache.get(&key) {
-                        Some(known) => known,
-                        None => {
-                            // adblock 0.13 takes the HTTP method; no tier passes it here, and
-                            // an EMPTY one is "unknown": plain filters match as they did in
-                            // 0.12, while a `$method=`-restricted filter (new in 0.13) never
-                            // fires on a request whose method we cannot vouch for.
-                            let b = match Request::new(&q.url, &q.source, &q.rtype, "") {
-                                Ok(req) => {
-                                    #[cfg(test)]
-                                    record_match(&q.url);
-                                    engine.check_network_request(&req).should_block()
-                                }
-                                // Fail open: an unparseable URL is allowed, and is
-                                // memoised as such because re-parsing it would
-                                // fail the same way every time.
-                                Err(_) => false,
-                            };
-                            cache.put(key, b);
-                            b
-                        }
-                    };
-                    let _ = q.reply.send(Verdict {
-                        seq: q.seq,
-                        blocked,
-                    });
-                }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &msg {
+            Msg::Query(q) => {
+                let key = (q.url.clone(), q.source.clone(), q.rtype.clone());
+                let blocked = match cache.get(&key) {
+                    Some(known) => known,
+                    None => {
+                        let b = match Request::new(&q.url, &q.source, &q.rtype, "") {
+                            Ok(req) => {
+                                #[cfg(test)]
+                                record_match(&q.url);
+                                engine.check_network_request(&req).should_block()
+                            }
+                            Err(_) => false,
+                        };
+                        cache.put(key, b);
+                        b
+                    }
+                };
+                let _ = q.reply.send(Verdict {
+                    seq: q.seq,
+                    blocked,
+                });
             }
         }));
         if outcome.is_err() {
             eprintln!("[aegis-adblock] engine panic recovered; keeping the engine");
-            // A Query that panicked never reached its `reply.send`, so its caller would
-            // otherwise block until QUERY_TIMEOUT. Fail open explicitly.
             let Msg::Query(q) = &msg;
             let _ = q.reply.send(Verdict {
                 seq: q.seq,
@@ -318,32 +299,17 @@ fn serve(engine: Engine, rx: std::sync::mpsc::Receiver<Msg>) {
 /// Called from `adblock_refresh::refresh`. (Linux's declarative WebKit tier reloads
 /// separately.)
 pub fn reload_lists(extra_lists: Vec<String>) {
-    // Coalesce, don't queue: every rebuild is a full ~20 MB EasyList parse. A user who toggles a filter,
-    // edits a custom filter and updates a subscription in quick succession (or a sync
-    // that touches several stores) must cost ONE rebuild, not one per call.
-    //
-    // "Last write wins": the newest `extra` overwrites the pending one, and the engine
-    // rebuilds once from it. `PENDING` doubles as the "a reload is already queued" flag,
-    // so the steady state costs one atomic swap and allocates nothing.
-    //
-    // The value and the flag change under ONE lock, on both sides. The builder takes the
-    // value and clears the flag as two steps; if a request could land between them it would
-    // write a value the builder has already passed, see the flag still set, and return — and
-    // nothing would ever rebuild from it.
     {
         let mut pending = PENDING_RELOAD.lock().unwrap_or_else(|e| e.into_inner());
         pending.clone_from(&extra_lists);
         if PENDING_QUEUED.swap(true, Ordering::AcqRel) {
-            return; // a builder is already waiting to start; it will pick up the value above
+            return;
         }
     }
     #[cfg(test)]
     IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
     std::thread::spawn(|| {
         let _order = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Take the texts and clear the flag FIRST, so a request that arrives while this build
-        // runs queues its own rebuild instead of being folded into this one and lost.
-        // Both under the SAME lock a request holds while it sets them (see above).
         let extra = {
             let mut pending = PENDING_RELOAD.lock().unwrap_or_else(|e| e.into_inner());
             let extra = std::mem::take(&mut *pending);
@@ -352,10 +318,6 @@ pub fn reload_lists(extra_lists: Vec<String>) {
         };
         #[cfg(test)]
         build_gate_tick();
-        // Build on a NEW thread while the CURRENT engine keeps answering queries, and swap
-        // only once it is ready (audit 4.3). A rebuild used to run on the query thread, so
-        // every `should_block` behind it — from UI-thread navigation and request hooks —
-        // stalled up to `QUERY_TIMEOUT` and then failed OPEN.
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let next = spawn_engine_thread(extra, Some(ready_tx));
         if ready_rx.recv().unwrap_or(false) {
@@ -421,29 +383,6 @@ fn rebuild_count() -> u64 {
     REBUILDS.load(Ordering::Relaxed)
 }
 
-// Whether the most recent `should_block` on this thread gave up because the engine did not
-// answer, rather than because the engine answered `false`.
-//
-// Both are the same `bool` to a caller, and telling them apart is what lets a test wait for
-// the engine to become RESPONSIVE without waiting for it to change its MIND. It is the
-// difference between "the engine says allow this" (a verdict — retrying cannot help) and "the
-// engine is still busy" (no verdict — retrying is the only thing that helps). A test that
-// cannot see the difference has to retry until a deadline, which is both slow and wrong: it
-// reports a false failure whenever the answer really is `false`, and it cannot stop early when
-// the answer is `true`.
-//
-// THREAD-LOCAL on purpose, and that is load-bearing rather than tidiness: a query's verdict
-// is per-thread (`REPLY` above is a `thread_local!` channel, one per calling thread), so the
-// flag that describes that verdict has to be per-thread too. As a plain `static` it was a
-// cross-thread bug: an unrelated test thread's `should_block` — anything not holding
-// `test_support::lock()` — cleared the flag between one thread's timeout and its own read of
-// it, so that thread concluded "the engine answered" with a `false` that was really a fail-open
-// timeout, and the warm-up gave up instantly. It reproduced as `a_late_reply_...` and
-// `the_unanswered_flag_...` both failing their warm-up in the FULL suite while passing in
-// isolation.
-//
-// (`//` rather than `///` on purpose: a doc comment cannot attach to a `thread_local!`
-// macro invocation, so clippy reports it as an unused doc comment.)
 #[cfg(test)]
 thread_local! {
     static LAST_QUERY_UNANSWERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -471,12 +410,8 @@ fn last_query_was_unanswered() -> bool {
 /// blocked. Honors the on/off toggle and per-page-host allowlist; fails open on any
 /// error, so ad-blocking never breaks a page.
 pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
-    // Cleared up front, before every return path below, so a caller can never read a flag
-    // left over from a previous call on this thread.
     #[cfg(test)]
     LAST_QUERY_UNANSWERED.with(|unanswered| unanswered.set(false));
-    // Off, or the page's host is allowlisted → allow everything (malware blocking is
-    // separate, in the Kotlin guard).
     if !ENABLED.load(Ordering::Relaxed) {
         return false;
     }
@@ -485,17 +420,6 @@ pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
             return false;
         }
     }
-    // Reuse one reply channel per calling thread (the GTK main thread on Linux — where
-    // this runs for EVERY allowed subresource — and the WebView network threads on
-    // Android). Each call sends exactly one Query then immediately recvs its one reply.
-    //
-    // The `seq` is what makes that safe beyond the happy path. A bare `bool` channel only
-    // carries ONE in-flight reply as long as NOTHING ever times out; on a timeout the
-    // engine thread has not replied yet, so the reply lands AFTER we stopped looking, and
-    // the next `should_block` on this thread would read it and answer a DIFFERENT request
-    // with the previous one's verdict. (Draining in the timeout arm cannot fix that — the
-    // channel is still empty at that instant, so the drain is a no-op.) Tagging the answer
-    // makes the leftover harmless: it is received, recognised as not-ours, and dropped.
     REPLY.with(|(reply, answer)| {
         let seq = next_seq();
         let q = Query {
@@ -509,28 +433,16 @@ pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
             mark_query_unanswered();
             return false;
         }
-        // Bounded wait. Reloads no longer run on the query thread (audit 4.3), so this only
-        // waits on the boot build or a wedged engine; unbounded, either would freeze the GTK
-        // main thread — `should_block` is called from `nav::decide_navigation` for every
-        // subresource. Timing out fails OPEN (the request is allowed).
-        //
-        // The deadline is on the WHOLE wait, not per-reply: a late reply from an earlier
-        // call is skipped inside the same budget rather than extending it.
         let deadline = Instant::now() + QUERY_TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match answer.recv_timeout(left) {
                 Ok(v) if v.seq == seq => return v.blocked,
-                // Someone else's answer (see the `seq` note above). Drop it and keep
-                // waiting for ours.
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => {
                     mark_query_unanswered();
                     return false;
-                } // fail open
-                // The engine thread is gone (disconnected). It cannot recover itself, so
-                // just fail open — same as a dead filter engine, and far better than
-                // blocking.
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     mark_query_unanswered();
                     return false;
@@ -582,11 +494,6 @@ pub fn is_unwanted_popup(url: &str, opener_url: &str) -> bool {
 /// `shouldInterceptRequest`. Lives in `libapp_lib.so`, loaded at startup.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
-// `#[no_mangle]` is itself linted as `unsafe_code`: overriding the linker's symbol
-// name means two libraries could export the same symbol, which the linker leaves
-// undefined. That is inherent to every JNI entry point (Kotlin resolves the symbol
-// by name), so it is allowed here explicitly rather than by the module scope —
-// `deny(unsafe_code)` in lib.rs would otherwise break every Android build.
 #[no_mangle]
 pub extern "system" fn Java_com_aegis_browser_NativeAdblock_shouldBlock(
     mut env: jni::JNIEnv,
@@ -604,8 +511,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeAdblock_shouldBlock(
         .get_string(&request_type)
         .map(|s| s.into())
         .unwrap_or_default();
-    // Fails OPEN on a panic, matching `should_block`'s own contract: ad-blocking must
-    // never be the reason a page fails to load.
     match crate::ffi_guard(|| should_block(&url, &source, &rtype)) {
         Some(blocked) => blocked as jni::sys::jboolean,
         None => {

@@ -1,4 +1,3 @@
-// src/components/Toolbar.tsx
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';

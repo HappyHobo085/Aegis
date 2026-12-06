@@ -1,17 +1,3 @@
-// src/popover/ShieldPanel.tsx
-//
-// The ad-block shield popover, rendered on the popover surface.
-//
-// Everything DECIDED is computed by the chrome and sent as plain data — `allowlisted`,
-// `canUnallowHere`, `coveringEntries`, `allowLabel`, whether a Reload button exists. The panel
-// decides nothing, because a disabled control that disagrees with the chrome is a control that
-// lies, and two derivations of the same rule are two things that can drift. In particular
-// `canUnallowHere` encodes the exact-vs-subdomain allowlist asymmetry documented at length in
-// `AdblockShield.tsx`; re-deriving it here would be the first step towards re-introducing the
-// "checkbox snaps back on" bug that rule exists to prevent.
-//
-// `protectionRows` is imported, not re-implemented, so the two documents cannot disagree about
-// which protection badges exist or what they say.
 import { protectionRows } from '../components/AdblockShield';
 import type { ProtectionSummary } from '../lib/protectionSummary';
 import { reportAction } from './PopoverPanel';
@@ -63,9 +49,6 @@ function parseProtection(v: unknown): ProtectionSummary | null {
   ]) {
     if (typeof o[flag] !== 'boolean') return null;
   }
-  // `fingerprintLevel` and `webrtcPolicy` are string enums; the exact members are not checked
-  // here because `protectionRows` renders whatever the policy string is rather than branching on
-  // it, and a new member must not require a change in three places.
   if (typeof o.fingerprintLevel !== 'string' || typeof o.webrtcPolicy !== 'string') return null;
   if (o.proxyUri !== null && typeof o.proxyUri !== 'string') return null;
   return o as unknown as ProtectionSummary;

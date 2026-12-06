@@ -1,12 +1,3 @@
-// src/components/FingerprintTab.tsx
-//
-// The "Fingerprinting" settings tab — one third of what used to be the single
-// Security tab. Owns the anti-fingerprinting level and its per-site allowlist.
-//
-// The fp-allowlist is a SEPARATE store from the ad-block allowlist, and unlike the
-// WebRTC exemption list this one IS synced (`sync_stores::SYNCABLE` does not carry
-// it — `fp-allowlist` is local-only, see `src-tauri/AGENTS.md`). Both facts are why
-// this panel cannot borrow the allowlist's props.
 import { useState } from 'react';
 import type { FingerprintState, Settings } from '../../shared/types';
 
@@ -98,12 +89,6 @@ export function FingerprintTab({
             disabled={addHost.trim() === ''}
             onClick={() => {
               const h = addHost.trim();
-              // No `if (!h) return;` here — the button's
-              // `disabled={addHost.trim() === ''}` is the single enforcement point, and a
-              // guard inside the handler would be unreachable (a disabled button never
-              // dispatches), i.e. uncovered dead code. See `WebrtcTab` for the same note.
-              // "Add" must only ADD. toggleAllowlist would REMOVE an already-listed host,
-              // so guard against the host already being present (idempotent add).
               if (!fingerprintState.allowlistedHosts.includes(h)) {
                 toggleFingerprintAllowlist(h);
               }

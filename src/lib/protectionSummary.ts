@@ -43,8 +43,6 @@ export function protectionSummary(opts: {
     privateMode: activeTab?.private ?? false,
     httpsOnly: settings.httpsOnly,
     webrtcPolicy: settings.webrtcPolicy,
-    // Scope comes from the ONE shared helper, not `.includes()`, so the badge
-    // cannot claim a host is protected when the core exempted its subdomain.
     webrtcExempt: hostCovered(webrtc.exemptHosts, host),
     fingerprintLevel: fingerprint.level,
     fingerprintAllowed: hostCovered(fingerprint.allowlistedHosts, host),

@@ -1,4 +1,3 @@
-// src/components/TabsTab.tsx
 import type { Settings } from '../../shared/types';
 
 export interface TabsTabProps {

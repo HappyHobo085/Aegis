@@ -1,4 +1,3 @@
-// src/components/mobile/MobileApp.tsx
 import { useEffect, useState } from 'react';
 import {
   aegis,
@@ -88,12 +87,9 @@ export function MobileApp() {
 function MobileShell() {
   const tabs = useTabs();
   const nav = useNav(tabs.activeId);
-  // Same reason as the desktop chrome: keep a tab's title current when the page
-  // renames itself after load.
   useTabTitleSync();
   const find = useFind(tabs.activeId);
   const zoom = useZoom(tabs.activeId);
-  // Destructured so effects can list them as deps (exhaustive-deps, audit 5.7).
   const { open: findOpen, close: findClose } = find;
   const { create: tabCreate } = tabs;
   const adblock = useAdblock(tabs.activeId, nav.state.url);
@@ -115,7 +111,6 @@ function MobileShell() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('appearance');
   const [commandOpen, setCommandOpen] = useState(false);
   const [shieldOpen, setShieldOpen] = useState(false);
-  // True while the address-bar suggestion list (or site-info popover) is up.
   const [addressOpen, setAddressOpen] = useState(false);
   const [bottomBarHidden, setBottomBarHidden] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -129,14 +124,10 @@ function MobileShell() {
     setSheet('settings');
   };
 
-  // Manual bottom-bar toggle (the top-bar button): tell the native side to hide/show the
-  // bar so the content webview reclaims (or restores) the bar's bottom-margin gap.
   useEffect(() => {
     setNativeBottomBarHidden(bottomBarHidden);
   }, [bottomBarHidden]);
 
-  // Chrome-hiding fullscreen (bottom-bar Maximize button; desktop parity): native drops
-  // the top + bottom content margins so the page fills the safe area; React hides the bars.
   useEffect(() => {
     setNativeFullscreen(fullscreen);
   }, [fullscreen]);
@@ -152,27 +143,6 @@ function MobileShell() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // The address-bar suggestion list is a chrome overlay too: the native content
-  // WebView sits on top of the chrome WebView, so it must be lowered for the
-  // dropdown to be visible. Desktop does NOT do this: there the popover renders on
-  // the popover surface, which floats over the page, so nothing is inset (see
-  // `usePopoverSurface`); a single WebView has nothing to place a surface on.
-  //
-  // HONEST ABOUT WHAT ANDROID STILL PAYS FOR THE SURFACE: `AddressBar` calls
-  // `usePopoverSurface` unconditionally, so on Android every omnibox keystroke parses a
-  // payload and attempts a `popover:payload` emit at a webview label that does not exist
-  // there (the emit fails into a sink), then discards the registry entry. It is cheap and it
-  // is NOT a security concern — the target is `surface:popover`, never created on Android —
-  // but it is a real per-keystroke cost, not a compile-time no-op, so do not describe the
-  // mobile path as if the surface code were not running.
-  //
-  // `surfaceCount` covers everything that registers through `useChromeSurface`
-  // rather than through one of the three states above. Without the
-  // `ChromeSurfaceProvider` mounted below, that registration is a silent no-op and
-  // the surface renders INSIDE the chrome WebView, underneath the native content
-  // WebView: first-run onboarding (a full-screen card whose only button writes the
-  // "don't show this again" key), the permission prompt, and the command palette
-  // were all invisible and untappable on Android.
   const surfaceCount = useChromeSurfaceCount();
   const overlayOpen = sheet !== null || shieldOpen || addressOpen || surfaceCount > 0;
   useEffect(() => {
@@ -184,28 +154,14 @@ function MobileShell() {
     window.__aegisMobileBack = () => {
       if (sheet !== null) setSheet(null);
       else if (fullscreen) setFullscreen(false);
-      // The find bar is a full-window surface over the content, so BACK has to close
-      // it too — otherwise intercepting BACK here would swallow the gesture without
-      // dismissing anything, which is worse than not intercepting at all.
       else if (findOpen) findClose();
     };
     return () => {
       delete window.__aegisMobileBack;
     };
-    // `findOpen` and `findClose` are BOTH required. Without `findOpen` in the deps
-    // the effect does not re-run when the bar opens or closes, so BACK is armed and
-    // disarmed at the wrong times; `findClose` is a useCallback on `activeViewId`, so
-    // listing it does not re-run this every render.
   }, [sheet, fullscreen, findOpen, findClose]);
 
-  // Allow native Android code to open a URL in a new tab (target=_blank / window.open).
-  // Open it in the BACKGROUND so the current page keeps focus (matches desktop's
-  // on_new_window). Depend on the stable `tabCreate` (`tabs.create`, a useCallback in
-  // useTabs), not the whole `tabs` object — which is re-created every render and would
-  // reinstall this each render.
   useEffect(() => {
-    // `isPrivate` is the OPENER tab's privateness, passed by MainActivity's popup capture: a
-    // popup from a private tab must open private (audit 3.1) — it used to always open normal.
     window.__aegisOpenTab = (url, isPrivate) => {
       void tabCreate(url, true, isPrivate === true);
     };
@@ -214,10 +170,6 @@ function MobileShell() {
     };
   }, [tabCreate]);
 
-  // On Android the Rust core can't observe the native content WebView's navigations
-  // (nav.navigate goes through the bridge, not the Rust child-webview path). Relay the
-  // active tab's URL/title back into the registry so tabs.json restores real pages
-  // after the app process closes.
   useEffect(() => {
     if (nav.state.url && nav.state.viewId === tabs.activeId) {
       void aegis.tabs.recordNav(tabs.activeId, nav.state.url, nav.state.title);
@@ -240,11 +192,6 @@ function MobileShell() {
     showInFolder: downloads.showInFolder,
   });
 
-  // `AddressBar`'s prop types this `(origin: string) => void`, so the rejections are handled
-  // HERE rather than by returning a promise the caller cannot await. `permissions.remove`
-  // refuses a revoke whose save did not land; fire-and-forget turned that into an
-  // unhandled rejection with no word to the user. `allSettled` so one refusal does not hide
-  // the others, and the reason is reported once.
   const forgetSitePermissions = (siteOrigin: string): void => {
     const pending = permissions.permissions
       .filter((p) => p.origin === siteOrigin)
@@ -259,20 +206,12 @@ function MobileShell() {
   };
 
   const clearRememberedSiteData = (siteOrigin: string): void => {
-    // Core-side, over the WHOLE store: `history.entries` is only the last `list()` page
-    // (200 of up to 5000 rows), so looping over it claimed to clear a site while most of
-    // its history stayed on disk — and `history.search` filters the full snapshot, so the
-    // user could search the "erased" rows straight back up.
-    // The history clear is part of the settled set: a refused one must neither print the
-    // success wording nor escape as an unhandled rejection.
     const pending: Promise<unknown>[] = [
       history.removeForOrigin(siteOrigin),
       ...permissions.permissions
         .filter((p) => p.origin === siteOrigin)
         .map((permission) => permissions.remove(permission.origin, permission.permission)),
     ];
-    // The success wording is only printed when nothing was refused — claiming "cleared"
-    // over a refusal is the lie this whole item is about.
     void Promise.allSettled(pending).then((outcomes) => {
       const refused = outcomes.find((o) => o.status === 'rejected');
       if (refused === undefined) {
@@ -480,8 +419,6 @@ function MobileShell() {
               <button
                 type="button"
                 onClick={() => {
-                  // `updateNow` REJECTS when the refresh cannot start or never reports;
-                  // FilterListsTab reports that, and this second caller must too.
                   void subscriptions
                     .updateNow()
                     .catch((e: unknown) => toast.error(saveErrorText(e)));
@@ -536,10 +473,6 @@ function MobileShell() {
           https={{
             settings: settings.settings,
             update: settings.update,
-            // Pass the module function itself. A fresh arrow here is a new identity on every
-            // MobileApp render, and HttpsTab lists this in its effect deps — so every nav
-            // state / tabs.state / blockedCount update re-fetched and re-rendered the tab.
-            // Desktop already passes the stable function (App.tsx).
             listExceptions: aegis.safety.listExceptions,
             removeException: (h: string) => void aegis.safety.removeException(h),
           }}

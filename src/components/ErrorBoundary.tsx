@@ -1,4 +1,3 @@
-// src/components/ErrorBoundary.tsx
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 export interface ErrorBoundaryProps {
@@ -21,10 +20,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   // BUG(F28): this used to be `this.setState({ error: null })`, which only re-renders the
-  // SAME children from the same props — the identical error therefore re-throws immediately
-  // and the user is stuck on the same message. The button says "Reload interface", so it has
-  // to actually reload the document. `location.reload()` cannot be stubbed on `window`
-  // itself in jsdom (non-configurable), hence the indirection.
   private handleReset = (): void => {
     location.reload();
   };

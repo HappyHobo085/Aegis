@@ -54,10 +54,6 @@ object AegisKeystore {
       logKeySecurityLevel(it.secretKey)
       return it.secretKey
     }
-    // No key yet — generate a non-exportable AES-256-GCM key bound to secure hardware.
-    // Prefer a StrongBox Secure Element where the device has one; gracefully fall back to
-    // the TEE/software-backed key (today's behavior) when StrongBox is unavailable, so this
-    // never regresses on the common no-Secure-Element device (emulators, most phones).
     fun spec(strongBox: Boolean) =
       KeyGenParameterSpec.Builder(
         ALIAS,
@@ -77,11 +73,6 @@ object AegisKeystore {
         logKeySecurityLevel(key)
         return key
       } catch (_: Exception) {
-        // No Secure Element (`StrongBoxUnavailableException`) — or a StrongBox that FAILED key
-        // generation, which some devices report as a `ProviderException`/other RuntimeException.
-        // Either way, re-init the SAME generator without StrongBox: catching only the first
-        // let the second escape `secretKey()`, `wrap` returned null, and the device fell to the
-        // passphrase/in-memory tier instead of the TEE.
       }
     }
     kg.init(spec(false))

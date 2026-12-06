@@ -33,13 +33,11 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: tauri::AppHandle, id: 
     let controller = pw.controller();
     let environment = pw.environment();
     // SAFETY: COM objects are single-threaded apartment; this runs inside a
-    // `with_webview` closure on the UI thread — the only safe calling context.
     unsafe {
         let core = match controller.CoreWebView2() {
             Ok(c) => c,
             Err(_) => return,
         };
-        // Fire WebResourceRequested for every request (not just custom protocols).
         if core
             .AddWebResourceRequestedFilter(
                 &HSTRING::from("*"),
@@ -52,8 +50,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: tauri::AppHandle, id: 
         let env = environment.clone();
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |core, args| {
             if let Some(args) = args {
-                // Fail open: never break a page if our check errors. Count only in the
-                // branch that actually blocks (not allowed requests, not pop-under path).
                 if handle(&env, core.as_ref(), &args).unwrap_or(false) {
                     crate::adblock::note_blocked(&app, id);
                 }
@@ -83,13 +79,9 @@ unsafe fn page_url(core: Option<&ICoreWebView2>) -> String {
         return String::new();
     };
     let mut src = PWSTR::null();
-    // A failure here is not worth propagating: an unknown page just means the allowlist
-    // veto can't apply, which is the same as the pre-fix behaviour.
     if core.Source(&mut src).is_err() || src.is_null() {
         return String::new();
     }
-    // `take_pwstr` copies AND frees (`CoTaskMemFree`): the caller owns a WebView2 out-string,
-    // and `.to_string()` alone leaked one per call (audit 4.5).
     webview2_com::take_pwstr(src)
 }
 
@@ -110,24 +102,11 @@ unsafe fn handle(
     if uri.is_null() {
         return Ok(false);
     }
-    // Copies AND frees the caller-owned WebView2 string (audit 4.5).
     let url = webview2_com::take_pwstr(uri);
     if !url.starts_with("http") {
         return Ok(false);
     }
-    // Ask the engine first with the real page URL, so BOTH the allowlist veto and any
-    // `$third-party`-conditional rule can see the page. Previously this passed `""`, which
-    // made the allowlist branch unreachable (`host_of("")` is `None`) and made every
-    // request look first-party — the tier blocked EasyList's domain anchors but ignored
-    // both the allowlist and the privacy lists' third-party rules.
     let page = page_url(core);
-    // The request TYPE is the same story, for the same reason: it used to be the literal
-    // `"other"`, which the engine types as `Other`, so not one `$script` / `$image` /
-    // `$stylesheet` / `$xhr` / `$font` / `$media` / `$websocket` rule in EasyList or
-    // EasyPrivacy could ever match on this tier — it acted only on host-anchored rules and
-    // left the injected JS tier to carry the rest. `ResourceContext` is an
-    // out-parameter getter (there is no value-returning `Context()`); a getter that fails
-    // leaves `ALL` = 0, which maps to "other" — the old, conservative behaviour.
     let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
     let _ = args.ResourceContext(&mut context);
     if crate::adblock_engine::should_block(
@@ -135,7 +114,6 @@ unsafe fn handle(
         &page,
         crate::adblock::win_resource_type(context.0),
     ) {
-        // Substitute an empty 204 so the resource never loads.
         let response = env.CreateWebResourceResponse(
             None,
             204,

@@ -28,8 +28,6 @@ use objc2_foundation::{
 use objc2_web_kit::WKWebView;
 use tauri::AppHandle;
 
-// ── URL observer (existing: tracks same-document navigations for the address bar) ──
-
 pub struct UrlObserverIvars {
     object: Retained<WKWebView>,
     handler: Box<dyn Fn(String)>,
@@ -101,8 +99,6 @@ impl Drop for UrlObserver {
     }
 }
 
-// ── Title observer (new: catches the element picker's AEGISPICK: sentinel) ──
-
 pub struct TitleObserverIvars {
     object: Retained<WKWebView>,
     handler: Box<dyn Fn(String)>,
@@ -171,8 +167,6 @@ impl Drop for TitleObserver {
     }
 }
 
-// ── Installation ──
-
 /// One tab's two observers. Each holds a strong `Retained<WKWebView>` (needed so `Drop` can
 /// call `removeObserver` on a live object), so whoever owns this owns the WebView too.
 struct TabObservers {
@@ -180,10 +174,6 @@ struct TabObservers {
     _title: Retained<TitleObserver>,
 }
 
-// Per-tab registry (audit 7.5). The observers used to be `mem::forget`-ed, which leaked every
-// closed or discarded tab's WKWebView — and its whole web-content tree — for the app's
-// lifetime. Thread-local because the objc objects are not `Send` and both `install` (the
-// `with_webview` callback) and `uninstall` (via `run_on_main_thread`) run on the main thread.
 thread_local! {
     static OBSERVERS: RefCell<HashMap<u32, TabObservers>> = RefCell::new(HashMap::new());
 }
@@ -204,30 +194,21 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     if ptr.is_null() {
         return;
     }
-    // pw.inner() is a borrowed WKWebView pointer (wry owns it) — retain a strong ref.
     let webview: Retained<WKWebView> = match unsafe { Retained::retain(ptr) } {
         Some(w) => w,
         None => return,
     };
 
-    // ── URL observer: same-document navigations for the address bar ──
-    // `app` is moved into this `move` closure, so the title observer below needs
-    // its own clone. (Sharing one `app` between the two closures does not
-    // compile: "use of moved value: `app`".)
     let app_url = app.clone();
     let url_observer = UrlObserver::new(
         webview.clone(),
         Box::new(move |url: String| {
             if !url.is_empty() {
-                // Same-document URL change (History API/hash) → not a fresh load.
                 crate::nav::emit_state(&app_url, id, &url, "", false);
             }
         }),
     );
-    // KVO needs the observer alive for as long as it's registered: the registry below owns
-    // it until the tab's webview closes.
 
-    // ── Title observer: catch the element picker's AEGISPICK: sentinel ──
     let title_observer = TitleObserver::new(
         webview,
         Box::new(move |title: String| {

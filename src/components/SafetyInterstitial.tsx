@@ -1,4 +1,3 @@
-// src/components/SafetyInterstitial.tsx
 import { useRef } from 'react';
 import type { SafetyInterstitialPayload } from '../../shared/types';
 import { useChromeSurface } from '../hooks/useChromeSurfaces';
@@ -25,8 +24,6 @@ export function SafetyInterstitial({
   onBack?: () => void;
 }) {
   useChromeSurface('safetyInterstitial', interstitial !== null);
-  // Land focus on the SAFE action (Go back). Esc closes to the safe action too;
-  // when onBack is undefined there is no safe action, so Esc/close is a no-op.
   const backRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useDialog<HTMLDivElement>(
     onBack ?? noop,
@@ -40,7 +37,6 @@ export function SafetyInterstitial({
 
   const handleContinue = async (): Promise<void> => {
     if (malware) {
-      // Require an explicit confirm before proceeding to a flagged-dangerous site.
       const ok = await confirm('This site is flagged as dangerous. Continue anyway?', {
         destructive: true,
       });
