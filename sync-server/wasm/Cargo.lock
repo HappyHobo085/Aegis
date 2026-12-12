@@ -10,8 +10,8 @@ dependencies = [
  "futures-lite",
  "serde",
  "serde_json",
- "wasip2",
- "wit-bindgen",
+ "wasip2 2.0.2+wasi-0.2.12",
+ "wit-bindgen 0.57.1",
  "wstd",
 ]
 
@@ -580,7 +580,16 @@ version = "1.0.4+wasi-0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
 dependencies = [
- "wit-bindgen",
+ "wit-bindgen 0.57.1",
+]
+
+[[package]]
+name = "wasip2"
+version = "2.0.2+wasi-0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad7eb71e168b7ad03817c21e86a33b3a30f776f9d4ec9a5ca8eceb6546026d63"
+dependencies = [
+ "wit-bindgen 0.64.1",
 ]
 
 [[package]]
@@ -625,6 +634,15 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 dependencies = [
  "bitflags",
  "wit-bindgen-rust-macro",
+]
+
+[[package]]
+name = "wit-bindgen"
+version = "0.64.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e39ee55f27363e394170791f507cfad3e6168c0ac7bd14a243c08f410855b46"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -726,7 +744,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slab",
- "wasip2",
+ "wasip2 1.0.4+wasi-0.2.12",
  "wstd-macro",
 ]
 
