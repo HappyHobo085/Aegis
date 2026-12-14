@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::crypto::{hex, unhex};
 use crate::vault;
@@ -19,7 +19,7 @@ const META_NODE: &str = "vault";
 const CACHE_FILE: &str = "vault-sync.json";
 
 fn cache_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|d| d.join(CACHE_FILE))
+    crate::app_data_dir(app).ok().map(|d| d.join(CACHE_FILE))
 }
 
 /// The account's shared salt as last seen/published by a sync pass, if any.

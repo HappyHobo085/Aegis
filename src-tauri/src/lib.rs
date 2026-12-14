@@ -177,6 +177,30 @@ pub(crate) fn set_android_app(app: &tauri::AppHandle) {
     let _ = ANDROID_APP.set(app.clone());
 }
 
+/// The app data dir, resolved ONCE in `setup()` and kept as managed state.
+struct AppDataDir(std::path::PathBuf);
+
+/// The app data dir. Every store path in the core goes through here, never through
+/// `app.path().app_data_dir()` directly (a drift guard in this file's tests holds that).
+///
+/// On Android, Tauri's path resolver is not a local lookup: it is a mobile-plugin call
+/// that wry queues onto the Activity's UI-thread looper and then BLOCKS on the reply.
+/// The JNI exports (`NativeRedirectGuard.openBlockedRedirect`, `NativeHistory.recordVisit`,
+/// `NativeDownloads.record*`, `NativePermissions.remember`, …) are called FROM that UI
+/// thread, so any of them that resolved a store path waited for a reply only its own,
+/// now-blocked thread could produce: a permanent deadlock. A page whose scripted redirect
+/// was blocked froze the app on every launch that restored it. `setup()` resolves the dir
+/// off the UI thread, before the JNI handle is published, so those callers only ever read
+/// the copy. The fallback serves the mock-runtime tests and anything that runs earlier.
+pub(crate) fn app_data_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> tauri::Result<std::path::PathBuf> {
+    match app.try_state::<AppDataDir>() {
+        Some(dir) => Ok(dir.0.clone()),
+        None => app.path().app_data_dir(),
+    }
+}
+
 /// The published handle, or `None` when a native call arrives before `setup()`
 /// finished. Dropping one event is strictly better than writing into a store that
 /// isn't managed yet.
@@ -653,6 +677,12 @@ pub fn run() {
             )?;
         }
 
+        // First, before any store is read and before `set_android_app` lets a JNI call in:
+        // see `app_data_dir` for why a UI-thread caller must never resolve it itself.
+        if let Ok(dir) = app.path().app_data_dir() {
+            app.manage(AppDataDir(dir));
+        }
+
         #[cfg(target_os = "android")]
         crate::webrtc_shim::note_policy(&crate::settings::webrtc_policy(app.handle()));
 
@@ -827,6 +857,70 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::ffi_guard;
+
+    /// The Android launch freeze: a JNI export, called on the UI thread, reached
+    /// `app.path().app_data_dir()` (via `tabs::persist`), which on Android blocks on a reply
+    /// from that same UI thread. `crate::app_data_dir` serves the copy `setup()` resolved;
+    /// this pins that no production store path resolves it any other way. No test here can
+    /// run the Android deadlock itself, so the guard is on the source.
+    #[test]
+    fn no_production_code_resolves_the_app_data_dir_past_the_cached_copy() {
+        let sources: &[(&str, &str)] = &[
+            ("customfilters.rs", include_str!("customfilters.rs")),
+            ("data.rs", include_str!("data.rs")),
+            ("downloads.rs", include_str!("downloads.rs")),
+            ("history.rs", include_str!("history.rs")),
+            ("jsonstore.rs", include_str!("jsonstore.rs")),
+            ("permissions.rs", include_str!("permissions.rs")),
+            ("redirect_guard.rs", include_str!("redirect_guard.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("sync.rs", include_str!("sync.rs")),
+            ("sync_identity.rs", include_str!("sync_identity.rs")),
+            ("sync_keystore.rs", include_str!("sync_keystore.rs")),
+            ("sync_stores.rs", include_str!("sync_stores.rs")),
+            ("sync_vault.rs", include_str!("sync_vault.rs")),
+            ("tabs.rs", include_str!("tabs.rs")),
+            ("vault.rs", include_str!("vault.rs")),
+        ];
+        // Not `rust_production_source`: sync_identity.rs has no test module to cut at.
+        let production = |src: &str| -> String {
+            let head = src.split_once("\n#[cfg(test)]\nmod tests {").map_or(src, |(h, _)| h);
+            head.lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .flat_map(|l| l.chars())
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        for (name, src) in sources {
+            let prod = production(src);
+            assert!(
+                !prod.contains(".app_data_dir()"),
+                "{name} resolves the app data dir directly; use crate::app_data_dir(app) — \
+                 on Android the direct call deadlocks when a UI-thread JNI export reaches it"
+            );
+        }
+        // lib.rs itself: only the helper's fallback and the one setup() resolve may call it.
+        let lib = production(include_str!("lib.rs"));
+        assert_eq!(lib.matches(".app_data_dir()").count(), 2, "lib.rs: helper fallback + setup only");
+        assert!(
+            lib.contains("ifletOk(dir)=app.path().app_data_dir(){app.manage(AppDataDir(dir));}"),
+            "setup() must resolve and manage the app data dir"
+        );
+    }
+
+    /// The helper serves the managed copy, not a fresh resolve: an app whose managed dir
+    /// differs from what the resolver would say must get the managed one.
+    #[test]
+    fn app_data_dir_serves_the_managed_copy() {
+        use tauri::Manager;
+        crate::test_support::with_tmp_app(|app| {
+            let resolved = app.path().app_data_dir().expect("resolves");
+            assert_eq!(super::app_data_dir(app).expect("fallback"), resolved);
+            let pinned = resolved.join("pinned-by-setup");
+            app.manage(super::AppDataDir(pinned.clone()));
+            assert_eq!(super::app_data_dir(app).expect("managed"), pinned);
+        });
+    }
 
     /// Pretend only these dirs hold host-arch plugins. Names are fake on purpose: the policy
     /// must be decidable without a real GStreamer, which is the whole reason the usability

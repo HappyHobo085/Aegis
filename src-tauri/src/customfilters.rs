@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 /// Upper bound on the persisted custom-filter text, matching `picker::MAX_FILTER_BYTES`.
 ///
@@ -36,8 +36,7 @@ fn check_size(text: &str) -> Result<(), String> {
 }
 
 fn path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("custom-filters.txt"))
 }
@@ -47,8 +46,7 @@ fn path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 /// (kept in sync by `write`) is what the sync layer ships, so the renderer-visible text
 /// format is untouched. F2b merges this single record specially (not via the array merge).
 fn sync_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("custom-filters-sync.json"))
 }

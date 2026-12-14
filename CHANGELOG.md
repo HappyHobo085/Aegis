@@ -9,6 +9,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Android froze at launch (and on any blocked scripted redirect).** Opening the background
+  tab for a blocked redirect saved the session, which resolved the app data dir through
+  Tauri's Android path resolver — a call that waits for the UI thread, made FROM the UI thread.
+  The app deadlocked; a restored tab whose page redirected froze every launch. The data dir is
+  now resolved once at startup and every store path reads that copy (`crate::app_data_dir`),
+  which also removes the same latent deadlock from history, download and site-permission
+  writes made from the UI thread. See gotcha 29 in `src-tauri/AGENTS.md`.
+
 - **Sync on Android failed before any network request was made.** The sync URL for a Meshnode
   gateway is a `<service>.mesh.localhost` hostname, which only resolves where the client's
   resolver maps `*.localhost` to loopback. Android's app process has no such rule (measured:

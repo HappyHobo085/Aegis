@@ -45,8 +45,7 @@ fn invalidate_cache<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("settings.json"))
 }
@@ -501,8 +500,7 @@ fn with_settings_store_lock<T>(f: impl FnOnce() -> T) -> T {
 }
 
 fn sync_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("settings-sync.json"))
 }

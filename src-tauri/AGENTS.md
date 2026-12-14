@@ -3839,3 +3839,22 @@ contract and absent from the code, or present in the code and wrong in the label
     `client.get(target)` call forms are byte-for-byte equivalent against an `::1`-refused /
     IPv4-only gateway (both `status=200`), so the diff is innocent by experiment, not by
     argument.
+
+29. **★ On Android, `app.path().app_data_dir()` is a blocking round-trip to the UI thread — so
+    a JNI export that resolves a store path DEADLOCKS the app.** Tauri 2.12.5's Android path
+    resolver (`path/android.rs` `call_resolve`) is a mobile-plugin call; wry 0.57.1 `dispatch`
+    queues it on the `MainPipe`, whose reader is registered on the Activity's UI-thread looper
+    (`onFirstActivityCreateWry`), and `run_mobile_plugin` then blocks in `rx.recv()`. Every JNI
+    export Kotlin calls from a WebView callback or `runOnUiThread` (`openBlockedRedirect`,
+    `recordVisit`, `NativeDownloads.record*`, `NativePermissions.remember`, …) runs ON that
+    looper, so a store path resolved there waits for a reply its own blocked thread must
+    produce. Measured on a Galaxy S23 (2026-12-13): a restored tab whose scripted redirect was
+    blocked froze the app ~1 s after every launch (input-dispatch ANR; the trace's main thread
+    parked in `Java_com_aegis_browser_NativeRedirectGuard_openBlockedRedirect` →
+    `tabs::persist`). **Fix:** `setup()` resolves the dir once — off the UI thread, before
+    `set_android_app` publishes the JNI handle — into the managed `AppDataDir`, and every
+    production store path reads it through `crate::app_data_dir(app)`.
+    `no_production_code_resolves_the_app_data_dir_past_the_cached_copy` (lib.rs) fails if any
+    production code calls `.app_data_dir()` past that helper; adding a new store file means
+    adding it to that test's list. No automated gate runs the Android deadlock itself — the
+    on-device check was a scripted cross-origin redirect served over `adb reverse`.

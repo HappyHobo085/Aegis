@@ -121,8 +121,7 @@ fn cancelled<R: Runtime>(app: &AppHandle<R>, gen: u64) -> bool {
 }
 
 fn disabled_flag_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("sync-disabled.flag"))
 }

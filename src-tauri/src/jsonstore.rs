@@ -17,7 +17,7 @@ use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use std::sync::LazyLock;
 
@@ -41,8 +41,7 @@ pub fn clear_caches() {
 }
 
 fn path<R: Runtime>(app: &AppHandle<R>, name: &str) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join(format!("{name}.json")))
 }

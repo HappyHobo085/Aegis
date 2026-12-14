@@ -1299,9 +1299,12 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
    *
    * Calling [openBlockedRedirect] puts both platforms on the SAME budget, so the cap
    * cannot be bypassed by arriving from the phone. `open_redirect_background` only
-   * creates a registry row and emits; it never spawns a webview, so no engine work
-   * happens here and no thread hop is needed — this is already on the UI thread,
-   * exactly like the `shouldBlock` call above it.
+   * creates a registry row, emits and persists the session; it never spawns a webview,
+   * so no engine work happens here and no thread hop is needed — this is already on the
+   * UI thread, exactly like the `shouldBlock` call above it. That holds ONLY because the
+   * core reads the app data dir through `crate::app_data_dir` (resolved once at setup):
+   * Tauri's own Android path resolver blocks on a reply from THIS thread, and calling it
+   * from here froze the app on every launch that restored a redirecting page.
    *
    * [from] is the page the redirect came FROM, not just [to]: the dedup key is the
    * (from, to) PAIR, so half a pair is not a redirect and Rust refuses it.

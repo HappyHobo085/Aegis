@@ -1099,7 +1099,7 @@ pub fn search<'a>(recs: &'a [Cred], q: &str) -> Vec<&'a Cred> {
 
 /// Absolute path to the vault's at-rest file inside the app data dir.
 pub fn vault_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|d| d.join("vault.json"))
+    crate::app_data_dir(app).ok().map(|d| d.join("vault.json"))
 }
 
 /// Returns `true` iff a vault file currently exists on disk.

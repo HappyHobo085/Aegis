@@ -8,13 +8,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 static NODE_ID: OnceLock<String> = OnceLock::new();
 
 fn path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("sync-device.json"))
 }

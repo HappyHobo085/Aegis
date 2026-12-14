@@ -18,7 +18,9 @@
 use crate::crypto::{hex, unhex, RootSecret};
 #[cfg(test)]
 use std::cell::RefCell;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+use tauri::Manager;
 use zeroize::Zeroize;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use zeroize::Zeroizing;
@@ -132,15 +134,13 @@ pub fn unwrap_with_passphrase(blob: &str, passphrase: &str) -> Result<RootSecret
 }
 
 fn vault_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("sync-vault.json"))
 }
 
 fn salt_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("sync-device-salt.json"))
 }
@@ -244,8 +244,7 @@ pub fn device_local_salt<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<u8>, Stri
 
 #[cfg(target_os = "android")]
 fn keystore_vault_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
+    crate::app_data_dir(app)
         .ok()
         .map(|d| d.join("sync-keystore-vault.json"))
 }

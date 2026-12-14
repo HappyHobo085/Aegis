@@ -156,7 +156,7 @@ fn dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
 /// the same directory the production fallbacks land in when there is no Downloads folder.
 pub(crate) fn os_download_dir<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
     if cfg!(test) {
-        app.path().app_data_dir()
+        crate::app_data_dir(app)
     } else {
         app.path().download_dir()
     }

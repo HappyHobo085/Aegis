@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::jsonstore;
 
@@ -50,7 +50,7 @@ const EXPORT_STEM: &str = "aegis-export-";
 /// keeps concurrent test runs from colliding.
 fn export_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
     crate::downloads::os_download_dir(app)
-        .or_else(|_| app.path().app_data_dir())
+        .or_else(|_| crate::app_data_dir(app))
         .unwrap_or_else(|_| std::env::temp_dir())
 }
 
@@ -499,6 +499,7 @@ fn import_blocking<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::Manager;
     use crate::test_support::{with_tmp_app, MockRuntime};
     use tauri::Listener;
 

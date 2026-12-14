@@ -552,7 +552,7 @@ pub fn open_redirect_background<R: Runtime>(app: &AppHandle<R>, url: &str, priva
 }
 
 fn session_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|d| d.join("tabs.json"))
+    crate::app_data_dir(app).ok().map(|d| d.join("tabs.json"))
 }
 
 /// Persist the session to tabs.json.
