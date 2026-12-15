@@ -9,15 +9,10 @@ export const ONBOARDING_STORAGE_KEY = 'aegis.onboarding.completed.v1';
 export interface OnboardingProps {
   searchEngines: SearchEngine[];
   defaultSearchTemplate: string;
-  /** Persist the chosen default search engine. */
   onChooseSearch(template: string): void;
-  /** Apply a one-click privacy baseline before browsing. */
   onChoosePrivacyPreset?(preset: 'balanced' | 'strict'): void;
-  /** Open the Settings modal (the onboarding closes first). */
   onOpenSettings(): void;
-  /** Jump straight to backup/import controls. */
   onImportData?(): void;
-  /** Test seam: force the modal open regardless of the stored flag. */
   forceOpen?: boolean;
 }
 
@@ -44,9 +39,6 @@ const FEATURES = [
   },
 ];
 
-/** First-run welcome: surfaces the signature features and lets the user pick a default
- *  search engine, instead of the old single-line hint. Shown once (localStorage-gated),
- *  and never again once dismissed. */
 export function Onboarding({
   searchEngines,
   defaultSearchTemplate,

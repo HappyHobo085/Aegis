@@ -11,9 +11,9 @@ describe('zoom math', () => {
   it('steps along the ladder and stops at the ends', () => {
     expect(stepZoom(1.0, 1)).toBe(1.1);
     expect(stepZoom(1.0, -1)).toBe(0.9);
-    expect(stepZoom(0.5, -1)).toBe(0.5); // clamped at min
-    expect(stepZoom(3.0, 1)).toBe(3.0); // clamped at max
-    expect(stepZoom(1.18, 1)).toBe(1.5); // snaps to 1.25 then +1
+    expect(stepZoom(0.5, -1)).toBe(0.5);
+    expect(stepZoom(3.0, 1)).toBe(3.0);
+    expect(stepZoom(1.18, 1)).toBe(1.5);
   });
   it('formats percent', () => {
     expect(formatZoom(1.0)).toBe('100%');

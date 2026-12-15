@@ -350,7 +350,6 @@ describe('shared/types — find-in-page additions', () => {
   });
 
   it('admits the FindState data-model shape', () => {
-    // compile-only: import FindState and construct a valid value
     type FindStateShape = import('./types').FindState;
     const s: FindStateShape = { viewId: 1, query: 'hello', matchCount: 3, activeMatchIndex: 1 };
     expect(s.matchCount).toBe(3);
@@ -374,9 +373,6 @@ describe('shared/types — IPC channel-name invariants (Foundation)', () => {
   const entries = Object.entries(IPC) as [string, string][];
 
   it('every name is dot-separated (namespace.action) with no colon', () => {
-    // Logical names are dotted; the transport rewrites event `.`→`:` (lib.rs
-    // emit_event / tauriInvoke.ts). A raw colon here would be a name that can
-    // never round-trip, and a missing dot breaks the namespace dispatch convention.
     for (const [key, value] of entries) {
       expect(typeof value, key).toBe('string');
       expect(value, `${key} = ${value}`).toMatch(/^[a-z][a-zA-Z]*\.[a-zA-Z]+$/);

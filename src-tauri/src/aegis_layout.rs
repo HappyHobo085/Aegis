@@ -1,37 +1,12 @@
-//! Pure geometry for the Linux webview container (`aegis_container.rs`).
-//!
-//! Deliberately free of GTK and Tauri, so every rule below is unit-testable in a headless
-//! `cargo test --lib` run — which the container itself is not, because instantiating a
-//! `GtkFixed` subclass needs a display. The split mirrors `tab_registry.rs`: the state
-//! machine is pure and fully tested, and the thin platform layer on top of it is not.
-//!
-//! The rules exist because `GtkFixed` allocates every child to that child's size
-//! **request**, and a `WebKitWebView`'s request is GTK's default 1x1. Every layout pass
-//! therefore collapsed both webviews to 1x1 and re-expanded them, which re-laid-out the
-//! chrome, which re-measured the omnibox, which changed the content inset again — a
-//! measured ~57 Hz feedback loop for as long as the omnibox dropdown was open. The
-//! container allocates children their *registered* rect instead, so no collapse exists and
-//! there is nothing to compensate for.
-
-/// Where a webview that must stay *visible* but out of the way is parked.
-///
-/// It cannot be `set_visible(false)`: on this stack that backgrounds the page (rAF stalls,
-/// which malvertising weaponises to fire a redirect) and does not even reliably hide it —
-/// the WebKit native window stays stacked on top. Visible and offscreen avoids both.
 pub const PARK_X: i32 = -10000;
 pub const PARK_Y: i32 = -10000;
 
-/// No realistic window is 8k wide, so this is a generous ceiling on how large a parked child
-/// can be while its far edge still stays negative. Checked at compile time because it involves
-/// no run-time value at all — a runtime `assert!` over constants is a warning under clippy, and
-/// rightly so.
 const _: () = assert!(
     PARK_X + 8192 < 0 && PARK_Y + 8192 < 0,
     "a park coordinate of -10000 does not clear an 8k window; the parked webview's far edge \
      would still be on screen and it would paint over the chrome"
 );
 
-/// A rectangle in container-local logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
@@ -46,45 +21,16 @@ impl Rect {
     }
 }
 
-/// What a container child is, which decides how it is sized.
-///
-/// This is the whole policy. `layout()` classifies each child once and the container asks
-/// for its rect; nothing else in the crate has to know how a webview is sized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The chrome webview. Fills the whole window, behind everything — the content
-    /// webviews are inset so the toolbar shows in the gap above them.
     Chrome,
-    /// A content (tab) webview. `shown` is whether it should be on screen at the inset,
-    /// or parked offscreen but still visible.
     Content { shown: bool },
-    /// Sized by GTK, never by us. The fullscreen-exit button keeps its natural size; this
-    /// exists so it is not collapsed to 1x1 like everything else.
     Passthrough,
-    /// The popover surface: one webview at a rect the chrome measured, overlaying the page.
-    ///
-    /// `rect` is `Some` while a popover is open and `None` when closed. Unlike every other
-    /// role this one does not derive its geometry from the window and the insets — it is
-    /// positioned by the chrome, because its position IS the thing being rendered. It is a
-    /// role rather than a bypass precisely so that going through `set_role` still means the
-    /// container resolves and allocates it, and so a parked surface is a role rather than a
-    /// special case in the platform layer.
     Surface { rect: Option<Rect> },
 }
 
-/// The window's insets: left, top, right. `bottom` is not needed — the chrome and every
-/// content webview extend to the bottom edge.
 pub type Insets = (i32, i32, i32);
 
-/// The rectangle a child of `role` must be allocated, or `None` to leave it to GTK.
-///
-/// `size` is the container's own current allocation, which is the authority for geometry
-/// (the window size passed to `layout()` can be one frame stale, which is exactly why the
-/// old compensator read `fixed.allocation()` instead).
-///
-/// Widths and heights are clamped at zero rather than allowed to go negative: a window
-/// narrower than its own left+right insets must not ask GTK for a negative width, and a
-/// zero-sized allocation is the honest rendering of "no room".
 pub fn rect_for(role: Role, size: (i32, i32), insets: Insets) -> Option<Rect> {
     let (fw, fh) = (size.0.max(0), size.1.max(0));
     let (left, top, right) = insets;
@@ -113,7 +59,6 @@ mod tests {
     use super::*;
 
     const WIN: (i32, i32) = (1280, 800);
-    /// The production toolbar height: `DEFAULT_INSET_TOP` is 164.
     const INSETS: Insets = (0, 164, 0);
 
     #[test]

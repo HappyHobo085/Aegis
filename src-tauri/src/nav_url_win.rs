@@ -1,30 +1,10 @@
-//! Windows: keep the address bar on the main-frame URL across same-document
-//! navigations — History API (`pushState`/`replaceState`) and hash changes — which
-//! wry's `NavigationCompleted`-based `on_page_load` doesn't report. WebView2's
-//! `SourceChanged` event fires whenever the top-level `Source` changes, for BOTH
-//! new-document and same-document updates, so it's the WebView2 analog of Linux's
-//! WebKitGTK `notify::uri` (`linux_layout::connect_url_tracker`). Reached via Tauri's
-//! `with_webview` -> `PlatformWebview::controller()`, mirroring `adblock_win.rs`.
-//!
-//! Also installs a `DocumentTitleChanged` handler that catches the element picker's
-//! `AEGISPICK:{json}` title sentinel and routes it to `picker::on_picked`.
-//!
-//! Compile-verified (`cargo check --target x86_64-pc-windows-gnu` + CI msvc); the
-//! runtime behavior needs a Windows desktop to confirm.
-
 use tauri::AppHandle;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use webview2_com::{DocumentTitleChangedEventHandler, SourceChangedEventHandler};
 use windows::core::PWSTR;
 
-/// Install a `SourceChanged` handler on the content webview that pushes the current
-/// top-frame URL to the chrome address bar (`nav.state`). Call inside
-/// `content.with_webview(|pw| nav_url_win::install(&pw, app, id))`. Fails silently if
-/// the WebView2 isn't ready — the bar just won't track same-document nav; browsing is
-/// unaffected (full loads are still reported by `on_page_load`).
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     let controller = pw.controller();
-    // SAFETY: COM objects are single-threaded apartment; this runs inside a
     unsafe {
         let core = match controller.CoreWebView2() {
             Ok(c) => c,
@@ -67,10 +47,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     }
 }
 
-/// Read `ICoreWebView2::Source` — the current top-frame URL.
-///
-/// # Safety
-/// `core` must be a valid COM pointer; caller must be on the UI thread.
 unsafe fn source_url(core: &ICoreWebView2) -> windows::core::Result<String> {
     let mut uri = PWSTR::null();
     core.Source(&mut uri)?;
@@ -80,10 +56,6 @@ unsafe fn source_url(core: &ICoreWebView2) -> windows::core::Result<String> {
     Ok(webview2_com::take_pwstr(uri))
 }
 
-/// Read `ICoreWebView2::DocumentTitle` — the current page title.
-///
-/// # Safety
-/// `core` must be a valid COM pointer; caller must be on the UI thread.
 unsafe fn document_title(core: &ICoreWebView2) -> windows::core::Result<String> {
     let mut title = PWSTR::null();
     core.DocumentTitle(&mut title)?;

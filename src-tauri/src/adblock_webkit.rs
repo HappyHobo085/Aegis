@@ -7,10 +7,6 @@ use glib::translate::ToGlibPtr;
 use tauri::{AppHandle, Manager, Runtime};
 use webkit2gtk::{UserContentManagerExt, WebViewExt};
 
-/// The converted EasyList filters, cached after the first conversion so tabs
-/// spawned *later* (`apply_to_new_tab`) get the same filters as the boot tab.
-/// WebKit content filters live on each webview's own `UserContentManager`, so a
-/// filter added to one tab does NOT cover another — every tab must be filtered.
 struct CachedFilters {
     chunks: Vec<String>,
     store_dir: PathBuf,
@@ -27,14 +23,6 @@ fn ready_marker_cell() -> &'static Mutex<Option<PathBuf>> {
     READY_MARKER.get_or_init(|| Mutex::new(None))
 }
 
-/// Decide whether the compiled filters for `marker`'s source hash can be LOADED (`true`), and
-/// when they cannot, EMPTY the store so the compile starts clean.
-///
-/// The blobs are stored under FIXED ids (`aegis-{i}`) while the ready-marker is per source hash,
-/// so compiling hash B overwrote A's blobs and left A's marker behind: switching back to A (say,
-/// an allowlist entry removed again) found A's marker and loaded B's rules — wrong rules, with
-/// nothing on screen to say so (audit 4.2). Wiping on every compile removes every old marker
-/// with the blobs it described. The store only ever holds this module's compiled filters.
 pub fn prepare_store(store_dir: &std::path::Path, marker: &std::path::Path) -> bool {
     if marker.exists() {
         return true;
@@ -44,8 +32,6 @@ pub fn prepare_store(store_dir: &std::path::Path, marker: &std::path::Path) -> b
     false
 }
 
-/// Arm the deferred ready-marker: once `expected` chunk compiles have completed,
-/// `marker` is written so the next launch can safely load the now-complete filters.
 pub fn arm_ready_marker(expected: usize, marker: PathBuf) {
     *ready_marker_cell()
         .lock()
@@ -53,8 +39,6 @@ pub fn arm_ready_marker(expected: usize, marker: PathBuf) {
     SAVES_PENDING.store(expected, Ordering::SeqCst);
 }
 
-/// One chunk compile finished (success or failure). When the last armed compile
-/// completes, write the ready-marker. No-op when not armed (the load path).
 fn note_save_complete() {
     if SAVES_PENDING.load(Ordering::SeqCst) == 0 {
         return;
@@ -77,11 +61,6 @@ fn note_save_complete() {
     }
 }
 
-/// Apply content-blocker JSON `chunks` to **every** content webview (all tabs),
-/// each chunk as its own WebKit content filter named `aegis-{i}`, and cache them
-/// so tabs spawned afterwards are filtered too (`apply_to_new_tab`). When `cached`
-/// is true the filters are loaded from `store_dir` (fast); otherwise compiled and
-/// saved (slow, first run). `store_dir` persists compiled filters across runs.
 pub fn apply_filters<R: Runtime>(
     app: &AppHandle<R>,
     chunks: Vec<String>,
@@ -103,9 +82,6 @@ pub fn apply_filters<R: Runtime>(
     }
 }
 
-/// Apply the cached filters to a single just-spawned tab's webview (called from
-/// `nav::spawn_tab`). No-op when ad-block is off or the filters aren't converted
-/// yet (the boot `apply_filters` covers tabs that exist at startup).
 pub fn apply_to_new_tab<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let enabled = app
         .try_state::<crate::adblock::AdblockState>()
@@ -125,7 +101,6 @@ fn is_content_label(label: &str) -> bool {
     label.starts_with("content:")
 }
 
-/// Install `chunks` as WebKit content filters on one webview's UserContentManager.
 #[allow(clippy::ptr_arg)]
 fn install_on<R: Runtime>(
     content: tauri::Webview<R>,
@@ -158,7 +133,6 @@ fn install_on<R: Runtime>(
     });
 }
 
-/// Remove all content filters from **every** content webview (ad-block disabled).
 pub fn remove_all<R: Runtime>(app: &AppHandle<R>) {
     for (label, content) in app.webviews() {
         if !is_content_label(&label) {
@@ -172,14 +146,10 @@ pub fn remove_all<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Heap state carried through the async load/save callback so the filter can be
-/// added to the right manager. `ucm` holds a +1 ref released in the callback.
 struct FilterCtx {
     ucm: *mut webkit2gtk::ffi::WebKitUserContentManager,
 }
 
-/// `cached` → load the pre-compiled filter `identifier` from `store`; else compile
-/// `json` and save it under `identifier` (caching it for next time).
 unsafe fn install_filter(
     ucm: &webkit2gtk::UserContentManager,
     store: *mut webkit2gtk::ffi::WebKitUserContentFilterStore,
@@ -217,7 +187,6 @@ unsafe fn install_filter(
     }
 }
 
-/// Add `filter` to the manager in `ctx`, then release the ctx + its ucm ref.
 unsafe fn add_and_finish(
     filter: *mut webkit2gtk::ffi::WebKitUserContentFilter,
     err: *mut glib::ffi::GError,
@@ -279,10 +248,6 @@ mod tests {
         d
     }
 
-    /// Audit 4.2: the store holds blobs under FIXED ids (`aegis-{i}`) but the ready-marker is
-    /// per SOURCE HASH. Compiling hash B overwrote the blobs while hash A's marker survived, so
-    /// toggling back to A (an allowlist entry removed again) found A's marker and LOADED B's
-    /// rules. Compiling a new hash must therefore start from an empty store.
     #[test]
     fn compiling_a_new_source_wipes_the_previous_compile_and_its_marker() {
         let dir = tmpdir("wipe");
@@ -309,9 +274,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The other two halves are GTK calls no unit test can drive, so they are pinned by
-    /// production source: stale higher-index filters from a previous, longer compile are
-    /// removed before the new set is installed, and installs are serialised.
     #[test]
     fn installs_clear_old_filters_first_and_are_serialised() {
         let src = crate::test_support::rust_production_source(include_str!("adblock_webkit.rs"));
@@ -342,8 +304,6 @@ mod tests {
 
     #[test]
     fn content_labels_are_matched_but_chrome_is_not() {
-        // Every tab webview is "content:<id>" (see nav::content_label); the chrome
-        // (React UI) webview must NEVER get ad-block content filters or the UI breaks.
         assert!(is_content_label("content:1"));
         assert!(is_content_label("content:42"));
         assert!(!is_content_label("main"));

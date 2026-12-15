@@ -5,19 +5,12 @@ import { useChromeSurface } from '../hooks/useChromeSurfaces';
 
 export interface PermissionPromptDialogProps {
   prompt: PermissionPrompt;
-  /** The requesting tab is private (judged on the REQUESTER, not the active tab). */
   isPrivate?: boolean;
-  /** Set when the requester is NOT the visible tab: its title, so the user knows who asks. */
   backgroundTabTitle?: string;
   onOpenSitePermissions?(): void;
   onResolve(requestId: number, decision: PermissionDecision): void;
 }
 
-/**
- * The dialog's tab-dependent props, judged on the REQUESTING tab (audit 5.6): a background
- * private tab's request must say "private", and a request from any non-visible tab names it.
- * An id no longer in the list (the tab closed meanwhile) is treated as a normal background tab.
- */
 export function promptTabProps(
   prompt: PermissionPrompt,
   tabs: readonly TabMeta[],

@@ -1,14 +1,3 @@
-// src/lib/tauriInvoke.test.ts
-//
-// The ONE transport both IPC directions ride. `ipcClient.test.ts` mocks this whole
-// module, so nothing else covers the two things only it can get wrong:
-//
-//  1. Every renderer→core call is `invoke('ipc', {channel, payload})` — Tauri command
-//     ids cannot contain '.', so a channel must never be used as a command name.
-//  2. `on()` translates '.' → ':' because Tauri 2 FORBIDS dots in event names, and it
-//     must also tear down a subscription that is torn down BEFORE `listen` resolves
-//     (the "subscribe before you seed" race the repo documents in
-//     `hooks/subscribeBeforeFetch.test.tsx`).
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -32,9 +21,6 @@ describe('call', () => {
     });
   });
 
-  // The payload key is always present: a `payload: undefined` reaches Rust as a
-  // missing key, and every `payload.get(...)` in the dispatcher then sees a null that
-  // the arm did not intend. Normalising here keeps the Rust side's shape assumption.
   it('sends an empty payload object when none is given', async () => {
     invokeMock.mockResolvedValue(undefined);
     await call('tab.close');
@@ -87,7 +73,6 @@ describe('on', () => {
     listenMock.mockResolvedValue(() => {});
     const cb = vi.fn();
     on('nav.state', cb);
-    // Invoke the registered handler the way Tauri's event system does.
     listenMock.mock.calls[0][1]?.({ payload: { url: 'https://example.com' } } as never);
     expect(cb).toHaveBeenCalledWith({ url: 'https://example.com' });
   });
@@ -96,17 +81,12 @@ describe('on', () => {
     const unlisten = vi.fn();
     listenMock.mockResolvedValue(unlisten);
     const off = on('nav.state', () => {});
-    // The unlisten handle only exists after the listen promise settles.
     return Promise.resolve().then(() => {
       off();
       expect(unlisten).toHaveBeenCalledTimes(1);
     });
   });
 
-  // The whole reason `cancelled` exists: a component that unsubscribes in its cleanup
-  // while `listen` is still in flight would otherwise leak a live backend listener that
-  // nothing can ever remove (every later `off()` is a no-op, the handle having been
-  // dropped). This is the leak the "subscribe before you seed" ordering depends on.
   it('unlistens a subscription torn down BEFORE listen() resolved', async () => {
     const unlisten = vi.fn();
     let release: ((u: () => void) => void) | undefined;
@@ -116,17 +96,14 @@ describe('on', () => {
       }),
     );
     const off = on('nav.state', () => {});
-    off(); // torn down while listen is still pending
+    off();
     expect(unlisten, 'cannot have run yet — the handle does not exist').not.toHaveBeenCalled();
-    release?.(unlisten); // listen finally resolves
+    release?.(unlisten);
     await Promise.resolve();
     await Promise.resolve();
     expect(unlisten, 'the late handle must still be released').toHaveBeenCalledTimes(1);
   });
 
-  // Every effect cleanup calls `off()` exactly once, but making the teardown idempotent
-  // costs one line and means a double-call (StrictMode double-invoke, a retrying caller)
-  // cannot release the backend listener twice.
   it('a later `off()` after the handle resolved does not unlisten twice', async () => {
     const unlisten = vi.fn();
     listenMock.mockResolvedValue(unlisten);
@@ -150,7 +127,6 @@ describe('on', () => {
         expect.stringContaining('nav:state'),
         expect.objectContaining({ message: 'listen refused' }),
       );
-      // Tearing down a subscription that never registered is a harmless no-op.
       expect(() => off()).not.toThrow();
     } finally {
       process.off('unhandledRejection', unhandled);

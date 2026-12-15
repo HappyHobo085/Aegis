@@ -1,5 +1,7 @@
 # sync-server/wasm — the Aegis sync server as a Meshnode WASM service (ACTIVE)
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 **This is the active sync server.** It replaces the deprecated axum/Docker server in
 `../legacy-docker`. A `wasi:http` handler (one fresh instance per request) that stores everything
 in Meshnode's `meshnode:kv`: records and device facts in the replicated `store`, spent replay

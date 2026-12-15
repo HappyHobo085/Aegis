@@ -3,7 +3,6 @@ import type { SitePermission } from '../../shared/types';
 import { confirm } from '../lib/toast';
 import { saveErrorText } from '../lib/saveError';
 
-/** Title-case a raw enum value as a sensible fallback (e.g. "midi-sysex" → "Midi Sysex"). */
 function titleCase(raw: string): string {
   return raw
     .split(/[-_\s]+/)
@@ -26,7 +25,6 @@ const PERMISSION_LABELS: Record<string, string> = {
   'persistent-storage': 'Persistent storage',
 };
 
-/** Friendly label for a raw permission name; title-cases unknown values. */
 function permissionLabel(permission: string): string {
   return PERMISSION_LABELS[permission] ?? titleCase(permission);
 }
@@ -37,7 +35,6 @@ const DECISION_LABELS: Record<string, string> = {
   block: 'Blocked',
 };
 
-/** Friendly label for a remembered decision; title-cases unknown values. */
 function decisionLabel(decision: string): string {
   return DECISION_LABELS[decision] ?? titleCase(decision);
 }

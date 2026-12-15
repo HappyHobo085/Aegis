@@ -1,4 +1,3 @@
-// src/components/Toolbar.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -138,7 +137,6 @@ describe('Toolbar', () => {
     render(
       <Toolbar state={state} {...handlers()} gear={<button type="button">Open settings</button>} />,
     );
-    // No overflow trigger; the gear is directly visible.
     expect(screen.queryByRole('button', { name: /more tools/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /open settings/i })).toBeInTheDocument();
   });
@@ -154,7 +152,6 @@ describe('Toolbar', () => {
     );
     const more = screen.getByRole('button', { name: /more tools/i });
     expect(more).toBeInTheDocument();
-    // The secondary slot is hidden until the overflow menu is opened.
     expect(screen.queryByRole('button', { name: /open settings/i })).not.toBeInTheDocument();
     await userEvent.click(more);
     expect(screen.getByRole('button', { name: /open settings/i })).toBeInTheDocument();

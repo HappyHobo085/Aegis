@@ -4,12 +4,6 @@ import { aegis } from '../lib/ipcClient';
 
 const emptyState: WebrtcExemptState = { exemptHosts: [] };
 
-/** Hosts this device has exempted from the WebRTC IP-leak defence.
- *
- * LOCAL-ONLY, like the fp-allowlist and unlike the ad-block allowlist: a peer merge cannot
- * change this list, so there is deliberately NO `onSyncChange` subscription here. The absence
- * is the feature — see `WebrtcExemptState` in shared/types.ts.
- */
 export function useWebrtcExempt(): {
   state: WebrtcExemptState;
   toggleExempt(host: string): void;

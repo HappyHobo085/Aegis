@@ -233,6 +233,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **Source comments removed; their knowledge moved to `DESIGN-NOTES.md`.** Every code comment in
+  `.rs`, `.kt`, `.kts`, `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.css`, `.html`, `.sh` and `.ps1` files is gone,
+  except tool directives (shebangs, `eslint-disable*`, `/// <reference`). The non-obvious parts (invariants,
+  threading and safety rules, platform quirks, rationale, audit IDs, what tests pin), including the ones an
+  earlier clean-up (`a8608e0`) cut to first-line fragments, now live in one `DESIGN-NOTES.md` per folder,
+  one `###` section per file; each folder's `AGENTS.md` points at it. Comments inside string literals
+  (the JS that `picker.rs` injects) are data and were kept.
+
 - **The sync server is now the Meshnode WASM service** (`sync-server/wasm`, copied from Meshnode
   and owned here from now on). The original axum/Docker server moved to
   `sync-server/legacy-docker` and is **deprecated**: no longer maintained, built in CI or tracked by

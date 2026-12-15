@@ -2,7 +2,6 @@ export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 3.0;
 export const ZOOM_DEFAULT = 1.0;
 
-/** Chrome-style discrete zoom ladder. */
 const ZOOM_STEPS = [0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 export function clampZoom(f: number): number {
@@ -10,7 +9,6 @@ export function clampZoom(f: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, f));
 }
 
-/** Snap `f` to the nearest ladder rung, then move `dir` (+1 in / −1 out) one rung; clamped. */
 export function stepZoom(f: number, dir: 1 | -1): number {
   const cur = clampZoom(f);
   let i = 0;
@@ -26,7 +24,6 @@ export function stepZoom(f: number, dir: 1 | -1): number {
   return ZOOM_STEPS[ni];
 }
 
-/** "100%", "125%" … for the indicator. */
 export function formatZoom(f: number): string {
   return `${Math.round(clampZoom(f) * 100)}%`;
 }

@@ -15,7 +15,6 @@ const MIN_WIDTH = 240;
 const DEFAULT_WIDTH = SIDEBAR_W;
 const KEY_STEP = 24;
 
-/** Largest allowed width: leave a sliver of the page visible, never swallow it whole. */
 function maxWidth(): number {
   if (typeof window === 'undefined') return 900;
   return Math.min(Math.max(MIN_WIDTH, window.innerWidth - 80), 900);
@@ -25,7 +24,6 @@ function clampWidth(w: number): number {
   return Math.max(MIN_WIDTH, Math.min(maxWidth(), Math.round(w)));
 }
 
-/** Read the remembered width (clamped) from localStorage, falling back to the default. */
 function readStoredWidth(): number {
   try {
     const raw = window.localStorage.getItem(WIDTH_KEY);
@@ -43,7 +41,6 @@ export interface SidebarProps {
   onClose(): void;
   history: ReactNode;
   saved: ReactNode;
-  /** Report the panel's current width so the content webview's inset can track it. */
   onWidthChange?(width: number): void;
 }
 

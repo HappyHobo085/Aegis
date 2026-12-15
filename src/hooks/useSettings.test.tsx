@@ -1,4 +1,3 @@
-// src/hooks/useSettings.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { Settings } from '../../shared/types';
@@ -109,14 +108,12 @@ describe('useSettings', () => {
     await waitFor(() => expect(watchSystemTheme).toHaveBeenCalled());
     expect(watchSystemThemeCallback).not.toBeNull();
     unmount();
-    // After unmount the cleanup fn ran, so watchSystemThemeCallback is null
     expect(watchSystemThemeCallback).toBeNull();
   });
 
   it('re-applies the theme when the OS preference changes (system mode)', async () => {
     const { result } = renderHook(() => useSettings());
     await waitFor(() => expect(result.current.settings.primaryColor).toBe('#3b82f6'));
-    // Simulate OS preference change
     act(() => {
       watchSystemThemeCallback?.();
     });

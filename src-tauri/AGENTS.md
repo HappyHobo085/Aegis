@@ -1,5 +1,7 @@
 # src-tauri/ — Rust core + native platform code
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 The Tauri 2 backend: window/webview management, the IPC dispatcher, data
 persistence (JSON stores), the multi-platform ad-block + malware engines, and
 native code for Linux (GTK/WebKit), Windows (WebView2 COM), and Android (JNI/Kotlin).
@@ -198,7 +200,7 @@ dotted event name.
   a helper nothing calls is exactly the kind of dead code that survives a widening like this.
   **A full-window chrome overlay now also cancels a page-initiated navigation on
   Android, as it already did on desktop.** `decide_navigation` refuses when
-  `lay.overlay && !lay.sidebar` — its own comment says why: the user is not driving
+  `lay.overlay && !lay.sidebar` — `DESIGN-NOTES.md` (`nav.rs`) says why: the user is not driving
   the page, and malvertising fires top-frame redirects on the resize/blur that
   opening Settings/Downloads/shield causes. Android's `overlayHidden` (set by
   `setContentHidden`, which is what `view.setChromeOverlay` calls there) was
@@ -1145,8 +1147,7 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   **Do not "fix" it by trusting `wv.uri()` more than it already is** — the
   `let origin = …` line is the only signal available and re-labelling it changes
   nothing. Android's tier attributes per tab from `NativePermissions.normalizeOrigin`,
-  which is a real per-request signal, so the limit is Linux-only. Documented in the
-  function's own doc comment (where anyone editing that line must see it) and here.
+  which is a real per-request signal, so the limit is Linux-only.
   Bounded by `classify` refusing anything unrecognized and by the same stored
   decision being consulted on every platform.
   **The decision half is CROSS-PLATFORM; the RAISE side is per platform.**
@@ -1685,8 +1686,8 @@ records[{uuid, updatedAt, nonce, ct}]}`. The only cleartext fields are the
     and `adopt_resealed` are all safe to call under the guard; `unlocked_key`,
     `is_sync_enabled` and `state_json` are not.
   - **The vault DOES sync**, but only under four conditions that must all hold — see
-    `sync_vault.rs` (its module header is the canonical design note) and `vault.rs`'s
-    header. The old bridge was removed because it merged remote records by `updatedAt`
+    the `sync_vault.rs` entry in `DESIGN-NOTES.md` (the canonical design note) and the
+    `vault.rs` entry. The old bridge was removed because it merged remote records by `updatedAt`
     _without decrypting them_, which let a peer overwrite a real credential with
     permanently unreadable ciphertext. What replaced it fixes both halves of that: - **Portability.** The cross-device failure was never "the Argon2id salt is secret" —
     a salt is public by design and is stored in plaintext in `vault.json`. It was that
@@ -1961,12 +1962,12 @@ syncEnabled}` (`undecryptable` = on-disk records that failed to decrypt; preserv
   exist once; `start`/`stop` report `active` from whether the injection found a webview rather
   than a literal, because with no content webview (Android) or no active tab there is no
   session and a button claiming otherwise is a control that lies.
-  `form.rs` (**a seam, not a mechanism — NEITHER detection mode works, and the module
-  header says so**; `form.detectLoginForm` used to eval a script and block a
+  `form.rs` (**a seam, not a mechanism — NEITHER detection mode works, and its `DESIGN-NOTES.md`
+  entry says so**; `form.detectLoginForm` used to eval a script and block a
   SYNCHRONOUS `ipc` on a 5 s oneshot, answering a `{hasLoginForm:false}` the renderer
   could not tell from a real negative, and now answers `Err(DETECT_UNSUPPORTED)` from a
   function that takes no app handle and reads no state; `form.state` has no producer on
-  any platform and the MutationObserver the header describes is not in the codebase).
+  any platform, and no MutationObserver exists in the codebase).
   `dispatch`, `install_listener`, `emit_form_state` and `emit_will_submit` are all
   generic over `R: Runtime` purely so a `MockRuntime` test can reach the routing and the
   pending-request map; that is what `a_refused_detection_arms_no_pending_request` pins
@@ -3488,7 +3489,7 @@ j. **★ A field-shape mismatch across the Rust/TypeScript boundary passes BOTH 
    on either side could see.
 
 26. **Most `#[allow(dead_code)]` in this crate hide LIVE code, not dead code — audit by
-    STRIPPING and re-compiling, never by reading the comment.** (Full audit,
+    STRIPPING and re-compiling, never by trusting a doc claim.** (Full audit,
     2026-09-27: every occurrence, three targets.)
 
     **Why so many exist at all.** `lib.rs`'s `ipc()` and every `dispatch()` match on
@@ -3497,7 +3498,7 @@ j. **★ A field-shape mismatch across the Rust/TypeScript boundary passes BOTH 
     exposes a working feature. A grep-based audit concludes the exact opposite of the truth
     here: `navigate_tab`, `is_find_channel`, `sync_auth::verify` and `emit_will_submit` have
     **zero** hits in `shared/types.ts` and no renderer caller either, yet the channels that
-    reach them are string-matched. So the comment is not a substitute for the compiler; at
+    reach them are string-matched. So a doc claim is not a substitute for the compiler; at
     best it tells you what the author _believed_.
 
     **The audit method that is actually sound** (comments lie, in both directions):
@@ -3525,8 +3526,7 @@ j. **★ A field-shape mismatch across the Rust/TypeScript boundary passes BOTH 
     **The inventory, and what each shape means.** 67 real attributes: **52 `cfg_attr`-gated**
     (50 per-item plus the 2 module-level ones below) + **15 unconditional, all per-item — there
     is no blanket module allow left in the crate.** A raw `grep -rn 'allow(dead_code)'
-    src-tauri/src` says 89, and the other 22 are not attributes: 17 are prose inside `//` and
-    `///` comments and 5 are the sample source lines inside
+    src-tauri/src` also matches the sample source lines inside
     `the_blanket_allow_scan_separates_module_allows_from_scoped_and_commented_ones`, which is
     exactly the trap step 1 of the method below warns about. They are not interchangeable, and
     each class has a different verdict:
@@ -3594,21 +3594,20 @@ j. **★ A field-shape mismatch across the Rust/TypeScript boundary passes BOTH 
     it goes stale silently and passes review forever. Re-strip and re-check instead of
     re-reading it.**
 
-    **What is still dead, each with a doc comment asserting a caller which does not exist.**
-    Left in place deliberately: deleting them is a judgement call, and the false comments are
-    half the bug.
+    **What is still dead.** Each once carried a doc comment asserting a caller which does not
+    exist (the comments are gone now). Left in place deliberately: deleting them is a judgement call.
 
-    - `nav::navigate_tab` — its doc claims _"Every programmatic content navigation must go
+    - `nav::navigate_tab` — its doc claimed _"Every programmatic content navigation must go
       through here."_ **Nothing calls it.** The `nav.navigate` dispatch arm inlines the
       identical two lines, and 6 other sites call `redirect_guard::expect` directly. Either
-      delete it or rewire those sites through it, as the doc intends.
-    - `find::is_find_channel` — the comment says _"called from platform find modules"_; the
+      delete it or rewire those sites through it, as the doc intended.
+    - `find::is_find_channel` — the comment said _"called from platform find modules"_; the
       only references are `#[cfg(test)]` asserts. `lib.rs` calls `find::dispatch`, which
       matches channels itself and returns `None` otherwise.
     - `sync_auth::verify` — test-only, no production caller, no IPC channel. (`sync-server`
       has its own, separate `verify_auth`.)
-    - `form::emit_will_submit` — **zero references anywhere**, even tests. This one is
-      honestly labelled `TODO(M13)`, so it is a deliberate stub, and the renderer _does_
+    - `form::emit_will_submit` — **zero references anywhere**, even tests. This one was
+      labelled `TODO(M13)`: a deliberate stub, and the renderer _does_
       subscribe to `form.willSubmit` — a declared-but-unproduced event, not an oversight.
 
     **One masked parity gap, and it is narrow.** `settings::https_only` is android-dead
@@ -3750,7 +3749,7 @@ contract and absent from the code, or present in the code and wrong in the label
     carries NO frame flag (only `ResponsePolicyDecision` does, via
     `is_main_frame_main_resource()`). Because every Linux entry is therefore `main_frame ==
     true`, `record_action`'s "a subframe must not clobber a main-frame entry" early-return
-    is **unreachable on Linux** — it fires safe, and its comment overclaims. Do not "fix"
+    is **unreachable on Linux** — it fires safe. Do not "fix"
     the hardcoded `true`; there is no signal to fix it with.
   Pinned by `a_long_lived_top_level_document_cannot_grow_the_action_map_without_bound`
   (drives the PRODUCTION writer `note_nav` with `drive = 4 * MAX_ACTIONS_PER_TAB` DISTINCT
@@ -3781,8 +3780,7 @@ contract and absent from the code, or present in the code and wrong in the label
   **Four pre-existing tests asserted the old lying strings, so they had encoded the bug.**
 
 - **Reported, not fixed, each for a stated reason.** (a) There is **no macOS
-  anti-malvertising guard** — no `nav_policy_mac.rs` — but `redirect_guard.rs`'s module doc
-  already names that in plain words, so it was never hidden by the `cfg_attr`; closing it
+  anti-malvertising guard** — no `nav_policy_mac.rs` — and it was never hidden by the `cfg_attr`; closing it
   needs WKWebView `decidePolicyForNavigationAction:` via objc2, which cannot be compiled or
   verified from Linux. (b) **CLOSED — `navigator.plugins` IS faked, in JS.**
   `src-tauri/src/farble.standard.js` installs a configurable own-property getter returning

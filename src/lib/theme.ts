@@ -5,21 +5,16 @@ export type ResolvedTheme = 'dark' | 'light';
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
-/** Map a theme mode + the OS preference to a concrete palette. Pure. */
 export function resolveTheme(mode: ThemeMode, prefersDark: boolean): ResolvedTheme {
   if (mode === 'dark' || mode === 'light') return mode;
   return prefersDark ? 'dark' : 'light';
 }
 
-/** Whether the OS currently prefers a dark color scheme. Defaults to `true`
- * (Aegis's historic default) when `matchMedia` is unavailable. */
 export function prefersDarkScheme(): boolean {
   if (typeof matchMedia !== 'function') return true;
   return matchMedia(DARK_QUERY).matches;
 }
 
-/** Relative luminance (WCAG) of an `#rgb`/`#rrggbb` color, 0 (black) … 1 (white).
- *  Returns 0 for an unparseable string. Pure. */
 export function luminanceOf(hex: string): number {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return 0;
@@ -35,8 +30,6 @@ export function luminanceOf(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** Pick black or white text for the best contrast on a given accent — the contrast
- *  guard so a user-picked light accent doesn't get illegible white text. Pure. */
 export function onAccentTextColor(accentHex: string): '#000000' | '#ffffff' {
   const l = luminanceOf(accentHex);
   const contrastWhite = 1.05 / (l + 0.05);
@@ -44,10 +37,6 @@ export function onAccentTextColor(accentHex: string): '#000000' | '#ffffff' {
   return contrastBlack >= contrastWhite ? '#000000' : '#ffffff';
 }
 
-/** Parse `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` into channels, or `null` if the string
- *  is not one of those shapes. `Settings.primaryColor` is validated to exactly these forms
- *  on the Rust side (`settings::validate_setting`), but this stays defensive because the
- *  value can also arrive from an imported `data.export` bundle. Pure. */
 export function parseHexColor(hex: string): { r: number; g: number; b: number; a: number } | null {
   const m = /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(hex.trim());
   if (!m) return null;
@@ -66,7 +55,6 @@ export function parseHexColor(hex: string): { r: number; g: number; b: number; a
   };
 }
 
-/** Blend `hex` toward `toward` by `t` (0 = unchanged, 1 = fully `toward`). Pure. */
 function mixToward(hex: string, toward: string, t: number): string {
   const from = parseHexColor(hex);
   const to = parseHexColor(toward);
@@ -77,30 +65,16 @@ function mixToward(hex: string, toward: string, t: number): string {
     .join('')}`;
 }
 
-/** Every CSS custom property the user's accent choice has to drive, derived from it.
- *
- *  `index.css` defines `--accent` / `--on-accent` as the CANONICAL tokens and
- *  `--accent-color` / `--text-on-accent` as legacy aliases pointing at them. `applyTheme`
- *  used to write only the two aliases, so the ~44 rules reading `var(--accent)` /
- *  `var(--on-accent)` kept the default indigo — the picker appeared to do nothing for a
- *  third of the UI — and `onAccentTextColor()`'s contrast decision was written to a token
- *  nothing read, leaving `color: var(--on-accent)` hard-pinned to `#ffffff`, i.e. a light
- *  accent rendered white-on-near-white. `--accent-hover` / `--accent-gradient` /
- *  `--accent-glow` were never written at all, so hover states and gradients also stayed
- *  indigo whatever the user picked. Both spellings are now set; the canonical ones are
- *  what matter. */
 export interface AccentTokens {
   accent: string;
   onAccent: string;
   hover: string;
   gradient: string;
   glow: string;
-  /** Legacy alias values, kept in sync for the rules still using the old names. */
   accentColor: string;
   textOnAccent: string;
 }
 
-/** Derive the full accent token set. Pure. */
 export function accentTokens(accentHex: string): AccentTokens {
   const rgb = parseHexColor(accentHex);
   const onAccent = onAccentTextColor(accentHex);
@@ -126,10 +100,6 @@ export function accentTokens(accentHex: string): AccentTokens {
   };
 }
 
-/** Apply the chrome theme to <html>: accent color (always) + the resolved palette
- * (`data-theme` attribute, read by the [data-theme="…"] token blocks in index.css)
- * + the matching `color-scheme` (so native form controls / scrollbars match). A caller
- * that omits `themeMode` (legacy accent-only callers) is treated as `'system'`. */
 export function applyTheme(
   s: Pick<Settings, 'primaryColor'> & Partial<Pick<Settings, 'themeMode'>>,
 ): void {
@@ -147,8 +117,6 @@ export function applyTheme(
   root.style.setProperty('color-scheme', resolved);
 }
 
-/** Subscribe to OS color-scheme changes (drives live re-resolve of `'system'`).
- * Returns an unsubscribe function. No-op when `matchMedia` is unavailable. */
 export function watchSystemTheme(onChange: () => void): () => void {
   if (typeof matchMedia !== 'function') return () => {};
   const mql = matchMedia(DARK_QUERY);

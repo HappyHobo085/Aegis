@@ -1,5 +1,3 @@
-//! "unsupported" from "no login form here" and no longer blocks the main thread.
-
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::OnceLock;
@@ -7,7 +5,6 @@ use std::sync::OnceLock;
 use parking_lot::Mutex;
 use tauri::{AppHandle, Listener, Runtime};
 
-/// Pending detection requests: request_id → oneshot sender.
 static PENDING_REQUESTS: OnceLock<Mutex<HashMap<String, mpsc::SyncSender<FormDetectionResult>>>> =
     OnceLock::new();
 
@@ -16,7 +13,6 @@ fn get_pending_requests() -> &'static Mutex<HashMap<String, mpsc::SyncSender<For
     PENDING_REQUESTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Real-time form state event payload (matches the TS `FormState` interface).
 #[derive(serde::Serialize, Clone)]
 pub struct FormStateEvent {
     #[serde(rename = "hasLoginForm")]
@@ -26,7 +22,6 @@ pub struct FormStateEvent {
     pub tab_id: u32,
 }
 
-/// Emit a `form.state` event to the chrome so the UI can react to form detection.
 pub fn emit_form_state<R: Runtime>(
     app: &AppHandle<R>,
     has_login_form: bool,
@@ -41,9 +36,7 @@ pub fn emit_form_state<R: Runtime>(
     crate::emit_event(app, "form.state", &payload);
 }
 
-/// Emit a `form.willSubmit` event before a login form is submitted, so the vault
-/// save-prompt can intercept. Called from the content-webview JS bridge.
-#[allow(dead_code)] // TODO(M13): wired when the content-webview submit interceptor is added
+#[allow(dead_code)]
 pub fn emit_will_submit<R: Runtime>(
     app: &AppHandle<R>,
     domain: &str,
@@ -61,9 +54,6 @@ pub fn emit_will_submit<R: Runtime>(
     );
 }
 
-// TODO(M13): Wire `form.willSubmit` emission from the content webview.
-
-/// Start the event listeners (called once at app setup).
 pub fn install_listener<R: Runtime>(app: &AppHandle<R>) {
     app.listen("form:detectionResult", move |event| {
         if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
@@ -104,16 +94,6 @@ pub fn install_listener<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// Handle form detection IPC calls.
-///
-/// PLACE 2 of the three-place rule: the channel name lives in `shared/types.ts`
-/// and the renderer calls it through `ipcClient`.
-///
-/// Generic over `R: Runtime` so the routing and the refusal are reachable from a
-/// `MockRuntime` test. The app handle is deliberately unused — the one arm refuses
-/// without touching state, because the transport it needs does not exist (see the
-/// module header) — so widening it changes no behaviour, only what a test can ask.
-/// The only production caller is `lib.rs`'s `ipc()`, which infers `Wry`.
 pub fn dispatch<R: Runtime>(
     _app: &AppHandle<R>,
     channel: &str,
@@ -131,12 +111,6 @@ struct FormDetectionResult {
     domain: Option<String>,
 }
 
-/// The error `form.detectLoginForm` returns, and the whole reason this function is honest
-/// instead of merely broken.
-///
-/// Split out as a `const` so a test can assert on the message without standing up an app —
-/// which matters, because the entire point is that this path must never be reached by a real
-/// caller, so there is nothing app-shaped left to exercise.
 const DETECT_UNSUPPORTED: &str = "form.detectLoginForm is not implemented: the content webview \
 has no Tauri capability and `withGlobalTauri` is off, so `window.__TAURI__.emit` is unreachable \
 from the page and there is no injected content->core callback to replace it. The core cannot \
@@ -144,14 +118,6 @@ evaluate JS in a content webview and read the answer back, so it refuses instead
 main thread waiting for a result that can never arrive. See the module header for what a real fix \
 needs.";
 
-/// Answer `form.detectLoginForm` — by refusing, immediately.
-///
-/// Takes no `&AppHandle` and reads no state on purpose: the old version resolved the active
-/// content webview, armed a oneshot channel, `eval`'d a detection script into the page, and then
-/// blocked the main thread for the full 5 s timeout, because the page could not emit a result
-/// back (see the module header). It then reported `{hasLoginForm: false}` — a value
-/// indistinguishable from "I looked at this page and there is no login form", so a caller had no
-/// way to know the feature was dead. A refused promise is visible; a plausible `false` is not.
 fn detect_login_form() -> Option<Result<serde_json::Value, String>> {
     Some(Err(DETECT_UNSUPPORTED.to_string()))
 }
@@ -160,19 +126,11 @@ fn detect_login_form() -> Option<Result<serde_json::Value, String>> {
 mod tests {
     use super::*;
 
-    /// The channel must refuse, and the message must name the actual blocker.
-    ///
-    /// The bug this pins is subtle and was invisible to the whole suite: the old
-    /// implementation was a *plausible* answer, not a crash. It blocked the main thread for 5 s
-    /// and then returned `{hasLoginForm: false}` — exactly what a caller sees on a page with no
-    /// login form — so every test and every consumer agreed it was working.
     #[test]
     fn detect_login_form_refuses_instead_of_reporting_a_bogus_negative() {
         let out = detect_login_form().expect("the channel must still be dispatched");
         let err = out.expect_err("must not answer Ok: a `false` here is a lie about the page");
         assert_eq!(err, DETECT_UNSUPPORTED);
-        // Name the two things a fixer needs: the missing capability/global, and the fact that
-        // the old answer was worse than useless.
         assert!(
             err.contains("withGlobalTauri"),
             "message must name the cause: {err}"
@@ -183,14 +141,8 @@ mod tests {
         );
     }
 
-    /// The refusal must be a *prompt* refusal — nothing in this path may block.
-    ///
-    /// This is the property the 5 s `recv_timeout` violated, and asserting only on the error
-    /// string would not catch a reintroduced timeout. An app handle is not needed because
-    /// `detect_login_form` does not take one; that is itself the guarantee.
     #[test]
     fn detect_login_form_needs_no_app_handle_so_it_cannot_block_on_one() {
-        // Compile-time proof of the above: this only type-checks if the fn is app-free.
         let f: fn() -> Option<Result<serde_json::Value, String>> = detect_login_form;
         assert!(f().is_some());
     }
@@ -216,29 +168,21 @@ mod tests {
 
     #[test]
     fn form_state_event_serializes_camel_case_for_ts() {
-        // FormStateEvent uses #[serde(rename)] to emit camelCase keys matching the
-        // TS FormState interface: hasLoginForm, domain, tabId.
         let event = FormStateEvent {
             has_login_form: false,
             domain: None,
             tab_id: 0,
         };
         let json = serde_json::to_value(&event).unwrap();
-        // Verify camelCase keys (matching the TS contract).
         assert!(json.get("hasLoginForm").is_some());
         assert!(json.get("tabId").is_some());
-        // Old snake_case keys must not be present.
         assert!(json.get("has_login_form").is_none());
         assert!(json.get("tab_id").is_none());
     }
 
-    // ─── dispatch / install_listener ─────────────────────────────────────────
-
     use crate::test_support::with_tmp_app;
     use tauri::Emitter;
 
-    /// Call the dispatcher and unwrap the routing `Option`, so a test that is about an
-    /// arm's ANSWER cannot silently pass because the channel was never routed.
     fn form_call<R: Runtime>(
         app: &AppHandle<R>,
         channel: &str,
@@ -255,14 +199,11 @@ mod tests {
                 "form",
                 "form.state",
                 "form.getState",
-                // Case variants: the router matches exact strings.
                 "form.detectloginform",
                 "form.DetectLoginForm",
                 "detectLoginForm",
-                // Events the module EMITS are not channels it ANSWERS.
                 "form.willSubmit",
                 "form:detectionResult",
-                // Real channels owned by other modules.
                 "vault.getState",
                 "find.start",
             ] {
@@ -274,11 +215,6 @@ mod tests {
         });
     }
 
-    /// The arm must be wired to the REFUSAL, not to a plausible negative.
-    ///
-    /// The existing test calls `detect_login_form` directly, so it cannot see the arm: a
-    /// rewire to `Some(Ok(json!({"hasLoginForm": false})))` would leave it green while
-    /// the channel told the renderer it had inspected a page it never looked at.
     #[test]
     fn a_detect_login_form_call_through_the_dispatcher_refuses() {
         with_tmp_app(|app| {
@@ -286,9 +222,6 @@ mod tests {
                 form_call(app, "form.detectLoginForm", &serde_json::json!({})).unwrap_err(),
                 DETECT_UNSUPPORTED,
             );
-            // The refusal is about the missing transport, not the payload: a caller that
-            // supplies a domain and a request id must get the same answer, not a
-            // different one.
             assert_eq!(
                 form_call(
                     app,
@@ -301,13 +234,6 @@ mod tests {
         });
     }
 
-    /// A refusal that armed a pending request would leave the map growing once per
-    /// call, with nothing ever able to answer it.
-    ///
-    /// This is the direct observable of the removed implementation, which registered a
-    /// oneshot sender and then waited 5 s for a page that could not reply. The map is
-    /// cleared first so the assertion is about what THIS call armed, not about
-    /// leftovers from another test.
     #[test]
     fn a_refused_detection_arms_no_pending_request() {
         with_tmp_app(|app| {
@@ -326,13 +252,6 @@ mod tests {
         });
     }
 
-    /// The `form.state` relay is the mode-2 half of this module: a page-side
-    /// `form:formStateChanged` must surface to the chrome as `form.state`, in the
-    /// camelCase shape the TS `FormState` interface declares.
-    ///
-    /// The producer does not exist yet on any platform (module header), so this is the
-    /// only automated proof that the seam is wired to the right names and the right
-    /// fields rather than being decorative.
     #[test]
     fn the_page_state_listener_relays_a_form_state_change_to_the_chrome() {
         with_tmp_app(|app| {
@@ -364,11 +283,6 @@ mod tests {
         });
     }
 
-    /// A result must reach the request that asked for it, and only that one.
-    ///
-    /// The map is keyed by a page-supplied `requestId`, so a lookup that ignored the
-    /// key would hand one tab's answer to another tab — the credential-adjacent version
-    /// of the cross-tab bleed the `FIND_QUERIES` store exists to prevent.
     #[test]
     fn a_detection_result_answers_only_the_request_that_asked_for_it() {
         with_tmp_app(|app| {

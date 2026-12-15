@@ -32,7 +32,6 @@ export function useHistory(): {
   }, []);
 
   useEffect(() => {
-    // BUG(F2): subscribe BEFORE the seed fetch. `history.onChanged` registers its backend
     const unsubscribe = aegis.history.onChanged(() => {
       void refresh();
     });

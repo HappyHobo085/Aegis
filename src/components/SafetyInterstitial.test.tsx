@@ -5,8 +5,6 @@ import { SafetyInterstitial } from './SafetyInterstitial';
 import { registerConfirmHandler } from '../lib/toast';
 
 beforeEach(() => {
-  // Default: no registered confirm host → confirm() falls back to window.confirm,
-  // which jsdom stubs to return false unless a test overrides it.
   registerConfirmHandler(null);
 });
 
@@ -52,12 +50,10 @@ describe('SafetyInterstitial', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: /continue anyway/i }));
-    // Confirm was asked with a dangerous-site message, flagged destructive...
     expect(confirmHandler).toHaveBeenCalledWith(
       expect.stringMatching(/flagged as dangerous.*continue anyway/i),
       true,
     );
-    // ...and because it returned false, we did NOT proceed.
     expect(onProceed).not.toHaveBeenCalled();
   });
 
@@ -146,7 +142,6 @@ describe('SafetyInterstitial', () => {
         onProceed={onProceed}
       />,
     );
-    // Should not throw and should not proceed.
     await userEvent.keyboard('{Escape}');
     expect(onProceed).not.toHaveBeenCalled();
   });

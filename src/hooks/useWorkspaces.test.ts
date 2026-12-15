@@ -1,4 +1,3 @@
-// src/hooks/useWorkspaces.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { Workspace, WorkspaceState } from '../../shared/types';
@@ -11,9 +10,6 @@ const setColor = vi.fn();
 const remove = vi.fn();
 const reorder = vi.fn();
 const onState = vi.fn();
-// The unsubscribe the hook's teardown effect returns. Captured rather than discarded so a
-// test can assert teardown actually happens — a listener that outlives the component keeps
-// pushing workspace state into a dead fiber.
 const unsub = vi.fn();
 
 vi.mock('../lib/ipcClient', () => ({
@@ -81,10 +77,6 @@ describe('useWorkspaces', () => {
   });
 
   it('reads the WorkspaceState shape the Rust arm actually returns', async () => {
-    // The `workspace.list` arm in tabs.rs returns `workspace_state_value` =
-    // `{ workspaces, activeWorkspaceId }`. The hook used to sniff for a bare `Workspace[]`
-    // fallback, which was dead code masking the fact that the declared client type
-    // (`Promise<Workspace[]>`) did not match the implementation.
     list.mockResolvedValue({ workspaces: [defaultWorkspace, work2], activeWorkspaceId: 'ws-2' });
     const { result } = renderHook(() => useWorkspaces());
     await waitFor(() => expect(result.current.workspaces).toHaveLength(2));
@@ -156,7 +148,6 @@ describe('useWorkspaces', () => {
     const { result } = renderHook(() => useWorkspaces());
     await waitFor(() => expect(result.current.workspaces).toHaveLength(2));
 
-    // Simulate a workspace.state event
     const newState: WorkspaceState = {
       workspaces: [
         defaultWorkspace,
@@ -174,7 +165,6 @@ describe('useWorkspaces', () => {
   it('unsubscribes from workspace events on unmount', async () => {
     const { unmount } = renderHook(() => useWorkspaces());
     await waitFor(() => expect(onState).toHaveBeenCalledTimes(1));
-    // The subscription exists while mounted, and its teardown has not run yet.
     expect(unsub).not.toHaveBeenCalled();
 
     unmount();

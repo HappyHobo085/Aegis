@@ -1,18 +1,3 @@
-// The coverage RATCHET. This is the CI gate.
-//
-//   node scripts/coverage-ratchet.mjs
-//
-// Three failure modes, all of them real regressions:
-//   1. any metric below the committed baseline
-//   2. the baseline itself lowered in this commit (vs the version in the commit
-//      it descends from — NOT vs `HEAD`, which in a CI worktree is this very file;
-//      see `resolveBaselineBaseRef` in coverageCheck.mjs)
-//   3. a baseline file dropped out of the report (a new coverage.exclude)
-//
-// Raising coverage, or raising the baseline, always passes. Lowering the
-// baseline needs `COVERAGE_ALLOW_BASELINE_LOWER=1`, which exists so the gate is
-// not an impassable wall — it is deliberately noisy and is an owner decision,
-// not a thing a contributor does to make a red build green.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -35,16 +20,6 @@ const BASELINE = resolve(ROOT, BASELINE_REL);
 
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
-/**
- * The baseline as recorded at `ref`, or null if that commit does not have one.
- *
- * Two different failures both mean "no comparison was made", and the caller
- * reports them, because the whole point of this fix is that a check which did
- * not run must not read as a check which passed. `ref` may be unresolvable (a
- * shallow clone, or a base ref that was never fetched) — the ratchet step in
- * ci.yml verifies it and only exports a ref that resolves, so this is a
- * belt-and-braces path.
- */
 function committedBaselineAt(ref) {
   try {
     return JSON.parse(
@@ -123,8 +98,6 @@ if (lowered.length) {
   }
 }
 
-// Audit 6.9: an exclusion ADDED in this commit hides a file that is new in the same commit —
-// it is in neither the report nor the baseline, so nothing above can see it.
 const excluded = exclusionGate({
   ref: base.ref,
   root: ROOT,

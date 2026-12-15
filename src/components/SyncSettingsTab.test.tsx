@@ -12,11 +12,6 @@ vi.mock('../lib/toast', () => ({
 }));
 import { confirm, toast } from '../lib/toast';
 
-// The panel reads `aegis.vault.getState()` to report what the CORE thinks is
-// syncing, rather than echoing the checkbox back at the user. Mocked through
-// `vi.hoisted` because `vi.mock` factories are hoisted above module bodies.
-// The mock exposes ONLY `vault`: the panel must not reach any other IPC namespace (there is no
-// built-in server detection), and a call to one would throw here.
 const { vaultGetState } = vi.hoisted(() => ({
   vaultGetState: vi.fn(),
 }));
@@ -24,11 +19,6 @@ vi.mock('../lib/ipcClient', () => ({
   aegis: { vault: { getState: vaultGetState } },
 }));
 
-// Seeded at module scope, not in a `beforeEach`: EVERY render in this file runs
-// the panel's mount-time `aegis.vault.getState()`, so an unseeded spy returns
-// `undefined` and `.then(setVaultState)` throws inside a passive effect. The
-// tests below override this per-case; the rest only need it to resolve.
-// (`vi.clearAllMocks()` does not clear an implementation, only calls.)
 vaultGetState.mockResolvedValue({
   exists: false,
   unlocked: false,
@@ -57,7 +47,6 @@ const enabled: SyncState = {
   vaultBacking: 'keychain',
 };
 
-// Settings + the patch setter the panel uses for the `syncVault` opt-in.
 const settings = {} as Settings;
 const update = vi.fn();
 
@@ -102,7 +91,6 @@ describe('SyncSettingsTab', () => {
     expect(enableNew).toHaveBeenCalled();
     expect(onSetServerUrl).toHaveBeenCalledWith('');
     expect(await screen.findByText('alpha bravo charlie')).toBeInTheDocument();
-    // Dismissing the phrase hides it.
     await userEvent.click(screen.getByRole('button', { name: /i've saved it/i }));
     expect(screen.queryByText('alpha bravo charlie')).not.toBeInTheDocument();
   });
@@ -261,7 +249,6 @@ describe('SyncSettingsTab', () => {
         update={update}
       />,
     );
-    // Friendly labels — never the raw enum values.
     expect(screen.getByText(/key storage: device keychain/i)).toBeInTheDocument();
     expect(screen.getByText(/status: up to date/i)).toBeInTheDocument();
     expect(screen.queryByText(/key storage: keychain$/i)).not.toBeInTheDocument();
@@ -273,9 +260,6 @@ describe('SyncSettingsTab', () => {
     expect(disable).toHaveBeenCalled();
   });
 
-  // BUG(F8): `useSync` used to hardcode `{ confirm: true }`, so the core's "gated on an
-  // explicit confirm" contract was a bypass. The panel now asks first and passes the answer
-  // down, which is the only thing that makes that flag mean anything.
   describe('revealing the recovery phrase requires an explicit confirmation', () => {
     it('passes the confirmation through to the hook and shows the phrase', async () => {
       const getRecoveryPhrase = vi.fn(async (_confirmed: boolean) => 'my secret phrase');
@@ -365,7 +349,6 @@ describe('SyncSettingsTab', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /start new sync/i }));
     expect(await screen.findByText(/couldn't reach the sync server/i)).toBeInTheDocument();
-    // The raw error string must NOT be surfaced to the user.
     expect(screen.queryByText(/ECONNREFUSED/)).not.toBeInTheDocument();
   });
 
@@ -465,8 +448,6 @@ describe('SyncSettingsTab', () => {
   });
 });
 
-// Audit Phase 1 (D1/D2): the server can require a registration code to create a NEW account,
-// and holds a device that joins an EXISTING account until the owner device approves it.
 describe('SyncSettingsTab - server registration code and owner approval', () => {
   const renderTab = (sync: UseSync) =>
     render(
@@ -608,15 +589,9 @@ describe('SyncSettingsTab - the password-vault opt-in', () => {
     expect(vaultGetState).toHaveBeenCalled();
   });
 
-  // ── Transport security (the plaintext-HTTP waiver) ───────────────────────
-
   describe('unencrypted-HTTP waiver', () => {
     const waiver = () => screen.getByRole('checkbox', { name: /allow an unencrypted http/i });
 
-    /** The panel is PROPS-driven (same contract as the `syncVault` opt-in): `update` is the
-     * parent's setter, and the parent re-renders with the merged value. Rendering through a
-     * real stateful parent is what makes a write observable here — a bare `vi.fn()` would
-     * leave the checkbox stuck, which is a test-harness artifact, not app behaviour. */
     const Harness = ({
       syncState = disabled,
       initial = {},
@@ -656,11 +631,9 @@ describe('SyncSettingsTab - the password-vault opt-in', () => {
         'http://sync.example.com:8787',
       );
       expect(await screen.findByText(/unencrypted over the internet/i)).toBeInTheDocument();
-      // The refusal is explicit: the user is told nothing was sent, and why.
       expect(screen.getByText(/nothing has been sent to it/i)).toBeInTheDocument();
 
       await userEvent.click(waiver());
-      // The panel reports the decision now in force — the refusal must not linger.
       await waitFor(() =>
         expect(screen.queryByText(/nothing has been sent to it/i)).not.toBeInTheDocument(),
       );
@@ -677,14 +650,10 @@ describe('SyncSettingsTab - the password-vault opt-in', () => {
       render(<Harness />);
       await userEvent.type(screen.getByLabelText(/sync server url/i), url);
       expect(await screen.findByText(label)).toBeInTheDocument();
-      // No refusal: loopback and https are fine on the default posture.
       expect(screen.queryByText(/nothing has been sent to it/i)).not.toBeInTheDocument();
     });
 
     it('classifies loopback the same way the core does', () => {
-      // `URL` parsing (not string splitting) is what makes the suffix trick correct — the
-      // same class of thing the Rust validator rejects. The IPv6 literal can't go through
-      // `userEvent.type` (it parses `[`/`:` as key descriptors), so it is covered here.
       expect(isInsecureRemoteUrl('http://localhost.evil.com')).toBe(true);
       expect(isInsecureRemoteUrl('http://notlocalhost')).toBe(true);
       expect(isInsecureRemoteUrl('http://192.168.1.10:8787')).toBe(true);
@@ -698,61 +667,36 @@ describe('SyncSettingsTab - the password-vault opt-in', () => {
     it('renders the section while sync is running, so the waiver can be revoked', async () => {
       const onUpdate = vi.fn();
       render(<Harness syncState={{ ...enabled, allowInsecure: true }} onUpdate={onUpdate} />);
-      // The CORE's state wins, so an enabled device reports the waiver actually in force…
       await waitFor(() => expect(waiver()).toBeChecked());
-      // …and turning it back off writes the revocation.
       await userEvent.click(waiver());
       expect(onUpdate).toHaveBeenCalledWith({ syncAllowInsecure: false });
     });
   });
 
-  // ── The rejected-write (quarantine) report ──────────────────────────────────
-  // A peer that pushes a forged or wrong-keyed vault record gets its write REJECTED and
-  // the record quarantined. The sync pass itself still SUCCEEDS — a forged record is a
-  // security outcome, not a sync failure — so the sync pass result is the wrong place to
-  // report it, and nothing else tells the user. These cases pin that the tab surfaces it.
   describe('a rejected vault write', () => {
     it('tells the user one record failed its integrity check and nothing changed', () => {
       renderEnabled({}, { quarantined: { count: 1, uuids: ['forged-1'] } });
-      // Scoped by its own text, NOT by `getByRole('alert')`: the panel already renders a
-      // different `role="alert"` for the insecure-transport warning, so the role alone cannot
-      // tell the two security messages apart. A test that matched the wrong one would pass
-      // against code that never rendered this alert at all.
       const alert = screen.getByText(/nothing was changed/i);
-      // "A password record", not "1 password record" — a count and a word cannot both be
-      // right in one sentence, and getting it wrong here is the sort of small wrongness that
-      // makes a reader doubt the rest of a security message.
       expect(alert).toHaveTextContent(/^A password record/);
       expect(alert).toHaveTextContent(/failed its integrity check and was rejected\./);
-      // The reassuring half matters as much as the warning: the user must be told their
-      // existing credentials are untouched, or the natural reading is "my vault was broken".
       expect(alert).toHaveTextContent(/nothing was changed/i);
-      // A security warning that does not name the possible cause is a warning users dismiss.
       expect(alert).toHaveTextContent(/tried to change your vault/i);
     });
     it('pluralises the count and does not claim a single record when there are several', () => {
       renderEnabled({}, { quarantined: { count: 4, uuids: ['a', 'b', 'c', 'd'] } });
       const alert = screen.getByText(/nothing was changed/i);
       expect(alert).toHaveTextContent(/^4 password records from another device failed/);
-      // A copy-pasted singular here reads as a bug in the very message meant to build trust.
       expect(alert).not.toHaveTextContent(/\b1 password record\b/);
     });
 
     it('shows nothing at all when no write was rejected', () => {
-      // A warning rendered unconditionally is a warning the user learns to ignore, and this
-      // is the common case: `quarantined` is null unless the core actually quarantined a record.
       renderEnabled();
-      // Scoped by text for the same reason as the cases above, so this asserts the ABSENCE of
-      // THIS alert rather than the absence of every alert (the panel has another one by design).
       expect(screen.queryByText(/nothing was changed/i)).toBeNull();
     });
   });
 });
 
 describe('SyncSettingsTab - no built-in server suggestion', () => {
-  // Aegis used to detect a local Meshnode and offer `http://127.0.0.1:7801` with a
-  // "Use Meshnode on this device" button. That offer was removed: the server URL is only ever
-  // what the user types. These cases fail if any suggestion UI, or a pre-filled URL, returns.
   function renderSetup(onSetServerUrl = vi.fn()) {
     render(
       <SyncSettingsTab
@@ -767,7 +711,6 @@ describe('SyncSettingsTab - no built-in server suggestion', () => {
 
   it('sync_settings_offers_no_server_suggestion: the setup view names no local server and leaves the URL empty', async () => {
     const onSetServerUrl = renderSetup();
-    // Let the mount-time vault query settle before asserting absences.
     await waitFor(() => expect(vaultGetState).toHaveBeenCalled());
     const field = await screen.findByLabelText(/sync server url/i);
     expect(field).toHaveValue('');
@@ -778,7 +721,6 @@ describe('SyncSettingsTab - no built-in server suggestion', () => {
   });
 
   it('sync_settings_local_gateway_url_is_typed: a typed loopback URL is committed exactly as typed', async () => {
-    // A Meshnode user now types its local gateway URL like any other server.
     const onSetServerUrl = renderSetup();
     const field = screen.getByLabelText(/sync server url/i);
     await userEvent.type(field, 'http://127.0.0.1:7801');

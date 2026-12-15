@@ -1,5 +1,7 @@
 # scripts/ — supply-chain CI gate
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 Node ESM scripts that gate CI on `npm audit`, plus build and deployment scripts.
 Tested in the vitest **node** project.
 

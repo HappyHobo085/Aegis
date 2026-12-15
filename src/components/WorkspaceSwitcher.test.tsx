@@ -1,16 +1,3 @@
-// src/components/WorkspaceSwitcher.test.tsx
-//
-// The workspace bar. It is 339 lines of local UI state (create form, inline rename,
-// two colour pickers, a context menu, and HTML5 drag reordering) and had no test at
-// all. The behaviours worth pinning:
-//
-//   - every mutation is TRIMMED, and a blank name is rejected rather than creating a
-//     nameless workspace;
-//   - `default` is NOT deletable (the menu hides Delete for it) — deleting it would
-//     leave the core with no workspace to fall back to;
-//   - reordering is a real splice (remove-from, insert-at) driven by the ids the
-//     dragged pill put on the dataTransfer, and it no-ops for a self-drop or an
-//     unknown id rather than corrupting the order.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -48,7 +35,6 @@ function renderSwitcher(over: Partial<WorkspaceSwitcherProps> = {}) {
 
 const pill = (name: string | RegExp) => screen.getByRole('button', { name });
 
-/** A DragEvent carrying a dataTransfer that remembers what was set. */
 function dragEvent(type: string, draggedId?: string) {
   const store = new Map<string, string>();
   const event = new Event(type, { bubbles: true, cancelable: true }) as Event & {
@@ -119,7 +105,7 @@ describe('WorkspaceSwitcher', () => {
         />,
       );
       const dot = container.querySelector('.ws-pill__dot') as HTMLElement;
-      expect(dot.style.background).toBe('rgb(100, 116, 139)'); // #64748b
+      expect(dot.style.background).toBe('rgb(100, 116, 139)');
     });
 
     it('switches on click', async () => {
@@ -149,8 +135,6 @@ describe('WorkspaceSwitcher', () => {
       expect(h.onSwitch).not.toHaveBeenCalled();
     });
 
-    // Roving tabindex: only the active pill is in the tab order, so Tab moves out of
-    // the bar instead of walking every workspace.
     it('puts only the active pill in the tab order', () => {
       renderSwitcher({ activeWorkspaceId: 'work' });
       expect(pill('WORK')).toHaveAttribute('tabindex', '0');
@@ -288,7 +272,6 @@ describe('WorkspaceSwitcher', () => {
       renderSwitcher();
       openMenu('PROJ');
       fireEvent.mouseDown(document.body);
-      // A second outside click must not throw against a stale listener.
       expect(() => fireEvent.mouseDown(document.body)).not.toThrow();
     });
 
@@ -306,8 +289,6 @@ describe('WorkspaceSwitcher', () => {
       return screen.getByRole('menu');
     };
 
-    // `default` is the fallback workspace the core assumes exists, so the menu must
-    // not offer to delete it.
     it('hides Delete for the default workspace', () => {
       renderSwitcher();
       const menu = openMenu('Default');
@@ -465,14 +446,11 @@ describe('WorkspaceSwitcher', () => {
       );
       expect(screen.getByRole('button', { name: 'Emerald' })).toBeInTheDocument();
       fireEvent.contextMenu(pill('WORK'));
-      // The picker belonged to the previous menu's workspace, so it is gone.
       expect(screen.queryByRole('button', { name: 'Emerald' })).not.toBeInTheDocument();
     });
   });
 
   describe('drag reordering', () => {
-    // ids start as ['default','work','proj']; dragging 'default' onto 'proj' removes
-    // index 0 and re-inserts it at the target's index 2 → ['work','proj','default'].
     it('reorders by splicing the dragged id to the drop position', () => {
       const h = renderSwitcher();
       pill('Default').dispatchEvent(dragEvent('dragstart', 'default'));

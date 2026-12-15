@@ -7,7 +7,6 @@ export interface MyFiltersTabProps {
   save(text: string): Promise<void>;
 }
 
-/** Counts non-empty, non-`!comment` lines (the client-side "rules" figure). */
 export function countRules(text: string): number {
   return text
     .split('\n')

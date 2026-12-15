@@ -1,16 +1,3 @@
-// Runtime test of the SHIPPED farble shim JS (src-tauri/src/farble.*.js). The Rust side
-// include_str!'s these exact files (substituting the __AEGIS_FARBLE_SEED__ placeholder),
-// so executing them here tests the actual shipped bytes. Mirrors webrtcShim.test.ts. Runs
-// in the vitest jsdom project.
-//
-// jsdom does not implement Canvas or AudioBuffer natively; this test stubs those surfaces
-// exactly as the webrtcShim.test.ts stubs RTCPeerConnection — so the test covers the actual
-// shipped shim bytes against real stand-ins, catching behavioral bugs string assertions cannot.
-//
-// SCOPE: run() uses indirect eval — (0, eval)(script) — which executes in TRUE GLOBAL scope
-// (not function scope). This means patched globals ARE visible on `window` and any top-level
-// `var` would also land on `window`. The no-seed-on-window test relies on this: if the seed
-// were a top-level var the assertion would catch it.
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,16 +6,10 @@ const read = (n: string) => readFileSync(join(process.cwd(), 'src-tauri/src', n)
 const STANDARD = read('farble.standard.js');
 const STRICT = read('farble.strict.js');
 
-// Compose like Rust does: substitute the placeholder with the real seed in the IIFE argument.
-// The seed is NEVER a top-level var — it lives only in the IIFE closure parameter.
 const withSeed = (js: string, hex: string) =>
   js.replace("'__AEGIS_FARBLE_SEED__'", JSON.stringify(hex));
 const SEED_A = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const SEED_B = '00112233445566778899aabbccddeeff';
-
-// ---- Minimal stubs for surfaces the shim patches ----
-// jsdom stubs HTMLCanvasElement but does not implement getContext.
-// We stub CanvasRenderingContext2D + canvas behavior so the shim can patch them.
 
 type FakeImageData = {
   data: Uint8ClampedArray;
@@ -62,11 +43,9 @@ function makeCanvas(
   return { canvas: canvasObj, ctx };
 }
 
-// Install stubs on window so the shim finds the globals it patches.
 function installCanvasStubs() {
   const w = window as unknown as Record<string, unknown>;
 
-  // Stub CanvasRenderingContext2D with a prototype shim can patch.
   if (!w['CanvasRenderingContext2D']) {
     function FakeContext(this: Record<string, unknown>) {}
     FakeContext.prototype.getImageData = function (
@@ -82,7 +61,6 @@ function installCanvasStubs() {
     w['CanvasRenderingContext2D'] = FakeContext;
   }
 
-  // Stub HTMLCanvasElement.prototype.toDataURL / toBlob if not already real.
   if (typeof HTMLCanvasElement !== 'undefined') {
     if (
       typeof (HTMLCanvasElement.prototype as unknown as Record<string, unknown>)['toDataURL'] !==
@@ -108,8 +86,6 @@ function installCanvasStubs() {
   }
 }
 
-// getChannelData returns a LIVE view of the buffer's storage, so a shim that noises it in
-// place on every call accumulates noise into the page's real audio. Shared by both shims.
 function expectChannelDataNoisedOnce(install: () => void) {
   const w = window as unknown as Record<string, unknown>;
   const origAB = w['AudioBuffer'];
@@ -126,10 +102,9 @@ function expectChannelDataNoisedOnce(install: () => void) {
     const AB = w['AudioBuffer'] as { prototype: { getChannelData: (ch: number) => Float32Array } };
     const inst = new (FakeAudioBuffer as unknown as new () => Record<string, unknown>)();
     const first = Array.from(AB.prototype.getChannelData.call(inst, 0));
-    expect(first).not.toEqual(raw); // precondition: the shim did noise it
+    expect(first).not.toEqual(raw);
     for (let k = 0; k < 50; k++) AB.prototype.getChannelData.call(inst, 0);
     expect(Array.from(AB.prototype.getChannelData.call(inst, 0))).toEqual(first);
-    // A second channel is noised on its own first read.
     expect(Array.from(AB.prototype.getChannelData.call(inst, 1))).not.toEqual(raw);
   } finally {
     if (origAB === undefined) delete w['AudioBuffer'];
@@ -143,16 +118,10 @@ function run(js: string, hex: string, origin = 'https://example.com') {
     value: { origin, href: origin + '/' },
     configurable: true,
   });
-  // Run in TRUE GLOBAL scope via indirect eval so any top-level `var` would land on
-  // `window` — exactly as the browser's document-start injection does. This makes the
-  // no-seed-on-window assertion authoritative: if the seed were a top-level var it would
-  // appear on `window.__aegisFarbleSeed` and the test would catch it.
-  // Indirect eval: runs in true global scope (the `0,eval` trick de-references the local binding).
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   (0, eval)(withSeed(js, hex));
 }
 
-// After each test, restore stub prototypes so patches don't bleed between tests.
 type AnyProto = Record<string, unknown>;
 let _savedGID: unknown;
 let _savedTDU: unknown;
@@ -201,7 +170,6 @@ afterEach(() => {
   }
 });
 
-// Helper: run the shim, then invoke getImageData via the patched CanvasRenderingContext2D.
 function farbledImageData(
   hex: string,
   origin = 'https://example.com',
@@ -215,7 +183,6 @@ function farbledImageData(
     };
   };
   const { ctx } = makeCanvas(w, h);
-  // Call through the patched prototype, binding the fake canvas's ctx.
   return CRC2D.prototype.getImageData.call(ctx, 0, 0, w, h).data;
 }
 
@@ -230,16 +197,12 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
     const a = CRC2D.prototype.getImageData.call(ctx, 0, 0, 8, 8).data;
     const b = CRC2D.prototype.getImageData.call(ctx, 0, 0, 8, 8).data;
 
-    // DETERMINISTIC: two reads in the SAME session+origin are identical (no per-read jitter).
     expect(Array.from(a)).toEqual(Array.from(b));
-    // PERTURBED but PLAUSIBLE: every R channel within ±3 of 0x80 (LSB flip, not an overwrite).
     for (let i = 0; i < a.length; i += 4) expect(Math.abs(a[i] - 0x80)).toBeLessThanOrEqual(3);
   });
 
   it('noise is DETERMINISTIC per seed+origin, DIFFERENT across origins', () => {
-    // Origin A, first call.
     const a1 = farbledImageData(SEED_A, 'https://a.example');
-    // Reset the prototype, re-run for origin B.
     const w = window as unknown as Record<string, unknown>;
     const CRC2D = w['CanvasRenderingContext2D'] as { prototype: AnyProto };
     CRC2D.prototype['getImageData'] = _savedGID as () => unknown;
@@ -247,11 +210,10 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
     const b = farbledImageData(SEED_A, 'https://b.example');
     CRC2D.prototype['getImageData'] = _savedGID as () => unknown;
 
-    // Origin A again — must match first call.
     const a2 = farbledImageData(SEED_A, 'https://a.example');
 
-    expect(Array.from(a1)).toEqual(Array.from(a2)); // deterministic: same seed+origin → same output
-    expect(Array.from(a1)).not.toEqual(Array.from(b)); // different origins → different noise
+    expect(Array.from(a1)).toEqual(Array.from(a2));
+    expect(Array.from(a1)).not.toEqual(Array.from(b));
   });
 
   it('noise DIFFERS across sessions (different seed)', () => {
@@ -262,11 +224,10 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
 
     const b = farbledImageData(SEED_B);
 
-    expect(Array.from(a)).not.toEqual(Array.from(b)); // different seeds → different noise
+    expect(Array.from(a)).not.toEqual(Array.from(b));
   });
 
   it('audio getChannelData is perturbed deterministically and bounded (~1e-7)', () => {
-    // jsdom does not implement AudioBuffer; stub it so the shim can find + patch it.
     const w = window as unknown as Record<string, unknown>;
     const origAB = w['AudioBuffer'];
 
@@ -287,17 +248,13 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
       const c1 = AB.prototype.getChannelData.call(fakeInstance, 0);
       const c2 = AB.prototype.getChannelData.call(fakeInstance, 0);
 
-      // Deterministic: same call twice → same result.
       expect(Array.from(c1)).toEqual(Array.from(c2));
-      // Bounded: each sample stays in [-1, 1].
       for (let i = 0; i < c1.length; i++) {
         expect(c1[i]).toBeGreaterThanOrEqual(-1);
         expect(c1[i]).toBeLessThanOrEqual(1);
       }
-      // Noise magnitude is tiny (~1e-7).
       const origVals = [0.5, -0.5, 0.0, 1.0, -1.0];
       for (let i = 0; i < c1.length; i++) {
-        // The clamped value may differ from original by at most ~1e-7.
         expect(Math.abs(c1[i] - origVals[i])).toBeLessThan(1e-5);
       }
     } finally {
@@ -313,16 +270,10 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
   it('navigator.hardwareConcurrency is clamped to {2,4,8} (no exact-core-count tell)', () => {
     run(STANDARD, SEED_A);
     const hc = navigator.hardwareConcurrency;
-    // Must be one of the allowed clamped values.
     expect([2, 4, 8]).toContain(hc);
   });
 
   it('FAIL-OPEN: no navigator.userAgentData on the host is left alone, not patched', () => {
-    // The other half of the brands test, and the half that actually needed proving: the shim
-    // guards on `navigator.userAgentData` existing, so on a host without it (every non-Chromium
-    // engine, and jsdom) the shim must be a no-op rather than inventing the property. A page
-    // that gained a `userAgentData` that the real engine does not have would be MORE
-    // fingerprintable, not less.
     delete (navigator as Navigator & { userAgentData?: unknown }).userAgentData;
     expect((navigator as Navigator & { userAgentData?: unknown }).userAgentData).toBeUndefined();
     run(STANDARD, SEED_A);
@@ -330,26 +281,12 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
   });
 
   it('navigator.userAgentData.brands is normalized to the Chrome-148 set', () => {
-    // jsdom does not expose `navigator.userAgentData`, so this test INSTALLS one before running
-    // the shim. It used to be `if (uad) { …assert… } else { expect(true).toBe(true) }`, and the
-    // else branch is the one that ran here — so the normalisation was never asserted at all and
-    // the test could not fail. The condition was true about the SHIM (its try/catch makes an
-    // absent `userAgentData` a safe no-op, which the sibling case above now proves) and false
-    // about the TEST.
     const n = navigator as Navigator & {
       userAgentData?: { brands?: unknown; getHighEntropyValues?: unknown };
     };
     delete n.userAgentData;
-    // Read through a FRESH cast on every lookup rather than through `n`. TypeScript's
-    // control-flow analysis narrows a property to `never` after a `delete`, so the three
-    // reads below would not type-check against the binding — and re-casting is also the more
-    // faithful thing to assert on: a page re-reads `navigator.userAgentData` on every access,
-    // which is precisely what the "stable across reads" check below depends on.
     const uad = (): { brands?: unknown } | undefined =>
       (navigator as Navigator & { userAgentData?: { brands?: unknown } }).userAgentData;
-    // A plausible pre-shim value that is NOT the Chrome-148 set: a Firefox-flavoured brand
-    // list with a different Chromium version. If the shim does nothing, this is what the
-    // post-shim assertions see, and they fail — which is the point.
     const preShimBrands = [
       { brand: 'Not/A)Brand', version: '99' },
       { brand: 'Chromium', version: '120' },
@@ -370,8 +307,6 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
       configurable: true,
     });
     try {
-      // Precondition, asserted so this test cannot pass for the wrong reason: the value the
-      // shim will overwrite must be observable and must differ from the target.
       expect(uad()?.brands).toEqual(preShimBrands);
       expect(preShimBrands.map((b) => b.brand)).not.toContain('Google Chrome');
 
@@ -379,8 +314,6 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
 
       const brands = uad()?.brands as Array<{ brand: string; version: string }>;
       expect(brands).toBeDefined();
-      // The whole point: the shim replaced the host's own list, so the engine version the host
-      // leaked (120) and the non-Chromium brand (Gecko) are both gone.
       expect(brands).toEqual([
         { brand: 'Not/A)Brand', version: '8' },
         { brand: 'Chromium', version: '148' },
@@ -389,12 +322,8 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
       const brandNames = brands.map((b) => b.brand);
       expect(brandNames).toContain('Chromium');
       expect(brandNames).not.toContain('Gecko');
-      // The list must be stable across reads, or a page could fingerprint the shim by reading
-      // the property twice and getting different orderings.
       expect(uad()?.brands).toEqual(brands);
     } finally {
-      // jsdom's navigator has no userAgentData of its own, so deleting restores the original
-      // absence. Matches the `origAB` save/restore pattern the AudioBuffer case above uses.
       delete n.userAgentData;
     }
   });
@@ -406,8 +335,6 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
       prototype: { getImageData: (x: number, y: number, w: number, h: number) => FakeImageData };
     };
 
-    // The shim wraps getImageData with try/catch around the noise loop.
-    // Confirm: calling the patched method does NOT throw, even with a minimal canvas context.
     const { ctx } = makeCanvas(4, 4);
     let result: FakeImageData | undefined;
     expect(() => {
@@ -438,20 +365,14 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
     run(STANDARD, SEED_A);
     const w = window as unknown as Record<string, unknown>;
 
-    // CRITICAL super-cookie regression guard: the session seed must NOT appear on window.
-    // This test runs in true global scope (indirect eval), so if the seed were a top-level
-    // `var` it would land here. Failure here = the fix is broken / reverted.
     expect(w['__aegisFarbleSeed']).toBeUndefined();
     expect('__aegisFarbleSeed' in window).toBe(false);
 
-    // The per-ORIGIN sub-seed must NOT be on window — it is derived inside the IIFE closure.
     expect(w['__aegisFarbleOriginSeed']).toBeUndefined();
     expect(w['__aegisFarblesub']).toBeUndefined();
     expect(w['__farbleSeed']).toBeUndefined();
-    // The PRNG state vars must NOT be on window.
     expect(w['__aegisS0']).toBeUndefined();
     expect(w['__aegisS1']).toBeUndefined();
-    // The shim's internal variables (var-scoped inside the IIFE) must not bleed out.
     expect(w['_s0']).toBeUndefined();
     expect(w['_s1']).toBeUndefined();
     expect(w['sub']).toBeUndefined();
@@ -463,19 +384,12 @@ describe('farble shim (standard) — shipped JS, runtime', () => {
     const CRC2D = w['CanvasRenderingContext2D'] as { prototype: AnyProto };
     const origGID = CRC2D?.prototype?.['getImageData'];
 
-    // Run with an empty seed (placeholder substituted with "") — the shim should return
-    // immediately without patching (the !SEEDHEX guard in the IIFE fires).
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     (0, eval)(STANDARD.replace("'__AEGIS_FARBLE_SEED__'", '""'));
 
-    // Prototype must be unchanged when no seed is present.
     expect(CRC2D?.prototype?.['getImageData']).toBe(origGID);
   });
 });
-
-// ---------------------------------------------------------------------------
-// Stub helpers for WebGL surfaces (jsdom has no WebGL implementation).
-// ---------------------------------------------------------------------------
 
 type WebGLProto = Record<string, unknown>;
 
@@ -489,7 +403,6 @@ interface FakeWebGLCtx {
 function installWebGLStubs() {
   const w = window as unknown as Record<string, unknown>;
 
-  // Stub WebGLRenderingContext if not present.
   if (!w['WebGLRenderingContext']) {
     function FakeWebGL(this: FakeWebGLCtx) {
       this._vendor = 'Real GPU Vendor';
@@ -508,7 +421,7 @@ function installWebGLStubs() {
     FakeWebGL.prototype.getParameter = function (this: FakeWebGLCtx, pname: number): unknown {
       if (pname === VENDOR || pname === UNMASKED_VENDOR) return this._vendor;
       if (pname === RENDERER || pname === UNMASKED_RENDERER) return this._renderer;
-      if (pname === 0x0d33) return 16384; // MAX_TEXTURE_SIZE
+      if (pname === 0x0d33) return 16384;
       return null;
     };
     FakeWebGL.prototype.readPixels = function (
@@ -521,7 +434,6 @@ function installWebGLStubs() {
       _type: number,
       pixels: Uint8Array,
     ) {
-      // Fill with a pattern so we can detect perturbation.
       for (let i = 0; i < pixels.length; i++) pixels[i] = 0x80;
     };
     FakeWebGL.prototype.getSupportedExtensions = function (this: FakeWebGLCtx): string[] {
@@ -545,12 +457,10 @@ function runStrict(hex: string, origin = 'https://example.com') {
     value: { origin, href: origin + '/' },
     configurable: true,
   });
-  // TRUE GLOBAL scope via indirect eval — same as run() for the standard shim.
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   (0, eval)(withSeed(STRICT, hex));
 }
 
-// Save/restore WebGL stubs around each strict test.
 let _savedWebGLGetParameter: unknown;
 let _savedWebGLReadPixels: unknown;
 let _savedWebGLGetSupportedExtensions: unknown;
@@ -589,7 +499,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
   });
 
   it('navigator.plugins is array-like on the fake object and does not pollute navigator', () => {
-    // The shim only replaces an OWN configurable `plugins`; jsdom keeps it on the prototype.
     Object.defineProperty(navigator, 'plugins', {
       configurable: true,
       get: () => ({ length: 0 }),
@@ -607,8 +516,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     }
   });
   it('SEED is NOT readable as a window.* global in strict mode (closured seed, no super-cookie)', () => {
-    // Run in true global scope — top-level var would land on window.
-    // This is the same guard as the standard test, applied to the strict shim.
     runStrict(SEED_A);
     const w = window as unknown as Record<string, unknown>;
     expect(w['__aegisFarbleSeed']).toBeUndefined();
@@ -619,7 +526,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     expect(w['_s0']).toBeUndefined();
     expect(w['_s1']).toBeUndefined();
     expect(w['sub']).toBeUndefined();
-    // WebGL-specific intermediates must also NOT leak.
     expect(w['_wglVendorStr']).toBeUndefined();
     expect(w['_wglRendererStr']).toBeUndefined();
     expect(w['_webglVendors']).toBeUndefined();
@@ -649,13 +555,11 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     const unmaskedVendor = WGL.prototype.getParameter.call(fakeCtx, UNMASKED_VENDOR) as string;
     const unmaskedRenderer = WGL.prototype.getParameter.call(fakeCtx, UNMASKED_RENDERER) as string;
 
-    // Must NOT be the raw "Real GPU Vendor"/"Real GPU Renderer" — farbled.
     expect(vendor).not.toBe('Real GPU Vendor');
     expect(renderer).not.toBe('Real GPU Renderer');
     expect(unmaskedVendor).not.toBe('Real GPU Vendor');
     expect(unmaskedRenderer).not.toBe('Real GPU Renderer');
 
-    // Must be plausible non-empty strings (from the known-good list).
     expect(typeof vendor).toBe('string');
     expect(vendor.length).toBeGreaterThan(0);
     expect(typeof renderer).toBe('string');
@@ -676,17 +580,10 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     };
     const v1 = WGL.prototype.getParameter.call(fakeCtx, 0x1f00);
     const v2 = WGL.prototype.getParameter.call(fakeCtx, 0x1f00);
-    // Two calls in the same session+origin → identical (deterministic).
     expect(v1).toBe(v2);
   });
 
   it('strict getParameter differs across origins (per-origin sub-seed)', () => {
-    // REAL FALSIFIER: run the strict shim for 7 fixed origins with the SAME seed
-    // and collect VENDOR results into a Set.  With a 4-entry vendor list seeded by
-    // SHA-256, the probability all 7 collapse to the same entry is ~4·(1/4)^7 ≈ 0.003 %
-    // — negligible — so set.size > 1 is a deterministic, non-flaky invariant.
-    // A no-op-seeding regression (every origin → identical fingerprint) produces
-    // set.size === 1, which FAILS this test.
     const ORIGINS = [
       'https://site1.test',
       'https://site2.test',
@@ -712,7 +609,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     const rendererResults = new Set<string>();
 
     for (const origin of ORIGINS) {
-      // Restore the prototype before each run so previous patches don't bleed.
       if (_savedWebGLGetParameter !== undefined) {
         const WGL2 = w['WebGLRenderingContext'] as { prototype: WebGLProto };
         WGL2.prototype['getParameter'] = _savedWebGLGetParameter as () => unknown;
@@ -727,7 +623,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
       const vendor = WGL.prototype.getParameter.call(fakeCtx, VENDOR) as string;
       const renderer = WGL.prototype.getParameter.call(fakeCtx, RENDERER) as string;
 
-      // Every result must be a non-empty string (sanity guard kept from prior test).
       expect(typeof vendor).toBe('string');
       expect(vendor.length).toBeGreaterThan(0);
       expect(typeof renderer).toBe('string');
@@ -737,14 +632,9 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
       rendererResults.add(renderer);
     }
 
-    // CORE ASSERTION: not all origins produce the same vendor/renderer — per-origin
-    // seeding is actually operating.  set.size === 1 means the seed is a no-op (all
-    // origins return the same fingerprint = a cross-site identifier).
     expect(vendorResults.size).toBeGreaterThan(1);
     expect(rendererResults.size).toBeGreaterThan(1);
 
-    // Also verify determinism: re-running the SAME origin produces the SAME vendor.
-    // Restore prototype first, then re-run origin 0.
     const WGLFinal = w['WebGLRenderingContext'] as { prototype: WebGLProto };
     if (_savedWebGLGetParameter !== undefined)
       WGLFinal.prototype['getParameter'] = _savedWebGLGetParameter as () => unknown;
@@ -753,7 +643,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
       prototype: { getParameter: (pname: number) => unknown };
     };
     const vendorRepeat = WGL.prototype.getParameter.call(fakeCtx, VENDOR) as string;
-    // Re-running the first origin must yield the same vendor as the first pass.
     expect(vendorResults.has(vendorRepeat)).toBe(true);
   });
 
@@ -780,38 +669,22 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
       _pixels: null,
     };
 
-    const pixels1 = new Uint8Array(4 * 4 * 4); // 4×4 RGBA
+    const pixels1 = new Uint8Array(4 * 4 * 4);
     const pixels2 = new Uint8Array(4 * 4 * 4);
 
-    WGL.prototype.readPixels.call(
-      fakeCtx,
-      0,
-      0,
-      4,
-      4,
-      0x1908 /* RGBA */,
-      0x1401 /* UNSIGNED_BYTE */,
-      pixels1,
-    );
+    WGL.prototype.readPixels.call(fakeCtx, 0, 0, 4, 4, 0x1908, 0x1401, pixels1);
     WGL.prototype.readPixels.call(fakeCtx, 0, 0, 4, 4, 0x1908, 0x1401, pixels2);
 
-    // Must not throw; result must be populated.
     expect(pixels1.length).toBe(64);
 
-    // R channel must be within ±1 of the fill value (0x80 = 128).
     for (let i = 0; i < pixels1.length; i += 4) {
       expect(Math.abs(pixels1[i] - 0x80)).toBeLessThanOrEqual(1);
     }
 
-    // Alpha channel (i+3) must be UNCHANGED from the stub value (0x80).
     for (let i = 3; i < pixels1.length; i += 4) {
       expect(pixels1[i]).toBe(0x80);
     }
 
-    // DETERMINISTIC: two calls fill identically (the noise is stream-based from the
-    // same PRNG, so consecutive calls produce different bytes — but both are plausible).
-    // Key property: the shim doesn't throw and produces a perturbed but bounded output.
-    // We verify the values stay within ±1 of 0x80 (the stub fill).
     for (let i = 0; i < pixels2.length; i += 4) {
       expect(Math.abs(pixels2[i] - 0x80)).toBeLessThanOrEqual(1);
     }
@@ -829,7 +702,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
       },
     };
     const pixels = new Uint8Array(16);
-    // The patched readPixels must not propagate the inner throw (fail-open).
     expect(() => {
       WGL.prototype.readPixels.call(throwingCtx, 0, 0, 2, 2, 0x1908, 0x1401, pixels);
     }).not.toThrow();
@@ -851,7 +723,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     const exts = WGL.prototype.getSupportedExtensions.call(fakeCtx);
     expect(exts).not.toBeNull();
     expect(exts!.length).toBe(3);
-    // All original extensions must be present (just possibly reordered).
     expect(exts!).toContain('EXT_color_buffer_float');
     expect(exts!).toContain('OES_texture_float');
     expect(exts!).toContain('WEBGL_debug_renderer_info');
@@ -871,7 +742,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     };
     const e1 = WGL.prototype.getSupportedExtensions.call(fakeCtx);
     const e2 = WGL.prototype.getSupportedExtensions.call(fakeCtx);
-    // Two calls in the same session/origin → same order (deterministic).
     expect(e1).toEqual(e2);
   });
 
@@ -897,23 +767,19 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     const HIGH_FLOAT = 0x8df2;
     const fmt = WGL.prototype.getShaderPrecisionFormat.call(fakeCtx, VERTEX_SHADER, HIGH_FLOAT);
 
-    // Must not throw; must return a valid precision-format-like object.
     expect(fmt).not.toBeNull();
     expect(typeof fmt!.rangeMin).toBe('number');
     expect(typeof fmt!.rangeMax).toBe('number');
     expect(typeof fmt!.precision).toBe('number');
-    // Values must be non-negative (nudge clamps to 0).
     expect(fmt!.rangeMin).toBeGreaterThanOrEqual(0);
     expect(fmt!.rangeMax).toBeGreaterThanOrEqual(0);
     expect(fmt!.precision).toBeGreaterThanOrEqual(0);
-    // Values must be within ±1 of the stub values (127, 127, 23).
     expect(Math.abs(fmt!.rangeMin - 127)).toBeLessThanOrEqual(1);
     expect(Math.abs(fmt!.rangeMax - 127)).toBeLessThanOrEqual(1);
     expect(Math.abs(fmt!.precision - 23)).toBeLessThanOrEqual(1);
   });
 
   it('strict still farbles canvas (standard surfaces carry through)', () => {
-    // Canvas getImageData must still be perturbed by the strict shim.
     installCanvasStubs();
     runStrict(SEED_A);
     const w = window as unknown as Record<string, unknown>;
@@ -924,14 +790,12 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     const data = CRC2D.prototype.getImageData.call(ctx, 0, 0, 4, 4);
     expect(data).toBeDefined();
     expect(data.data.length).toBeGreaterThan(0);
-    // R channel values within ±3 of 0x80 (same bounds as standard).
     for (let i = 0; i < data.data.length; i += 4) {
       expect(Math.abs(data.data[i] - 0x80)).toBeLessThanOrEqual(3);
     }
   });
 
   it('standard shim does NOT patch WebGL (level gradient is real)', () => {
-    // Run the STANDARD shim and confirm WebGLRenderingContext.getParameter is NOT patched.
     installWebGLStubs();
     const w = window as unknown as Record<string, unknown>;
     const WGL = w['WebGLRenderingContext'] as { prototype: WebGLProto };
@@ -939,7 +803,6 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
 
     run(STANDARD, SEED_A);
 
-    // After running standard, getParameter must be the SAME function (not replaced).
     expect(WGL?.prototype?.['getParameter']).toBe(origGP);
   });
 
@@ -952,12 +815,10 @@ describe('farble shim (strict) — shipped JS, runtime', () => {
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     (0, eval)(STRICT.replace("'__AEGIS_FARBLE_SEED__'", '""'));
 
-    // With an empty seed the IIFE returns immediately — WebGL must be unpatched.
     expect(WGL?.prototype?.['getParameter']).toBe(origGP);
   });
 });
 
-// ── Audit 4.7: four farble gaps, each run against the SHIPPED shim (standard AND strict). ──
 describe.each([
   ['standard', (hex: string, origin?: string) => run(STANDARD, hex, origin)],
   ['strict', (hex: string, origin?: string) => runStrict(hex, origin)],
@@ -977,8 +838,6 @@ describe.each([
       }),
       putImageData: put,
     };
-    // A REAL jsdom canvas (jsdom's own toDataURL brand-checks `this`), with getContext stubbed
-    // to the spy context the page drew into.
     const fake = document.createElement('canvas');
     fake.width = 4;
     fake.height = 4;
@@ -993,8 +852,6 @@ describe.each([
   it('the Function.prototype.toString override itself reports native code', () => {
     runShim(SEED_A);
     const ts = Function.prototype.toString;
-    // EXACT form: the override's own SOURCE contains the text "[native code]" (it builds that
-    // string), so a `toContain` would pass on the leaked source itself.
     expect(ts.call(ts)).toMatch(/^function toString\(\) \{\s*\[native code\]\s*\}$/);
   });
 

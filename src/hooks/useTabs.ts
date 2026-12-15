@@ -18,7 +18,6 @@ export function useTabs(): {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): the seed fetch used to be dispatched FIRST. `aegis.tabs.onState` goes through
     let sawEvent = false;
     const off = aegis.tabs.onState((s) => {
       sawEvent = true;

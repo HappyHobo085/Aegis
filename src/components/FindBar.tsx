@@ -2,18 +2,6 @@ import { useRef, useEffect } from 'react';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
 import type { FindState } from '../../shared/types';
 
-/**
- * Infobar shown while a find-in-page session is active. Purely presentational — it
- * receives find state + callbacks as props and renders: a text input, a match-count
- * status span, prev/next navigation buttons, and a close button.
- *
- * It renders in the chrome's always-visible top strip (the content webview is opaque
- * and on top, so a floating toast can't paint over it — see App's content-inset wiring,
- * which adds FIND_BAR_H while this is shown).
- *
- * Keyboard behaviour: Enter → onNext(), Shift+Enter → onPrev(), Escape → onClose().
- * The input is auto-focused on mount, like a real browser find bar.
- */
 export function FindBar({
   state,
   onQueryChange,

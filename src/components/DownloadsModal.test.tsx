@@ -1,4 +1,3 @@
-// src/components/DownloadsModal.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -77,7 +76,6 @@ describe('DownloadsModal', () => {
   it('clicking inside the dialog card does NOT close it (no bubble to scrim)', async () => {
     const p = props();
     render(<DownloadsModal {...p} />);
-    // Click the heading inside the card — should not bubble to the scrim.
     await userEvent.click(screen.getByRole('heading', { name: /downloads/i }));
     expect(p.onClose).not.toHaveBeenCalled();
   });

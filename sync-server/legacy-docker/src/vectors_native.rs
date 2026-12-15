@@ -1,13 +1,3 @@
-//! The contract vectors (`core/tests/vectors/*.json`) against the REAL native router.
-//!
-//! Each vector's `given` facts become a `Store` (the stored owner is `devices::owner` of the
-//! facts, which is how the core defines it), the state runs on a fixed clock at
-//! `vector::NOW_MS`, and every request goes through `app(state)` with `tower::ServiceExt::oneshot`
-//! — routing, extractors, the body limit and the admission guard included. `tower` was already in
-//! `Cargo.lock` through axum, so the dev-dependency adds an edge and no package.
-//!
-//! Meshnode runs the identical files against its WASM service; the core's own
-//! `tests/vectors.rs` runs them against a pure model of that service.
 use super::*;
 use aegis_sync_core::devices;
 use aegis_sync_core::vector::{self, Host, Vector, NOW_MS};
@@ -22,7 +12,6 @@ impl Clock for FixedClock {
     }
 }
 
-/// The native maps a vector's facts describe.
 fn store_from(v: &Vector) -> Store {
     let mut s = Store::default();
     for (acct, f) in &v.given.accounts {
@@ -36,7 +25,7 @@ fn store_from(v: &Vector) -> Store {
                 registered_ms: d.registered_ms,
             };
             if f.revoked.contains(&d.device_id) {
-                continue; // recorded below; a revoked device is in no map
+                continue;
             }
             let map = if devices::is_pending(f, &d.device_id) {
                 &mut s.pending

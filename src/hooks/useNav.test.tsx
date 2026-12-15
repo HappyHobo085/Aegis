@@ -1,4 +1,3 @@
-// src/hooks/useNav.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
@@ -110,7 +109,6 @@ describe('useNav', () => {
   it('updates the search template live when settings change (no reload needed)', async () => {
     const { result } = renderHook(() => useNav(PRIMARY_VIEW_ID));
     await waitFor(() => expect(result.current.state.url).toBe('https://example.com/'));
-    // User switches their default search engine in Settings → the bus publishes it.
     act(() =>
       publishSettings({
         ...baseSettings,

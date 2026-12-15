@@ -1,10 +1,3 @@
-// Unit tests for the Rust coverage translation layer (scripts/rustCoverageCheck.mjs).
-//
-// This file exists because the translation is where a Rust coverage number could
-// quietly stop meaning what it claims: if `total` were copied from llvm instead
-// of re-summed, or if the exclusion list stopped matching anything, the ratchet
-// would still print a percentage and still exit 0. Every test below is aimed at
-// one of those two failure modes.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +20,6 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** A tiny llvm export with the exact shape cargo-llvm-cov emits. */
 const metric = (count, covered) => ({ count, covered, percent: (covered / count) * 100 });
 const fileRec = (name, { lines, regions, functions }) => ({
   filename: `/repo/src-tauri/src/${name}`,
@@ -43,8 +35,6 @@ const exportWith = (files, totalsOverride) => ({
   data: [
     {
       files,
-      // Deliberately a LIE unless overridden: the whole point of the totals test
-      // is that nothing in the pipeline is allowed to read this.
       totals: totalsOverride ?? {
         lines: metric(1, 0),
         regions: metric(1, 0),
@@ -80,8 +70,6 @@ describe('llvmToSummary', () => {
 
   it('re-sums the totals from the files instead of trusting llvm `totals`', () => {
     const s = llvmToSummary(SAMPLE, { repoRoot: '/repo/' });
-    // 100+50+100 = 250 lines, 90+0+50 = 140 covered. llvm's own `totals` in the
-    // fixture is 1/0, so a pass here PROVES the field is not being read.
     expect(s.total.lines).toEqual({ count: 250, covered: 140, percent: 0 });
     expect(s.total.regions.count).toBe(480);
     expect(s.total.functions.count).toBe(24);
@@ -112,8 +100,6 @@ describe('the exclusion list', () => {
   });
 
   it('names files that actually exist in the repo', () => {
-    // A typo like `adblock_windows.rs` would make the exclusion a silent no-op:
-    // the file stays in the report, uncovered, dragging the gate down forever.
     for (const e of EXCLUSIONS) {
       expect(existsSync(resolve(ROOT, 'src-tauri/src', e.file)), `${e.file} does not exist`).toBe(
         true,
@@ -170,8 +156,6 @@ describe('the exclusion list', () => {
   });
 
   it('does NOT exclude a same-named file somewhere else (audit 6.9)', () => {
-    // Basename matching excluded ANY `linux_layout.rs`, so a new `src/x/linux_layout.rs`
-    // full of testable code would have been silently dropped from the gate.
     expect(isExcluded('/x/src-tauri/src/sub/linux_layout.rs')).toBeNull();
     expect(isExcluded('C:\\a\\zoom_win.rs')).toBeNull();
     const s = llvmToSummary(
@@ -194,15 +178,11 @@ describe('the exclusion list', () => {
       'b.rs',
     ]);
     expect(extractExclusionFiles('// no list here')).toBeNull();
-    // The live list parses to exactly what the module exports.
     const live = readFileSync(resolve(ROOT, 'scripts/rustCoverageCheck.mjs'), 'utf8');
     expect(extractExclusionFiles(live)).toEqual(EXCLUSIONS.map((e) => e.file));
   });
 
   it('excludes exactly the ONE file that is compiled on Linux', () => {
-    // The other seven are #[cfg]-gated out of a Linux build, so they are not in
-    // the export at all. If that ever changes the gate would silently start
-    // measuring them — which this test would catch.
     const s = llvmToSummary(SAMPLE, { repoRoot: '/repo/' });
     const r = applyExclusions(s, EXCLUSIONS, 'linux');
     expect(r.excluded.map((e) => e.file)).toEqual(['linux_layout.rs']);
@@ -231,7 +211,6 @@ describe('applyExclusions', () => {
   });
 
   it('changes the total, and changes it in the RIGHT direction', () => {
-    // 0/50 uncovered lines must leave the denominator and leave `covered` alone.
     const before = s.total.lines;
     const after = applyExclusions(s, EXCLUSIONS, 'linux').total.lines;
     expect(after.count).toBe(before.count - 50);
@@ -247,8 +226,6 @@ describe('applyExclusions', () => {
   });
 
   it('flags a stale entry (expected on THIS platform, matches nothing) as a failure', () => {
-    // linux_layout.rs is in the list and expectOn:linux — if the export stops
-    // containing it, the file was deleted and the list is lying.
     const withoutIt = llvmToSummary(
       exportWith([
         fileRec('adblock.rs', { lines: [100, 90], regions: [200, 180], functions: [10, 9] }),
@@ -261,7 +238,6 @@ describe('applyExclusions', () => {
   });
 
   it('separates "not built for this platform" from "the list is stale"', () => {
-    // A macOS-shaped sample: no linux_layout.rs, and none of the mac/win files.
     const macSample = llvmToSummary(
       exportWith([
         fileRec('adblock.rs', { lines: [100, 90], regions: [200, 180], functions: [10, 9] }),
@@ -269,23 +245,15 @@ describe('applyExclusions', () => {
       { repoRoot: '/repo/' },
     );
     const r = applyExclusions(macSample, EXCLUSIONS, 'macos');
-    // expectOn:linux, so its absence on macOS is correct — informational only.
     expect(r.notCompiledHere.map((e) => e.file)).toContain('linux_layout.rs');
-    // expectOn:macos but missing — that IS a lie and must fail the gate.
     expect(r.stale.map((e) => e.file).sort()).toEqual(['nav_url_mac.rs', 'zoom_mac.rs']);
   });
 
   it('still excludes a matched file whose expectOn is a different platform', () => {
-    // SAMPLE contains linux_layout.rs; simulating a Windows run must not turn that
-    // match back into a measurement — the entry applies wherever the file appears.
-    // (A matched entry is never also `stale`: the two lists are disjoint by
-    // construction, and "excluded" is the stronger claim.)
     const r = applyExclusions(s, EXCLUSIONS, 'windows');
     expect(r.excluded.map((e) => e.file)).toEqual(['linux_layout.rs']);
     expect(r.total.lines.count).toBe(200);
     expect(r.stale.map((e) => e.file)).not.toContain('linux_layout.rs');
-    // The five Windows-only entries are absent from this Linux-shaped sample,
-    // so on a Windows run they would be exactly what `stale` is for.
     expect(r.stale.map((e) => e.file).sort()).toEqual([
       'adblock_win.rs',
       'find_win.rs',
@@ -334,9 +302,6 @@ describe('buildRustBaseline', () => {
   });
 
   it('leaves branches undefined instead of reporting a fake 0% or 100%', () => {
-    // `pctOf` returns undefined for total 0. That matters: `coversLess` treats
-    // 0/0 as "equal", so branches is not gated — whereas a `pct: 100` would look
-    // like a perfect score that a nightly-only measurement would then have to beat.
     expect(baseline.total.branches).toEqual({ total: 0, covered: 0, pct: undefined });
     expect(coversLess({ total: 0, covered: 0 }, { total: 0, covered: 0 })).toBe(false);
   });
@@ -469,9 +434,6 @@ describe('perFileDeltas', () => {
   });
 
   it('separates code that stopped EXECUTING from a file that CHANGED SIZE', () => {
-    // This is the distinction that made the CI failure diagnosable: the totals were
-    // identical and only the covered counts moved, which meant skipped tests rather
-    // than deleted code.
     const base = mk({ 'a.rs': f(10, 20) });
     const now = mk({ 'a.rs': f(10, 18) });
     expect(perFileDeltas(base, now)).toEqual([{ file: 'a.rs', delta: 0, totalDelta: -2 }]);

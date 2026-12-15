@@ -18,25 +18,11 @@ interface ShieldPayload {
   protection: ProtectionSummary | null;
 }
 
-/** Counts are clamped rather than trusted: they are rendered as text, and a payload carrying
- *  `pageBlocked: 1e21` would print an absurd number instead of failing visibly. */
 function count(v: unknown): number {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
   return Math.min(Math.floor(v), 1_000_000);
 }
 
-/**
- * The protection summary, checked FIELD BY FIELD — the same treatment every sibling gets.
- *
- * This was the one unchecked cast in the panel, and it was the one that mattered: the rows
- * `protectionRows` renders are derived from eight fields, so a payload carrying
- * `{ protection: {} }` passes `typeof === 'object'` and produces rows that claim protection
- * the page does not have. These are exactly the badges a user reads to decide whether they are
- * protected, so a malformed value must render NOTHING rather than render something false.
- *
- * `null` is returned for anything non-conforming, and the caller drops the rows entirely —
- * degradation is "no protection list", never "a wrong protection list".
- */
 function parseProtection(v: unknown): ProtectionSummary | null {
   if (typeof v !== 'object' || v === null) return null;
   const o = v as Record<string, unknown>;

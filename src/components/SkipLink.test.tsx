@@ -1,4 +1,3 @@
-// src/components/SkipLink.test.tsx
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { SkipLink } from './SkipLink';
@@ -24,8 +23,6 @@ describe('SkipLink', () => {
     expect(screen.getByRole('link')).toHaveClass('skip-link');
   });
 
-  // The href must be the exact target id, or the browser jumps nowhere and the link is
-  // worse than useless (it looks like the keyboard path works and silently does not).
   it('preserves a target id that needs no escaping', () => {
     render(<SkipLink targetId="main-content" />);
     expect(screen.getByRole('link').getAttribute('href')).toBe('#main-content');

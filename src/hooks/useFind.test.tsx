@@ -1,10 +1,7 @@
-// src/hooks/useFind.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
 import type { FindState } from '../../shared/types';
-
-// --- mocks ---
 
 const findStart = vi.fn();
 const findNext = vi.fn();
@@ -77,10 +74,8 @@ describe('useFind', () => {
     act(() => result.current.show());
     act(() => result.current.setQuery('hello'));
 
-    // Not yet — debounce pending
     expect(findStart).not.toHaveBeenCalled();
 
-    // Advance past the 120 ms debounce
     await act(async () => {
       vi.advanceTimersByTime(130);
     });
@@ -118,17 +113,11 @@ describe('useFind', () => {
     expect(result.current.open).toBe(false);
   });
 
-  // Escape reaches `close()` with no query check (`FindBar`'s key handler), so a query typed
-  // <120ms before the bar was dismissed used to leave a debounced `find.start` armed. It
-  // fired AFTER `find.close`, opening a live find session WITH highlights on a page whose
-  // find bar was gone — invisible, and with nothing on screen to clear them. The tab-switch
-  // effect already cancelled the same timer; `close()` was the path that did not.
   it('close() cancels a PENDING debounced start, so Escape cannot leave a live find session', async () => {
     const { result } = renderHook(() => useFind(PRIMARY_VIEW_ID));
     act(() => result.current.show());
     act(() => result.current.setQuery('needle'));
 
-    // Not yet fired — this is the whole hazard: the timer is armed.
     act(() => {
       vi.advanceTimersByTime(50);
     });
@@ -138,16 +127,13 @@ describe('useFind', () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    // The close happened…
     expect(findClose).toHaveBeenCalledWith(PRIMARY_VIEW_ID);
-    // …and the search that would have re-opened the session behind it never did.
     expect(findStart).not.toHaveBeenCalled();
   });
 
   it('onState updates exposed state when viewId matches', () => {
     const { result } = renderHook(() => useFind(PRIMARY_VIEW_ID));
 
-    // onState callback is captured synchronously during mount effect
     expect(onStateCallback).toBeDefined();
 
     const incoming = makeState({ query: 'foo', matchCount: 3, activeMatchIndex: 1 });
@@ -166,7 +152,6 @@ describe('useFind', () => {
     const incoming = makeState({ viewId: OTHER_VIEW_ID, query: 'bar', matchCount: 5 });
     act(() => onStateCallback!(incoming));
 
-    // State unchanged — ignored
     expect(result.current.state.matchCount).toBe(0);
     expect(result.current.state.query).toBe('');
   });
@@ -176,22 +161,17 @@ describe('useFind', () => {
       initialProps: { id: PRIMARY_VIEW_ID },
     });
 
-    // Open and seed some state on the first view
     act(() => result.current.show());
     expect(onStateCallback).toBeDefined();
     const first = makeState({ query: 'x', matchCount: 2, activeMatchIndex: 1 });
     act(() => onStateCallback!(first));
     expect(result.current.state.matchCount).toBe(2);
 
-    // Switch to a different view id
     act(() => rerender({ id: OTHER_VIEW_ID }));
 
-    // State should reset to empty
     expect(result.current.state.query).toBe('');
     expect(result.current.state.matchCount).toBe(0);
-    // Bar should be closed
     expect(result.current.open).toBe(false);
-    // find.close should have been called for the OLD view id
     expect(findClose).toHaveBeenCalledWith(PRIMARY_VIEW_ID);
   });
 });

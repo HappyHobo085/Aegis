@@ -1,40 +1,4 @@
-/* src/index.css */
 :root {
-  /* ─── Z-INDEX SCALE (the full-window overlay stack) ──────────────────────
-     Every value here is the value that rule ALREADY had, EXCEPT the command
-     palette (see the ordering decision below), so adopting the scale changes no
-     rendering. What it buys is that the bands are named, that no two rules have to
-     SHARE a number, and that the one intended relationship — confirm above
-     palette — is expressed instead of being left to DOM order.
-
-     BUG(F21): `.confirm-dialog__scrim` and `.command-palette__scrim` were both
-     `11200`. Equal z-index means paint order falls back to DOM order, and
-     `CommandPalette.execute` calls `onClose()` before running the action, so the
-     resulting stacking was decided by where the two components sit in App.tsx
-     rather than by anything a reader could see.
-
-     ORDERING DECISION: the confirm dialog paints ABOVE the command palette. That is
-     today's effective behaviour — `<ConfirmDialog/>` comes after `<CommandPalette/>` in
-     App.tsx and, with the two tied, the later element wins — and it is the right call: a
-     blocking decision modal must never be occluded by the transient launcher that raised
-     it. So `--z-confirm` (11200) sits above `--z-palette` (11150) sits above `--z-prompt`
-     (11100). Only the PALETTE's number moved (11200 -> 11150): nothing else in this file
-     occupies the values between, and the confirm dialog keeps the value it always had.
-
-     TOAST + INTERSTITIAL: a toast paints ABOVE the routine full-window sheets
-     (`--z-overlay` = Settings/Downloads, favorites manager, onboarding), because it is
-     raised FROM them. It used to be 10020, under `--z-overlay`, and on a phone the
-     settings sheet is `inset: 0` — so every toast fired inside Settings (e.g. "Exported
-     to …") was invisible, and Export looked like it did nothing. The safety interstitial
-     stays above the toast (a hard block nothing routine may paint over), which lifts it
-     above the sheets too; both stay below the blocking dialogs (prompt/palette/confirm/
-     error). Guarded by `platformContract.drift.test.ts` ("the toast stacks above…").
-     Do not renumber these to sort: every value is another rule's z-index.
-
-     NOT in this scale: anchored popovers (5000 / 5100), the toolbar's own stacking
-     (100 / `--z-toolbar-menu`), the mobile shell (10 / 50) and the in-container locals
-     (1, 2). Those stack inside their own containers and never compete with a full-window
-     overlay. If you add a full-window surface, add it to this scale. */
   --z-sidebar: 9000;
   --z-sidebar-panel: 9001;
   --z-workspace-menu: 9999;
@@ -49,16 +13,12 @@
   --z-confirm: 11200;
   --z-error: 11500;
   --z-skip-link: 12000;
-  /* Theme-independent tokens (shape/elevation/typography). Color tokens live in the
-     [data-theme="…"] blocks below and are selected by the data-theme attribute
-     that src/lib/theme.ts writes on <html>. */
   --r-xs: 6px;
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
   --r-xl: 20px;
   --r-pill: 999px;
-  /* Typography */
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --fs-1: 11px;
   --fs-2: 12px;
@@ -68,13 +28,11 @@
   --fs-6: 19px;
   --fs-7: 24px;
   --fs-8: 32px;
-  /* Accent */
   --accent: #6366f1;
   --accent-hover: #818cf8;
   --accent-gradient: linear-gradient(135deg, #6366f1, #8b5cf6);
   --accent-glow: 0 0 20px rgba(99, 102, 241, 0.3);
   --on-accent: #ffffff;
-  /* Legacy aliases (backward compat with components referencing old names) */
   --accent-color: var(--accent);
   --text-on-accent: var(--on-accent);
   --radius-1: var(--r-xs);
@@ -89,22 +47,13 @@
   --font-size-5: var(--fs-5);
   --font-size-6: var(--fs-6);
   --font-size-7: var(--fs-7);
-  /* Transitions */
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --duration: 0.2s;
-  /* Width of the centred, scrollable dialog cards: the Settings modal, the Downloads
-     modal and the Manage-bookmarks dialog. They were each carrying their own `max-width`
-     literal (780px / 640px / 640px), which is how three cards that sit on screen at the
-     same time came to be three different widths. One token so they stay one family.
-     It is 780px because the Settings modal's PANEL — the card minus its 220px left rail
-     and 20px of padding — needs ~520px to hold a label-left control row or a password
-     record carrying four actions; 640px left it ~380px and both wrapped. */
   --modal-w: 780px;
   --chrome-top-height: 48px;
 }
 
-/* ── Dark palette (default) ── */
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
@@ -121,28 +70,23 @@
   --danger: #f87171;
   --success: #34d399;
   --warning: #fbbf24;
-  /* Glass surfaces */
   --glass-0: rgba(255, 255, 255, 0.02);
   --glass-1: rgba(255, 255, 255, 0.05);
   --glass-2: rgba(255, 255, 255, 0.08);
   --glass-3: rgba(255, 255, 255, 0.1);
   --glass-border: rgba(255, 255, 255, 0.08);
   --glass-border-hover: rgba(255, 255, 255, 0.14);
-  /* Blur */
   --blur-1: blur(20px) saturate(1.5);
   --blur-2: blur(24px) saturate(1.5);
   --blur-3: blur(30px) saturate(1.5);
   --blur-bg: blur(8px);
-  /* Shadows */
   --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.3);
   --shadow-2: 0 8px 32px rgba(0, 0, 0, 0.4);
   --shadow-3: 0 20px 60px rgba(0, 0, 0, 0.5);
-  /* Legacy aliases */
   --shadow-modal: var(--shadow-3);
   --shadow-float: var(--shadow-2);
 }
 
-/* ── Light palette ── */
 [data-theme='light'] {
   color-scheme: light;
   --bg: #f0f0f5;
@@ -158,23 +102,19 @@
   --danger: #dc2626;
   --success: #16a34a;
   --warning: #d97706;
-  /* Glass surfaces */
   --glass-0: rgba(255, 255, 255, 0.5);
   --glass-1: rgba(255, 255, 255, 0.65);
   --glass-2: rgba(255, 255, 255, 0.75);
   --glass-3: rgba(255, 255, 255, 0.85);
   --glass-border: rgba(0, 0, 0, 0.06);
   --glass-border-hover: rgba(0, 0, 0, 0.12);
-  /* Blur (higher saturation for light) */
   --blur-1: blur(20px) saturate(1.8);
   --blur-2: blur(24px) saturate(1.8);
   --blur-3: blur(30px) saturate(1.8);
   --blur-bg: blur(12px);
-  /* Shadows (lighter for light theme) */
   --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.08);
   --shadow-2: 0 8px 32px rgba(0, 0, 0, 0.1);
   --shadow-3: 0 20px 60px rgba(0, 0, 0, 0.12);
-  /* Legacy aliases */
   --shadow-modal: var(--shadow-3);
   --shadow-float: var(--shadow-2);
 }
@@ -218,13 +158,6 @@ button:disabled {
   cursor: default;
 }
 
-/* BUG(F21): this bare `button/input/a :focus-visible` block was DEAD — the
-   "Focus: refined outline + soft glow ring" block further down re-declares
-   `outline` on the same three selectors with a different `outline-offset`
-   (2px) plus a `box-shadow` ring, and being later in the sheet it wins on every
-   declaration that matters. Deleting the earlier copy so there is exactly one
-   place that defines the global focus treatment. */
-
 input {
   font-family: inherit;
   color: var(--fg);
@@ -243,8 +176,6 @@ textarea::placeholder {
   opacity: 1;
 }
 
-/* Native <select> picks up the same surface as inputs (was OS-default chrome,
-   which clashed with the dark skin around it in the Security/Proxy tabs). */
 select {
   font-family: inherit;
   color: var(--fg);
@@ -266,8 +197,6 @@ select {
   background-repeat: no-repeat;
 }
 
-/* Screen-reader-only: visually hidden but exposed to assistive tech. Used as
-   aria-labelledby targets (e.g. ZoomIndicator) that must not render visibly. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -280,8 +209,6 @@ select {
   border: 0;
 }
 
-/* Respect the OS "reduce motion" preference: kill entrance animations and
-   collapse transitions to a near-instant tick (keeps state changes, drops travel). */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -299,15 +226,12 @@ select {
   }
 }
 
-/* ─── App shell ─────────────────────────────────────────────────── */
-
 .app {
   display: flex;
   flex-direction: column;
   height: 100%;
 }
 
-/* Zero-size focus anchor; visually inert, keyboard-focusable */
 .content-anchor {
   position: absolute;
   width: 0;
@@ -315,8 +239,6 @@ select {
   overflow: hidden;
   outline: none;
 }
-
-/* ─── Custom scrollbars (WebKit) ─────────────────────────────────── */
 
 ::-webkit-scrollbar {
   width: 8px;
@@ -336,8 +258,6 @@ select {
   background: var(--border-2);
 }
 
-/* ─── Skip link ──────────────────────────────────────────────────── */
-
 .skip-link {
   position: absolute;
   left: -9999px;
@@ -352,8 +272,6 @@ select {
   padding: 8px 12px;
   text-decoration: none;
 }
-
-/* ─── Keyframes ──────────────────────────────────────────────────── */
 
 @keyframes toast-in {
   from {
@@ -383,8 +301,6 @@ select {
     transform: none;
   }
 }
-
-/* ─── Toolbar ────────────────────────────────────────────────────── */
 
 .toolbar {
   display: flex;
@@ -416,10 +332,6 @@ select {
   border-left: 1px solid var(--glass-border);
 }
 
-/* ─── Icon buttons (shared) ──────────────────────────────────────── */
-
-/* Selects all toolbar icon buttons, overriding the base button primitives
-   (which add a border and bg-elevated background). */
 .nav-controls button,
 .toolbar__gear,
 .toolbar__picker,
@@ -447,7 +359,6 @@ select {
   color: var(--fg);
 }
 
-/* Overflow "More" menu — holds the secondary toolbar actions on narrow windows. */
 .toolbar-overflow {
   position: relative;
   flex-shrink: 0;
@@ -469,13 +380,10 @@ select {
   border-radius: var(--r-md);
   box-shadow: var(--shadow-float);
 }
-/* On a narrow window the address bar must not be squeezed to nothing; keep a floor. */
 .aegis-narrow .address-bar input {
   min-width: 96px;
 }
 
-/* lucide SVGs default to inline display, which leaves a baseline gap inside the
-   flex-centered icon buttons. Force block so they center cleanly. */
 .toolbar svg,
 .nav-controls svg,
 .sidebar__close svg,
@@ -489,7 +397,6 @@ select {
   display: block;
 }
 
-/* Icon + text labels in panel/dialog action buttons sit inline with a gap. */
 .history-panel__clear,
 .downloads-panel__clear,
 .downloads-panel__actions button {
@@ -510,8 +417,6 @@ select {
   border-color: transparent;
 }
 
-/* Fullscreen exit affordance: a small circular button pinned to the top-right
-   corner (where main keeps the 44x44 chrome view). Visible over page content. */
 .fullscreen-exit {
   position: fixed;
   top: 4px;
@@ -537,14 +442,10 @@ select {
   background: var(--glass-3);
   color: var(--fg);
 }
-/* In fullscreen the chrome is a tiny top-right box; the app-wide transparent body can
-   fail to paint that small webview on compositing-disabled GPUs, leaving the exit button
-   invisible. Paint a solid backing while fullscreen so the button reliably shows. */
 body.aegis-fullscreen {
   background: var(--bg);
 }
 
-/* Bookmark saved/active state */
 .bookmark-button[aria-pressed='true'] {
   color: var(--accent);
 }
@@ -554,10 +455,6 @@ body.aegis-fullscreen {
   color: var(--accent);
 }
 
-/* Element picker armed — same pressed idiom as the bookmark button, because it is the
-   same kind of state: a mode the toolbar button is currently in, not a completed
-   action. Without it the toggle has no visible state at all, since `aria-pressed`
-   carries it only to assistive tech. */
 .toolbar__picker[aria-pressed='true'] {
   color: var(--accent);
   background: rgba(59, 130, 246, 0.18);
@@ -568,9 +465,6 @@ body.aegis-fullscreen {
   color: var(--accent);
 }
 
-/* ─── Address bar ────────────────────────────────────────────────── */
-
-/* .address-bar is the <form> wrapper; the <input> inside gets the pill style */
 .address-bar {
   flex: 1;
   display: flex;
@@ -762,8 +656,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Inline element rendered at the far-right edge inside the address bar pill
-   (e.g. the ad-block shield icon on mobile). */
 .address-bar__inline-right {
   flex: 0 0 auto;
   display: inline-flex;
@@ -817,20 +709,12 @@ body.aegis-fullscreen {
   }
 }
 
-/* ─── Omnibox (address-bar suggestions) ─────────────────────────────
-   Anchored to .address-bar__field (position: relative). The component's
-   measured height is handed to the compositor (useChromePopover), which insets
-   the opaque content webview by exactly this much so the list is never painted
-   behind the page. z-index matches .site-identity, which shares the anchor. */
-
 .omnibox {
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
   right: 0;
   z-index: 5100;
-  /* Fixed px, never vh: the content inset follows this box, so a viewport-sized
-     height would feed back into the layout (see useMeasuredHeight). */
   max-height: 384px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -853,37 +737,6 @@ body.aegis-fullscreen {
   scroll-margin: 4px;
 }
 
-/* The CHROME's copy of the omnibox, once the popover surface renders the visible one.
-   It is not a "measuring twin" that something went wrong and left behind: the chrome keeps
-   it because (a) `useMeasuredRect` measures it to place the surface exactly over it, and
-   (b) `aria-activedescendant` cannot cross a document boundary, so the address input must
-   keep pointing at a listbox in ITS OWN document — see the accessibility section of
-   docs/superpowers/specs/2026-10-04-popover-surface-design.md.
-
-   `opacity: 0` rather than `visibility: hidden` or `display: none`, because both of those
-   remove the element from the ACCESSIBILITY TREE and would leave the input's `aria-controls`
-   pointing at nothing. `opacity: 0` keeps it measurable, announced and laid out. It was
-   already invisible in practice — the content webview is opaque and covers everything below
-   the chrome bands, which is exactly why `useChromePopoverInset` used to exist — but `opacity`
-   makes that independent of the webview stack, so the copy cannot appear even in a state
-   where the content webview is hidden. `pointer-events: none` so it can never intercept a
-   click that belongs to the surface's copy. */
-/* Every chrome popover keeps a hidden copy of itself once the surface renders the visible one.
-   One copy per popover, for the SAME two reasons: `useMeasuredRect` measures it to place the
-   surface over it, and it is the copy the KEYBOARD and assistive tech reach — the surface is
-   `aria-hidden` and focus cannot cross a webview boundary at all.
-
-   `opacity: 0` rather than `visibility: hidden` or `display: none`, because both of those
-   remove the element from the ACCESSIBILITY TREE, which would leave the omnibox input's
-   `aria-controls`/`aria-activedescendant` pointing at nothing and strip the shield/zoom/site
-   dialogs' buttons from the tab order entirely. `opacity` keeps it measurable, announced and
-   laid out. `pointer-events: none` so it can never intercept a click that belongs to the
-   surface's copy.
-
-   KNOWN COST, accepted and recorded in the popover-surface spec: the three dialog popovers keep
-   their focus trap and their tab stops on this invisible copy, so keyboard activation works but
-   there is no visible focus ring (WCAG 2.4.7). The omnibox is unaffected — its rows are
-   `<div role="option">` with no tab stop at all. */
 .address-bar__omnibox-source,
 .site-identity,
 .adblock-shield__popover,
@@ -892,11 +745,6 @@ body.aegis-fullscreen {
   pointer-events: none;
 }
 
-/* …and NOT on mobile, where there is no surface at all: the Android shell is a single webview
-   whose native content view is lowered with `view.setChromeOverlay`, so the chrome's own copy
-   IS the visible popover. Applying the rule there would delete the omnibox dropdown AND all
-   three dialogs on Android — a regression no desktop test can see, and the reason this
-   override is pinned. */
 .aegis-mobile .address-bar__omnibox-source,
 .aegis-mobile .site-identity,
 .aegis-mobile .adblock-shield__popover,
@@ -905,27 +753,6 @@ body.aegis-fullscreen {
   pointer-events: auto;
 }
 
-/* ★ THE SURFACE'S OWN COPY OF THAT RULE, AND IT IS LOAD-BEARING IN BOTH DIRECTIONS.
-   The panels under `src/popover/` deliberately reuse the chrome's class names, so the
-   appearance (padding, border, row layout, theme tokens) has ONE source of truth instead of a
-   second stylesheet that can drift. That reuse is also a hazard, and this block is what undoes
-   it:
-
-   1. The hidden-copy rule ABOVE matches those same names, so on the surface every panel came
-      out at `opacity: 0; pointer-events: none` — invisible and mouse-dead.
-   2. Their chrome positioning resolves against chrome wrappers (`.address-bar__field`,
-      `.adblock-shield`, `.zoom-indicator`) that do not exist in the surface document, so
-      `top: calc(100% + Npx)` fell back to the surface webview's own viewport and pushed the
-      panel BELOW its bottom edge.
-
-   Together those made every popover an opaque, correctly-sized, empty rectangle over the page —
-   which is exactly what the app did before this whole feature existed, reached by a different
-   route. It survived because jsdom has no layout, because the drift pin below checks the
-   SELECTOR LIST rather than computed style, and because the AppImage gate measures a Rust-side
-   rect and drives a JS `.click()`: neither can see `opacity`, `pointer-events` or where the box
-   actually painted.
-
-   Here the webview IS the rect, so the panel's job is simply to fill it. */
 .aegis-surface .address-bar__omnibox-source,
 .aegis-surface .omnibox,
 .aegis-surface .site-identity,
@@ -949,10 +776,6 @@ body.aegis-fullscreen {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-/* The pointer highlight, so hovering a row on the surface is instant rather than waiting for
-   the round trip that tells the chrome which row the pointer is over. The round trip still
-   happens — `activeIndex` is the single source of truth, and it is what makes Enter open the
-   hovered row — so the two agree; this only removes the latency. */
 .omnibox__row:hover {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
@@ -1042,7 +865,6 @@ body.aegis-fullscreen {
   text-align: center;
 }
 
-/* Touch: rows are the tap targets, so give them the 44px minimum. */
 .aegis-mobile .omnibox__row,
 .aegis-narrow .omnibox__row {
   min-height: 44px;
@@ -1052,16 +874,10 @@ body.aegis-fullscreen {
   font-size: var(--font-size-5);
 }
 
-/* The mobile top bar is `position: fixed`, so the dropdown must clear the system
-   status bar padding that MainActivity pushes in as --aegis-inset-top. */
 .aegis-mobile .omnibox {
   max-height: 320px;
 }
 
-/* ─── Downloads badge ────────────────────────────────────────────── */
-
-/* Wrapper button is already styled by the icon-button rule above;
-   position the badge relative to it */
 .toolbar__downloads {
   position: relative;
 }
@@ -1079,14 +895,11 @@ body.aegis-fullscreen {
   pointer-events: none;
 }
 
-/* ─── Adblock shield ─────────────────────────────────────────────── */
-
 .adblock-shield {
   position: relative;
   flex-shrink: 0;
 }
 
-/* Trigger button — inherits icon-button rule via explicit selector above */
 .adblock-shield__button {
   display: inline-flex;
   align-items: center;
@@ -1121,7 +934,6 @@ body.aegis-fullscreen {
   line-height: 1;
 }
 
-/* Badge on the trigger button (blocked-count pill) */
 .adblock-shield__badge {
   font-size: 10px;
   font-weight: 600;
@@ -1134,9 +946,6 @@ body.aegis-fullscreen {
   text-align: center;
 }
 
-/* Popover card — glass morphism. `color` is set here because the panel renders inside
-   `.address-bar__inline-right`, which is accent-coloured for the shield icon; without it every
-   unstyled line inherited the user's accent (pure blue on the dark panel for #0000ff). */
 .adblock-shield__popover {
   color: var(--fg);
   position: absolute;
@@ -1156,17 +965,6 @@ body.aegis-fullscreen {
   gap: 8px;
 }
 
-/* On mobile the shield sits in the TOP bar (`MobileTopBar`'s inline slot), so its popover opens
-   DOWNWARD over the page; opening the shield raises the chrome above the native content view
-   (`setChromeOverlay`), so it is visible there. It used to open upward — right when the shield
-   lived in the bottom bar, off the top of the screen once it moved.
-   - `fixed` across the screen, just below the 48px bar (MOBILE_ADDRESS_H): anchored to the
-     shield it was wider than the space to its left and ran off the left edge. The top bar is
-     itself fixed at 0,0 full-width, so these offsets land the same whether it or the viewport
-     is the containing block (its backdrop-filter makes it one).
-   - Opaque: the desktop glass (10% white) relies on the surface webview behind it; inside the
-     top bar its blur cannot sample the page, so the favourites showed straight through.
-   - Capped above the 56px bottom bar (MOBILE_BOTTOMBAR_H) and scrollable. */
 .aegis-mobile .adblock-shield__popover {
   position: fixed;
   top: calc(48px + var(--aegis-inset-top, env(safe-area-inset-top)) + 6px);
@@ -1182,7 +980,6 @@ body.aegis-fullscreen {
   overflow-y: auto;
 }
 
-/* Row inside popover (flex row for label + control pairs) */
 .adblock-shield__row {
   display: flex;
   align-items: center;
@@ -1196,7 +993,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Toggle switch label wrapper */
 .adblock-shield__switch {
   display: inline-flex;
   align-items: center;
@@ -1204,16 +1000,12 @@ body.aegis-fullscreen {
   transition: all var(--duration) var(--ease);
 }
 
-/* Divider */
 .adblock-shield__divider {
   border: none;
   border-top: 1px solid var(--glass-border);
   margin: 0;
 }
 
-/* Count lines inside the popover */
-/* `--fg`, not the accent: the accent is user-picked and may be unreadable as body text on the
-   panel (pure blue on dark is ~2.3:1). */
 .adblock-shield__count {
   margin: 0;
   font-size: var(--fs-4);
@@ -1288,7 +1080,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Hint line */
 .adblock-shield__hint {
   margin: 0;
   font-size: 11px;
@@ -1296,7 +1087,6 @@ body.aegis-fullscreen {
   font-style: italic;
 }
 
-/* Allowlist section — glass input row */
 .adblock-shield__allowlist {
   border-radius: var(--r-pill);
   background: var(--glass-1);
@@ -1311,8 +1101,6 @@ body.aegis-fullscreen {
 .adblock-shield__allowlist input[type='checkbox'] {
   accent-color: var(--accent);
 }
-
-/* ─── Zoom indicator ─────────────────────────────────────────────── */
 
 .zoom-indicator {
   position: relative;
@@ -1386,8 +1174,6 @@ body.aegis-fullscreen {
   text-align: center;
 }
 
-/* ─── Favorites bar ──────────────────────────────────────────────── */
-
 .favorites-bar {
   display: flex;
   align-items: center;
@@ -1399,7 +1185,6 @@ body.aegis-fullscreen {
   -webkit-backdrop-filter: blur(16px) saturate(1.5);
   border-bottom: 1px solid var(--glass-border);
   overflow-x: auto;
-  /* hide scrollbar but keep scroll */
   scrollbar-width: none;
 }
 
@@ -1407,7 +1192,6 @@ body.aegis-fullscreen {
   display: none;
 }
 
-/* Inner chip group — keeps chips in a row without wrapping */
 .favorites-bar__chips {
   display: flex;
   align-items: center;
@@ -1415,7 +1199,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Individual favorite pill button */
 .favorites-bar__chip {
   padding: 4px 10px;
   background: var(--glass-1);
@@ -1424,7 +1207,6 @@ body.aegis-fullscreen {
   color: var(--fg-muted);
   white-space: nowrap;
   flex-shrink: 0;
-  /* Override base button rule */
   font-size: var(--fs-2);
   line-height: 1.4;
 }
@@ -1435,14 +1217,11 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Favicons inside bookmark chips */
 .favorites-bar__chip img {
   width: 14px;
   height: 14px;
   border-radius: var(--r-xs);
 }
-
-/* ─── Tag filter ─────────────────────────────────────────────────── */
 
 .tag-filter {
   display: flex;
@@ -1451,7 +1230,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Tag chip — pill; active state via aria-pressed="true" */
 .tag-filter__chip {
   padding: 3px 10px;
   background: var(--bg-input);
@@ -1468,7 +1246,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Active / selected tag chip — accent fill */
 .tag-filter__chip[aria-pressed='true'] {
   background: var(--accent-color);
   border-color: var(--accent-color);
@@ -1480,8 +1257,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
   color: #fff;
 }
-
-/* ─── Tag input ──────────────────────────────────────────────────── */
 
 .tag-input {
   display: flex;
@@ -1499,7 +1274,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Chip list (ul) — reset list styling, lay out inline */
 .tag-input__chips {
   display: flex;
   align-items: center;
@@ -1510,7 +1284,6 @@ body.aegis-fullscreen {
   padding: 0;
 }
 
-/* Individual chip (li) — pill with a remove button */
 .tag-input__chip {
   display: inline-flex;
   align-items: center;
@@ -1525,7 +1298,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Remove button inside chip */
 .tag-input__chip button {
   display: inline-flex;
   align-items: center;
@@ -1548,7 +1320,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Text input inside the tag-input wrapper */
 .tag-input input {
   flex: 1;
   min-width: 80px;
@@ -1560,15 +1331,12 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Wrapper holding the input box + its in-DOM suggestion row */
 .tag-input-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-/* In-DOM tag suggestions (replaces a native <datalist> popup, which does not
-   render inside the transparent chrome WebContentsView) */
 .tag-input__suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -1591,9 +1359,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* ─── Sidebar overlay ────────────────────────────────────────────── */
-
-/* Scrim: dims the content region only (all chrome bars above) */
 .sidebar__scrim {
   position: fixed;
   top: var(--aegis-content-top, 164px);
@@ -1605,13 +1370,12 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Panel: fixed right overlay, slides in from the right */
 .sidebar__panel {
   position: fixed;
   top: var(--aegis-content-top, 164px);
   right: 0;
   bottom: 0;
-  width: 320px; /* SIDEBAR_W */
+  width: 320px;
   background: var(--bg-elevated);
   -webkit-backdrop-filter: var(--blur-3);
   border-left: 1px solid var(--glass-border);
@@ -1620,13 +1384,10 @@ body.aegis-fullscreen {
   display: flex;
   flex-direction: column;
   animation: sidebar-in 0.25s ease;
-  /* Override base .sidebar rules if any */
   margin: 0;
   padding: 0;
 }
 
-/* Drag-to-resize handle on the panel's left edge. Transparent until hovered/dragged;
-   the panel's existing border-left provides the resting visual line. */
 .sidebar__resize {
   position: absolute;
   top: 0;
@@ -1649,13 +1410,11 @@ body.aegis-fullscreen {
   background: var(--accent-color);
 }
 
-/* While dragging, suppress the slide-in animation and text selection. */
 .sidebar__panel--dragging {
   animation: none;
   user-select: none;
 }
 
-/* Header row: tabs + close button */
 .sidebar__head {
   display: flex;
   align-items: center;
@@ -1665,18 +1424,13 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Tab list row */
 .sidebar__tabs {
   display: flex;
   align-items: center;
   gap: 4px;
   overflow-x: auto;
-  /* Take the head's remaining width and allow shrinking below content width
-     (min-width:0 overrides the flex default) so the strip scrolls INTERNALLY
-     when its tabs overflow, instead of growing and overflowing the panel. */
   flex: 1;
   min-width: 0;
-  /* hide scrollbar but keep scroll */
   scrollbar-width: none;
 }
 
@@ -1684,7 +1438,6 @@ body.aegis-fullscreen {
   display: none;
 }
 
-/* Individual tab button — pill segmented style */
 .sidebar__tab {
   display: inline-flex;
   align-items: center;
@@ -1718,7 +1471,6 @@ body.aegis-fullscreen {
   color: var(--on-accent);
 }
 
-/* Close (×) icon button */
 .sidebar__close {
   display: inline-flex;
   align-items: center;
@@ -1742,14 +1494,11 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Scrollable content area */
 .sidebar__content {
   flex: 1;
   overflow-y: auto;
   padding: 12px;
 }
-
-/* ─── History panel ──────────────────────────────────────────────── */
 
 .history-panel {
   display: flex;
@@ -1757,14 +1506,12 @@ body.aegis-fullscreen {
   gap: 8px;
 }
 
-/* Search form — pill input layout */
 .history-panel__search {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-/* Visually hide the label (accessible) */
 .history-panel__search-label {
   position: absolute;
   width: 1px;
@@ -1774,7 +1521,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Search input — pill style */
 .history-panel__search input {
   flex: 1;
   padding: 6px 12px;
@@ -1795,7 +1541,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Search submit button */
 .history-panel__search button[type='submit'] {
   padding: 6px 10px;
   background: var(--bg-input);
@@ -1811,7 +1556,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Clear all button */
 .history-panel__clear {
   align-self: flex-start;
   padding: 4px 10px;
@@ -1827,7 +1571,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Empty state */
 .history-panel__empty {
   margin: 0;
   padding: 16px 0;
@@ -1836,7 +1579,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* Row list — reset */
 .history-panel__list {
   list-style: none;
   margin: 0;
@@ -1846,7 +1588,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .history-panel__row {
   display: flex;
   align-items: flex-start;
@@ -1863,7 +1604,6 @@ body.aegis-fullscreen {
   border-color: var(--glass-border);
 }
 
-/* Open button — fills most of the row width */
 .history-panel__open {
   flex: 1;
   display: flex;
@@ -1883,21 +1623,15 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Title */
 .history-panel__title {
   font-weight: 600;
   font-size: 14px;
   color: var(--fg);
-  /* Wrap long titles onto multiple lines instead of truncating; break very long
-     unbroken strings too so nothing is hidden. */
   white-space: normal;
   overflow-wrap: anywhere;
   max-width: 100%;
 }
 
-/* Meta line: host + relative time, replacing the old full-URL + locale-timestamp
-   pair. Same two-part layout, but the host is what identifies a site and
-   "12 min ago" is far scannable than "12/03/2026, 15:18:02". */
 .history-panel__meta,
 .saved-panel__meta,
 .downloads-panel__meta {
@@ -1927,7 +1661,6 @@ body.aegis-fullscreen {
   opacity: 0.85;
 }
 
-/* Group headers for the day buckets ("Today", "Yesterday", …). */
 .history-panel__groups {
   display: flex;
   flex-direction: column;
@@ -1952,8 +1685,6 @@ body.aegis-fullscreen {
   text-transform: uppercase;
 }
 
-/* Count + Clear-all row. The count is a polite live region, so it needs to sit
-   in normal flow (not absolutely positioned) to announce reliably. */
 .history-panel__toolbar {
   display: flex;
   align-items: center;
@@ -1989,7 +1720,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Remove (×) button */
 .history-panel__remove {
   display: inline-flex;
   align-items: center;
@@ -2011,22 +1741,18 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* ─── Saved panel ────────────────────────────────────────────────── */
-
 .saved-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-/* Search */
 .saved-panel__search {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-/* Visually hide the label (accessible) */
 .saved-panel__search-label {
   position: absolute;
   width: 1px;
@@ -2036,7 +1762,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Search input — pill style */
 .saved-panel__search input {
   flex: 1;
   padding: 6px 12px;
@@ -2057,7 +1782,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Manual add — toggle button */
 .saved-panel__add-toggle {
   display: inline-flex;
   align-items: center;
@@ -2081,7 +1805,6 @@ body.aegis-fullscreen {
   display: block;
 }
 
-/* Manual add — form */
 .saved-panel__add {
   display: flex;
   flex-direction: column;
@@ -2151,7 +1874,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Empty state */
 .saved-panel__empty {
   margin: 0;
   padding: 16px 0;
@@ -2160,7 +1882,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* No-match state (search returned nothing) */
 .saved-panel__nomatch {
   margin: 0;
   padding: 16px 0;
@@ -2169,7 +1890,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* Row list — reset */
 .saved-panel__list {
   list-style: none;
   margin: 0;
@@ -2179,7 +1899,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .saved-panel__row {
   display: flex;
   align-items: flex-start;
@@ -2196,7 +1915,6 @@ body.aegis-fullscreen {
   border-color: var(--glass-border);
 }
 
-/* Open button */
 .saved-panel__open {
   flex: 1;
   display: flex;
@@ -2216,19 +1934,15 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Title */
 .saved-panel__title {
   font-weight: 600;
   font-size: 14px;
   color: var(--fg);
-  /* Wrap long titles onto multiple lines instead of truncating; break very long
-     unbroken strings too so nothing is hidden. */
   white-space: normal;
   overflow-wrap: anywhere;
   max-width: 100%;
 }
 
-/* Remove (×) button */
 .saved-panel__remove {
   display: inline-flex;
   align-items: center;
@@ -2250,7 +1964,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Inline edit input — fills the row like the open button */
 .saved-panel__edit-input {
   flex: 1;
   padding: 4px 8px;
@@ -2269,7 +1982,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Edit (pencil) + Save (check) buttons — match the remove button footprint */
 .saved-panel__edit,
 .saved-panel__save {
   display: inline-flex;
@@ -2303,7 +2015,6 @@ body.aegis-fullscreen {
   display: block;
 }
 
-/* Per-item tag chips (display only) */
 .saved-panel__chips {
   display: flex;
   flex-wrap: wrap;
@@ -2321,7 +2032,6 @@ body.aegis-fullscreen {
   line-height: 1.5;
 }
 
-/* Inline editor: title input + tags + actions stacked across the full row */
 .saved-panel__editor {
   display: flex;
   flex-direction: column;
@@ -2335,7 +2045,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* The editor Save/Cancel are text buttons — override the icon-button footprint. */
 .saved-panel__edit-actions .saved-panel__save,
 .saved-panel__edit-actions .saved-panel__cancel {
   flex: 1;
@@ -2368,7 +2077,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Manage-tags disclosure (rename / delete across all saved items) */
 .saved-panel__manage {
   margin-top: 4px;
   border-top: 1px solid var(--border);
@@ -2410,8 +2118,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Tag selector — in-DOM chip buttons (native <select> popups don't render in
-   the transparent chrome WebContentsView; see TagFilter for the same pattern) */
 .saved-panel__manage-tags {
   display: flex;
   flex-wrap: wrap;
@@ -2466,15 +2172,12 @@ body.aegis-fullscreen {
   opacity: 0.5;
 }
 
-/* ─── Downloads panel ────────────────────────────────────────────── */
-
 .downloads-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-/* Clear all button */
 .downloads-panel__clear {
   align-self: flex-start;
   padding: 4px 10px;
@@ -2533,7 +2236,6 @@ body.aegis-fullscreen {
   color: var(--text-on-accent);
 }
 
-/* Empty state */
 .downloads-panel__empty {
   margin: 0;
   padding: 16px 0;
@@ -2546,7 +2248,6 @@ body.aegis-fullscreen {
   min-height: 140px;
 }
 
-/* Row list — reset */
 .downloads-panel__list {
   list-style: none;
   margin: 0;
@@ -2556,7 +2257,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .downloads-panel__row {
   display: flex;
   flex-direction: column;
@@ -2572,8 +2272,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Show all / Show less — the fold for long lists. Full width so it reads as a
-   list-level control rather than a per-row action. */
 .downloads-panel__show-all {
   margin-top: 8px;
   padding: 6px 10px;
@@ -2589,7 +2287,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Filename — primary label */
 .downloads-panel__filename {
   font-weight: 600;
   font-size: 14px;
@@ -2599,14 +2296,12 @@ body.aegis-fullscreen {
   text-overflow: ellipsis;
 }
 
-/* State badge */
 .downloads-panel__state {
   font-size: 12px;
   color: var(--fg-muted);
   text-transform: capitalize;
 }
 
-/* Progress bar track */
 .downloads-panel__progress {
   height: 4px;
   border-radius: var(--radius-pill);
@@ -2614,15 +2309,12 @@ body.aegis-fullscreen {
   overflow: hidden;
 }
 
-/* Progress fill — width set via inline style; must NOT override it */
 .downloads-panel__progress-fill {
   height: 100%;
   border-radius: var(--radius-pill);
   background: var(--accent-color);
-  /* width is set inline: style={{ width: `${pct}%` }} — do not set here */
 }
 
-/* Actions row */
 .downloads-panel__actions {
   display: flex;
   align-items: center;
@@ -2631,7 +2323,6 @@ body.aegis-fullscreen {
   margin-top: 4px;
 }
 
-/* Buttons inside the actions row (Open file, Show in folder, Cancel, ×) */
 .downloads-panel__actions button {
   padding: 3px 8px;
   background: transparent;
@@ -2646,16 +2337,12 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Destructive actions — Cancel and Remove use danger hover */
 .downloads-panel__cancel:hover:not(:disabled),
 .downloads-panel__remove:hover:not(:disabled) {
   border-color: var(--danger);
   color: var(--danger);
 }
 
-/* ─── Settings modal ─────────────────────────────────────────────── */
-
-/* Scrim — full-window fixed overlay; role="dialog" lives here */
 .settings-modal {
   position: fixed;
   inset: 0;
@@ -2669,12 +2356,7 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Content card — centered, constrained */
 .settings-modal__content {
-  /* Solid, not glass. The scrim hides the content webview, so there is nothing behind
-     the card to blur — a translucent panel just read as the same value as its own
-     backdrop. --bg-elevated is the palette's panel colour in both themes (#1a1a24 dark,
-     #ffffff light); the border + --shadow-3 carry the separation instead. */
   background: var(--bg-elevated);
   border: 1px solid var(--glass-border);
   border-radius: var(--r-lg);
@@ -2687,7 +2369,6 @@ body.aegis-fullscreen {
   overflow: hidden;
 }
 
-/* Header row: title + close button */
 .settings-modal__header {
   display: flex;
   align-items: center;
@@ -2697,7 +2378,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Modal title */
 .settings-modal__title {
   margin: 0;
   font-size: 18px;
@@ -2705,7 +2385,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Close icon button (×) — override base button */
 .settings-modal__close {
   display: inline-flex;
   align-items: center;
@@ -2728,8 +2407,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Body: tab bar above, panel below */
-/* Grouped left rail + panel. */
 .settings-modal__body {
   display: flex;
   flex-direction: row;
@@ -2737,7 +2414,6 @@ body.aegis-fullscreen {
   overflow: hidden;
 }
 
-/* Vertical, grouped tab rail. */
 .settings-modal__tabs {
   display: flex;
   flex-direction: column;
@@ -2879,7 +2555,6 @@ body.aegis-fullscreen {
   cursor: pointer;
 }
 
-/* Individual tab — full-width row with a left active indicator. */
 .settings-modal__tab {
   display: flex;
   flex-direction: column;
@@ -2944,7 +2619,6 @@ body.aegis-fullscreen {
   text-align: center;
 }
 
-/* Tab panel — scrollable content area */
 .settings-modal__panel {
   flex: 1;
   overflow-y: auto;
@@ -2952,8 +2626,6 @@ body.aegis-fullscreen {
   background: transparent;
 }
 
-/* On phones / very narrow windows the rail would eat the width — lay it back out as
-   a horizontal scrolling strip across the top. */
 .aegis-mobile .settings-modal__body,
 .aegis-narrow .settings-modal__body {
   flex-direction: column;
@@ -3001,9 +2673,6 @@ body.aegis-fullscreen {
   background: var(--glass-1);
 }
 
-/* ─── Downloads modal (toolbar download icon → full-window page) ──── */
-
-/* Scrim — full-window dim, centers the card (mirrors settings-modal) */
 .downloads-modal__scrim {
   position: fixed;
   inset: 0;
@@ -3015,7 +2684,6 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Content card — centered, constrained, internal scroll */
 .downloads-modal {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -3029,7 +2697,6 @@ body.aegis-fullscreen {
   overflow: hidden;
 }
 
-/* Header row: title + close button */
 .downloads-modal__header {
   display: flex;
   align-items: center;
@@ -3039,7 +2706,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Modal title */
 .downloads-modal__title {
   margin: 0;
   font-size: 19px;
@@ -3048,7 +2714,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Close icon button (×) */
 .downloads-modal__close {
   display: inline-flex;
   align-items: center;
@@ -3071,22 +2736,11 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Body — scrollable content area holding the downloads panel */
 .downloads-modal__body {
   flex: 1;
   overflow-y: auto;
   padding: 20px;
 }
-
-/* ─── Settings panel vocabulary (shared by every settings tab) ───
-   ONE definition of the panel / section / row / list / action shapes, so a settings
-   tab cannot join the modal unstyled. It exists because seven panels had NO rules of
-   their own at all — `.security-tab` and `.sync-tab` had zero, `.proxy-tab` three and
-   `.vault-tab` four — so their inputs fell back to the bare `input {}` base (no
-   padding, no width) and rendered as cramped label-over-tiny-input stacks, while the
-   nine tabs enumerated in the rules below looked correct. A panel root MUST carry
-   `settings-panel`; `platformContract.drift.test.ts` derives the list of panels from
-   `SettingsModal` and fails if one is missing it, so the class cannot quietly rot off. */
 
 .settings-panel {
   display: flex;
@@ -3094,8 +2748,6 @@ body.aegis-fullscreen {
   gap: 16px;
 }
 
-/* A titled block inside a panel. The border + surface is what makes a group of
-   controls read as one unit rather than a flat run of headings. */
 .settings-section {
   display: flex;
   flex-direction: column;
@@ -3113,8 +2765,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Label + control. `--inline` puts them side by side (used for a host input + its Add
-   button); the default stacks them, which is what the ~520px panel can hold cleanly. */
 .settings-row {
   display: flex;
   flex-direction: column;
@@ -3133,9 +2783,6 @@ body.aegis-fullscreen {
   min-width: 0;
 }
 
-/* Two fields that are one value: a proxy host with no port is not an address. The port
-   column is sized to its content (a 5-digit number) and stops growing there, so the
-   host keeps the rest of the row instead of the two inputs being 50/50. */
 .settings-row--split {
   flex-direction: row;
   align-items: flex-end;
@@ -3160,8 +2807,6 @@ body.aegis-fullscreen {
   min-width: 0;
 }
 
-/* The panel's affirmative action. One per panel, so "which button commits this" is
-   answerable without reading the labels. */
 .settings-btn--primary {
   background: var(--accent-color);
   color: var(--text-on-accent);
@@ -3179,14 +2824,11 @@ body.aegis-fullscreen {
   line-height: 1.4;
 }
 
-/* A checkbox row: the control leads, the label explains it. */
 .settings-row input[type='checkbox'] {
   width: auto;
   align-self: flex-start;
 }
 
-/* Explanatory prose. Deliberately muted and small — the panels carry a lot of honest
-   limitation copy, and at body size it reads as content the user has to act on. */
 .settings-hint {
   margin: 0;
   color: var(--fg-muted);
@@ -3198,8 +2840,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* A bordered list of host rows (HTTP exceptions, WebRTC exemptions, the fingerprint
-   allowlist, vault records). Each row is `main` + actions, actions pinned right. */
 .settings-list {
   list-style: none;
   margin: 0;
@@ -3230,8 +2870,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* A row of buttons. `--end` right-aligns it; `--split` justifies between the first
-   and the rest, which is what a "primary action + quiet actions" row wants. */
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3246,13 +2884,6 @@ body.aegis-fullscreen {
   justify-content: space-between;
 }
 
-/* Buttons inside a settings panel get real padding. The global `button` rule sets a
-   border and a radius but no padding, so an unstyled control was ~24px tall. */
-/* Alerts inside a settings panel. `__error` is a refusal the user must see, `__warning`
-   is a degraded-but-working state, so they are tinted rather than merely coloured —
-   these were class names in the markup with NO rule at all, which is why the vault's
-   "N passwords could not be decrypted" and the sync panel's rejected-record alert both
-   rendered as unstyled body text indistinguishable from the prose around them. */
 .settings-panel [role='alert'] {
   margin: 0;
   padding: 9px 12px;
@@ -3268,9 +2899,6 @@ body.aegis-fullscreen {
   border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
-/* The recovery phrase: the single most sensitive string in the app. It is a code block
-   so the 24 words stay legible as words, and it wraps — the phrase is one unbroken
-   string from the core, so it must not overflow the panel. */
 .sync-tab__phrase-words {
   display: block;
   padding: 12px;
@@ -3284,8 +2912,6 @@ body.aegis-fullscreen {
   overflow-wrap: anywhere;
 }
 
-/* The add-entry disclosure. Styled as a section header the user can open, not a bare
-   browser triangle. */
 .vault-tab__add > summary {
   cursor: pointer;
   font-size: var(--font-size-3);
@@ -3319,8 +2945,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* A danger zone: the destructive controls of a panel, separated from the rest so
-   "Disable sync and forget the keys" cannot be mistaken for an ordinary action. */
 .settings-section--danger {
   border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
 }
@@ -3329,9 +2953,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* ─── Settings tab: shared form controls ─────────────────────────── */
-
-/* Generic label inside any settings tab */
 .appearance-tab label,
 .search-tab label,
 .home-tab label,
@@ -3351,7 +2972,6 @@ body.aegis-fullscreen {
   font-size: 14px;
 }
 
-/* Generic text/URL inputs inside settings tabs (non-color, non-radio, non-checkbox) */
 .appearance-tab input[type='text'],
 .search-tab input[type='text'],
 .home-tab input[type='text'],
@@ -3395,22 +3015,18 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* ─── Appearance tab ─────────────────────────────────────────────── */
-
 .appearance-tab {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Field group: label + input (+ optional button) stacked vertically */
 .appearance-tab__field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-/* Save button inside the site-name field group */
 .appearance-tab__field button {
   align-self: flex-start;
   padding: 7px 16px;
@@ -3428,7 +3044,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Keep the color swatch natural; just ensure it fits the layout */
 .appearance-tab input[type='color'] {
   width: 40px;
   height: 32px;
@@ -3439,7 +3054,6 @@ body.aegis-fullscreen {
   cursor: pointer;
 }
 
-/* Theme segmented radio group (System / Dark / Light) */
 .appearance-tab__theme {
   border: none;
   margin: 0;
@@ -3465,7 +3079,6 @@ body.aegis-fullscreen {
   display: inline-flex;
 }
 
-/* Hide the native radio dot; the whole segment is the affordance. */
 .appearance-tab__segment input[type='radio'] {
   position: absolute;
   width: 1px;
@@ -3498,8 +3111,6 @@ body.aegis-fullscreen {
   outline: 2px solid var(--accent-color);
   outline-offset: -2px;
 }
-
-/* ─── Tabs tab ───────────────────────────────────────────────────── */
 
 .tabs-tab {
   display: flex;
@@ -3535,15 +3146,12 @@ body.aegis-fullscreen {
   line-height: 1.5;
 }
 
-/* ─── Search tab ─────────────────────────────────────────────────── */
-
 .search-tab {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Engine list — reset */
 .search-tab__list {
   list-style: none;
   margin: 0;
@@ -3553,7 +3161,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Engine row card */
 .search-tab__row {
   display: flex;
   align-items: center;
@@ -3569,7 +3176,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Default radio + engine name label */
 .search-tab__default {
   display: inline-flex;
   align-items: center;
@@ -3579,14 +3185,12 @@ body.aegis-fullscreen {
   cursor: pointer;
 }
 
-/* Engine name */
 .search-tab__name {
   font-weight: 600;
   color: var(--fg);
   font-size: 14px;
 }
 
-/* Template URL — muted, truncated */
 .search-tab__template {
   flex: 1;
   font-size: 12px;
@@ -3597,7 +3201,6 @@ body.aegis-fullscreen {
   min-width: 0;
 }
 
-/* Remove button — danger on hover */
 .search-tab__row button {
   padding: 4px 10px;
   background: transparent;
@@ -3613,7 +3216,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Add engine group */
 .search-tab__add {
   display: flex;
   align-items: center;
@@ -3637,7 +3239,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Add engine button — accent filled */
 .search-tab__add button {
   padding: 8px 16px;
   background: var(--accent-color);
@@ -3656,15 +3257,12 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* ─── Home tab ───────────────────────────────────────────────────── */
-
 .home-tab {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-/* Save button */
 .home-tab button {
   align-self: flex-start;
   padding: 7px 16px;
@@ -3682,22 +3280,18 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* ─── Filter lists tab ───────────────────────────────────────────── */
-
 .filter-lists-tab {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Actions bar (Update all button) */
 .filter-lists-tab__actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-/* "Update all" — accent filled */
 .filter-lists-tab__actions button {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -3714,7 +3308,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* List — reset */
 .filter-lists-tab__list {
   list-style: none;
   margin: 0;
@@ -3724,7 +3317,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .filter-lists-tab__row {
   display: flex;
   align-items: center;
@@ -3740,7 +3332,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* List ID label */
 .filter-lists-tab__id {
   font-weight: 600;
   font-size: 14px;
@@ -3748,7 +3339,6 @@ body.aegis-fullscreen {
   flex: 0 0 auto;
 }
 
-/* URL — muted, truncated, grows to fill space */
 .filter-lists-tab__url {
   flex: 1;
   font-size: 12px;
@@ -3759,7 +3349,6 @@ body.aegis-fullscreen {
   min-width: 0;
 }
 
-/* "Built-in" badge — shown in place of Remove for the seeded default lists */
 .filter-lists-tab__builtin {
   flex: 0 0 auto;
   padding: 3px 8px;
@@ -3770,7 +3359,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Toggle switch button (On/Off) */
 .filter-lists-tab__row button[role='switch'] {
   padding: 3px 8px;
   border-radius: var(--radius-pill);
@@ -3798,7 +3386,6 @@ body.aegis-fullscreen {
   color: var(--text-on-accent);
 }
 
-/* Remove button inside row */
 .filter-lists-tab__row button:not([role='switch']) {
   padding: 4px 10px;
   background: transparent;
@@ -3814,7 +3401,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Add list group */
 .filter-lists-tab__add {
   display: flex;
   align-items: center;
@@ -3836,7 +3422,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Add list button — accent filled */
 .filter-lists-tab__add button {
   padding: 8px 16px;
   background: var(--accent-color);
@@ -3855,7 +3440,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Update results list — small muted summary */
 .filter-lists-tab__results {
   list-style: none;
   margin: 0;
@@ -3870,15 +3454,12 @@ body.aegis-fullscreen {
   color: var(--fg-muted);
 }
 
-/* ─── My Filters tab ─────────────────────────────────────────────── */
-
 .my-filters-tab {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-/* Textarea — monospace, dark bg */
 .my-filters-tab__textarea {
   width: 100%;
   background: var(--bg-input);
@@ -3897,7 +3478,6 @@ body.aegis-fullscreen {
   outline: none;
 }
 
-/* Footer: rule count + save button */
 .my-filters-tab__footer {
   display: flex;
   align-items: center;
@@ -3905,13 +3485,11 @@ body.aegis-fullscreen {
   gap: 8px;
 }
 
-/* Rule count label */
 .my-filters-tab__count {
   font-size: 12px;
   color: var(--fg-muted);
 }
 
-/* Save button — accent filled */
 .my-filters-tab__footer button {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -3928,22 +3506,18 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* ─── Allowlist tab ──────────────────────────────────────────────── */
-
 .allowlist-tab {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Actions bar */
 .allowlist-tab__actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-/* Clear all button — bordered, danger on hover */
 .allowlist-tab__actions button {
   padding: 6px 14px;
   background: transparent;
@@ -3958,7 +3532,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Empty state */
 .allowlist-tab__empty {
   margin: 0;
   padding: 16px 0;
@@ -3967,7 +3540,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* List — reset */
 .allowlist-tab__list {
   list-style: none;
   margin: 0;
@@ -3977,7 +3549,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .allowlist-tab__row {
   display: flex;
   align-items: center;
@@ -3993,7 +3564,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Host label — fills space */
 .allowlist-tab__host {
   flex: 1;
   font-size: 14px;
@@ -4001,7 +3571,6 @@ body.aegis-fullscreen {
   word-break: break-all;
 }
 
-/* Remove button — danger on hover */
 .allowlist-tab__row button {
   padding: 4px 10px;
   background: transparent;
@@ -4017,15 +3586,12 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* ─── Downloads tab ──────────────────────────────────────────────── */
-
 .downloads-tab {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-/* Actions row */
 .downloads-tab__actions {
   display: flex;
   align-items: center;
@@ -4033,7 +3599,6 @@ body.aegis-fullscreen {
   flex-wrap: wrap;
 }
 
-/* Save download folder — accent filled */
 .downloads-tab__actions button:first-child {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -4050,7 +3615,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Use default — bordered */
 .downloads-tab__actions button:not(:first-child) {
   padding: 7px 14px;
   background: transparent;
@@ -4065,7 +3629,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Hint — muted informational text */
 .downloads-tab__hint {
   margin: 0;
   font-size: 12px;
@@ -4073,22 +3636,18 @@ body.aegis-fullscreen {
   font-style: italic;
 }
 
-/* ─── Site permissions tab ───────────────────────────────────────── */
-
 .site-permissions-tab {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Actions bar */
 .site-permissions-tab__actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-/* Clear all — bordered, danger on hover */
 .site-permissions-tab__actions button {
   padding: 6px 14px;
   background: transparent;
@@ -4103,7 +3662,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Empty state */
 .site-permissions-tab__empty {
   margin: 0;
   padding: 16px 0;
@@ -4112,7 +3670,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* List — reset */
 .site-permissions-tab__list {
   list-style: none;
   margin: 0;
@@ -4122,7 +3679,6 @@ body.aegis-fullscreen {
   gap: 6px;
 }
 
-/* Card row */
 .site-permissions-tab__row {
   display: flex;
   align-items: center;
@@ -4139,7 +3695,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Origin (domain) */
 .site-permissions-tab__origin {
   font-weight: 600;
   font-size: 14px;
@@ -4149,14 +3704,12 @@ body.aegis-fullscreen {
   word-break: break-all;
 }
 
-/* Permission type */
 .site-permissions-tab__permission {
   font-size: 12px;
   color: var(--fg-muted);
   flex-shrink: 0;
 }
 
-/* Decision (allow/block) */
 .site-permissions-tab__decision {
   font-size: 12px;
   color: var(--fg-muted);
@@ -4164,7 +3717,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Revoke button — danger on hover */
 .site-permissions-tab__row button {
   padding: 4px 10px;
   background: transparent;
@@ -4180,15 +3732,12 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* ─── Data tab ───────────────────────────────────────────────────── */
-
 .data-tab {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 
-/* Export section */
 .data-tab__export button {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -4205,7 +3754,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Import mode fieldset — borderless, spaced */
 .data-tab__mode {
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -4230,7 +3778,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Import button — accent filled */
 .data-tab__import button {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -4247,11 +3794,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Paste-to-import field + hints — in-app, dark (replaces the native file picker,
-   which rendered in the OS's light theme). */
-/* Pick-a-file row. Deliberately OUTLINED rather than accent-filled: Export and
-   Import are the two actions that matter, and a third accent button in the same
-   panel would flatten that. The real <input> is .sr-only behind this button. */
 .data-tab__pick {
   display: flex;
   flex-direction: column;
@@ -4311,9 +3853,6 @@ body.aegis-fullscreen {
   color: var(--fg-muted);
 }
 
-/* ─── Favorites Manager modal ────────────────────────────────────── */
-
-/* Outer scrim — full-viewport backdrop that centers the card */
 .favorites-manager__scrim {
   position: fixed;
   inset: 0;
@@ -4325,7 +3864,6 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Dialog card — normal flex child of the scrim */
 .favorites-manager {
   max-width: var(--modal-w);
   max-height: 80vh;
@@ -4341,7 +3879,6 @@ body.aegis-fullscreen {
   box-shadow: var(--shadow-modal);
 }
 
-/* Header row: title + close button */
 .favorites-manager__header {
   display: flex;
   align-items: center;
@@ -4351,7 +3888,6 @@ body.aegis-fullscreen {
   flex-shrink: 0;
 }
 
-/* Modal title */
 .favorites-manager__title {
   margin: 0;
   font-size: 18px;
@@ -4359,7 +3895,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Close button inside header */
 .favorites-manager__header > button {
   display: inline-flex;
   align-items: center;
@@ -4378,7 +3913,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Favorites list — reset */
 .favorites-manager__list {
   list-style: none;
   margin: 0;
@@ -4388,7 +3922,6 @@ body.aegis-fullscreen {
   gap: 8px;
 }
 
-/* Individual favorite row — card row */
 .favorites-manager__row {
   display: flex;
   align-items: center;
@@ -4405,7 +3938,6 @@ body.aegis-fullscreen {
   border-color: var(--accent-color);
 }
 
-/* Favorite name label in the row */
 .favorites-manager__row-name {
   font-weight: 600;
   font-size: 14px;
@@ -4414,7 +3946,6 @@ body.aegis-fullscreen {
   white-space: nowrap;
 }
 
-/* Inputs inside a row — inherit the global input style, constrained */
 .favorites-manager__row input[type='text'] {
   flex: 1;
   min-width: 80px;
@@ -4422,7 +3953,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* Save button — accent filled */
 .favorites-manager__row button[aria-label*='Save'] {
   padding: 5px 12px;
   background: var(--accent-color);
@@ -4440,7 +3970,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Remove button — danger */
 .favorites-manager__row button[aria-label^='Remove favorite'] {
   padding: 5px 12px;
   background: transparent;
@@ -4456,7 +3985,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Add favorite section */
 .favorites-manager__add {
   display: flex;
   align-items: center;
@@ -4473,7 +4001,6 @@ body.aegis-fullscreen {
   font-size: 13px;
 }
 
-/* Add favorite submit button — accent filled */
 .favorites-manager__add > button {
   padding: 7px 16px;
   background: var(--accent-color);
@@ -4492,9 +4019,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* ─── Permission prompt dialog ───────────────────────────────────── */
-
-/* Outer scrim — full-viewport backdrop that centers the card */
 .permission-prompt__scrim {
   position: fixed;
   inset: 0;
@@ -4506,7 +4030,6 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Dialog card — normal flex child of the scrim */
 .permission-prompt {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -4578,9 +4101,6 @@ body.aegis-fullscreen {
   filter: brightness(1.12);
 }
 
-/* ─── Confirm dialog ─────────────────────────────────────────────── */
-
-/* Outer scrim — full-viewport backdrop that centers the card */
 .confirm-dialog__scrim {
   position: fixed;
   inset: 0;
@@ -4592,7 +4112,6 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Dialog card — normal flex child of the scrim */
 .confirm-dialog {
   background: var(--bg-elevated);
   border-radius: var(--r-lg);
@@ -4606,7 +4125,6 @@ body.aegis-fullscreen {
   padding: 24px;
 }
 
-/* Message text */
 .confirm-dialog__message {
   margin: 0;
   font-size: 14px;
@@ -4614,7 +4132,6 @@ body.aegis-fullscreen {
   line-height: 1.5;
 }
 
-/* Actions row — OK + Cancel */
 .confirm-dialog__actions {
   display: flex;
   align-items: center;
@@ -4622,7 +4139,6 @@ body.aegis-fullscreen {
   justify-content: flex-end;
 }
 
-/* OK — accent filled (primary action) */
 .confirm-dialog__actions button:first-child {
   padding: 8px 18px;
   background: var(--accent-gradient);
@@ -4639,7 +4155,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Cancel — bordered */
 .confirm-dialog__actions button:last-child {
   padding: 8px 18px;
   background: var(--glass-1);
@@ -4654,8 +4169,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* Destructive confirm (delete password, disable sync, clear list, …) — the OK
-   button turns danger-coloured so it doesn't look like a benign accent action. */
 .confirm-dialog__actions button:first-child.confirm-dialog__confirm--danger {
   background: var(--danger);
   color: var(--on-accent);
@@ -4663,9 +4176,6 @@ body.aegis-fullscreen {
   transition: all var(--duration) var(--ease);
 }
 
-/* ─── UX-audit additions ─────────────────────────────────────────── */
-
-/* Inline add/validation errors (mirror .saved-panel__add-error). */
 .search-tab__add-error,
 .filter-lists-tab__add-error,
 .favorites-manager__add-error,
@@ -4675,19 +4185,10 @@ body.aegis-fullscreen {
   margin-top: 4px;
 }
 
-/* The Proxy panel's "unsaved changes" / test-result / platform hints used to carry
-   `.proxy-tab__dirty`, `.proxy-tab__status-row` and `.proxy-tab__reload`. All three were
-   removed when the panel moved to the shared vocabulary (`.settings-hint`,
-   `.settings-row--between`, `.settings-btn--quiet`) — keeping the rules would have left
-   three selectors matching nothing, which is how a later edit "restores" a class the
-   markup no longer has. */
-
-/* Failed/cancelled download state label. */
 .downloads-panel__state--error {
   color: var(--danger);
 }
 
-/* Ad-block shield "Reload to apply" affordance in the popover. */
 .adblock-shield__reload-row {
   display: flex;
   align-items: center;
@@ -4736,7 +4237,6 @@ body.aegis-fullscreen {
   color: var(--fg-muted);
 }
 
-/* ─── First-run onboarding ───────────────────────────────────────── */
 .onboarding {
   position: fixed;
   inset: 0;
@@ -4852,7 +4352,6 @@ body.aegis-fullscreen {
   cursor: pointer;
 }
 
-/* ─── Command palette ───────────────────────────────────────────── */
 .command-palette__scrim {
   position: fixed;
   inset: 0;
@@ -4978,9 +4477,6 @@ body.aegis-fullscreen {
   padding: 0 1px;
 }
 
-/* ─── Error overlay ──────────────────────────────────────────────── */
-
-/* Outer .error-overlay acts as the full-screen scrim */
 .error-overlay {
   position: fixed;
   inset: 0;
@@ -4992,7 +4488,6 @@ body.aegis-fullscreen {
   animation: scrim-fade-in 0.2s ease;
 }
 
-/* Inner card — centered */
 .error-overlay__panel {
   background: var(--bg-elevated);
   border-radius: var(--r-lg);
@@ -5017,7 +4512,6 @@ body.aegis-fullscreen {
   text-transform: uppercase;
 }
 
-/* Prominent heading */
 .error-overlay__heading {
   margin: 0;
   font-size: 22px;
@@ -5025,7 +4519,6 @@ body.aegis-fullscreen {
   color: var(--danger);
 }
 
-/* Body text */
 .error-overlay__body {
   margin: 0;
   font-size: var(--fs-5);
@@ -5033,7 +4526,6 @@ body.aegis-fullscreen {
   line-height: 1.6;
 }
 
-/* Technical detail — mono, muted */
 .error-overlay__details {
   border: 1px solid var(--border);
   border-radius: var(--radius-3);
@@ -5059,7 +4551,6 @@ body.aegis-fullscreen {
   word-break: break-all;
 }
 
-/* Actions — Retry + Home */
 .error-overlay__actions {
   display: flex;
   align-items: center;
@@ -5067,7 +4558,6 @@ body.aegis-fullscreen {
   margin-top: 4px;
 }
 
-/* Retry / primary — accent filled */
 .error-overlay__actions button:first-child {
   padding: 9px 20px;
   background: var(--accent-gradient);
@@ -5084,7 +4574,6 @@ body.aegis-fullscreen {
   border-color: transparent;
 }
 
-/* Home / copy — bordered secondary */
 .error-overlay__actions button:not(:first-child) {
   padding: 9px 20px;
   background: transparent;
@@ -5104,9 +4593,6 @@ body.aegis-fullscreen {
   margin-left: auto;
 }
 
-/* ─── Toaster ────────────────────────────────────────────────────── */
-
-/* Container — fixed bottom-right */
 .toaster {
   position: fixed;
   bottom: 16px;
@@ -5118,7 +4604,6 @@ body.aegis-fullscreen {
   pointer-events: none;
 }
 
-/* ── Find-in-page bar ───────────────────────────────────────────────────── */
 .find-bar {
   display: flex;
   align-items: center;
@@ -5189,7 +4674,6 @@ body.aegis-fullscreen {
   background: var(--bg-input);
 }
 
-/* Individual toast item */
 .toast {
   pointer-events: auto;
   display: flex;
@@ -5204,12 +4688,9 @@ body.aegis-fullscreen {
   color: var(--fg);
   max-width: 320px;
   animation: toast-in 0.2s ease;
-  /* Left accent border — color overridden per type below */
   border-left: 3px solid var(--accent-color);
 }
 
-/* Toast type variants — Toaster.tsx renders className={`toast toast--${t.kind}`}
-   where kind is 'success' | 'error' | 'info' (from ToastItem in toast.ts) */
 .toast--success {
   border-left-color: var(--success);
 }
@@ -5222,8 +4703,6 @@ body.aegis-fullscreen {
   border-left-color: var(--accent-color);
 }
 
-/* Toast with an action button (e.g. "Open anyway" on a blocked redirect) lays
-   its message + button out on one row; the button matches the toast accent. */
 .toast:has(.toast__action) {
   display: flex;
   align-items: center;
@@ -5267,9 +4746,6 @@ body.aegis-fullscreen {
   color: var(--fg);
 }
 
-/* ─── Loading indicator ──────────────────────────────────────────── */
-
-/* Subtle inline ellipsis spinner in NavControls */
 .loading-indicator {
   color: var(--fg-muted);
   font-size: 13px;
@@ -5278,28 +4754,14 @@ body.aegis-fullscreen {
   user-select: none;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   TASK 4: Depth · Transitions · Focus · Type hierarchy
-   ═══════════════════════════════════════════════════════════════════ */
-
-/* ─── Depth: toolbar elevation ───────────────────────────────────── */
-
-/* Give the toolbar a perceptible lift above the page content without
-   changing its height or layout — z-index is already established
-   elsewhere, this purely adds visual depth. */
 .toolbar {
   box-shadow:
     0 1px 0 var(--glass-border),
     0 4px 12px rgba(0, 0, 0, 0.28);
-  /* Elevate above the favorites bar so shadow renders on top of it */
   position: relative;
   z-index: 100;
 }
 
-/* ─── Depth: list/setting row hover bg lift ──────────────────────── */
-
-/* In addition to the accent border already on :hover, lift the bg
-   slightly so the row pops without flashing. */
 .history-panel__row:hover,
 .saved-panel__row:hover,
 .downloads-panel__row:hover,
@@ -5311,10 +4773,6 @@ body.aegis-fullscreen {
   background: color-mix(in srgb, var(--bg-input) 80%, var(--accent-color) 4%);
 }
 
-/* ─── Transitions: interactive elements ──────────────────────────── */
-
-/* Applies a fast, consistent transition to all interactive elements
-   so hover/focus changes animate smoothly rather than snapping. */
 button,
 input,
 select,
@@ -5340,17 +4798,10 @@ textarea,
     transform 0.05s ease;
 }
 
-/* Active press-down feedback on buttons (not on inputs/textarea) */
 button:active:not(:disabled) {
   transform: translateY(1px);
 }
 
-/* ─── Focus: refined outline + soft glow ring ────────────────────── */
-
-/* Replace the bare outline with a 2px stroke + a soft accent ring.
-   outline-offset keeps the ring outside the element border so it never
-   clips — containers may clip it if overflow:hidden, but the outline
-   itself still shows (per CSS spec). */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -5360,8 +4811,6 @@ a:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 30%, transparent);
 }
 
-/* Pill address bar gets the same glow (its focus rule suppresses outline
-   and fires outline:none — keep that, apply only the glow ring). */
 .address-bar input:focus,
 .address-bar input:focus-visible {
   border-color: var(--accent-color);
@@ -5369,7 +4818,6 @@ a:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 
-/* Settings/history search inputs: same treatment, no duplicate outline */
 .appearance-tab input[type='text']:focus,
 .search-tab input[type='text']:focus,
 .home-tab input[type='text']:focus,
@@ -5389,15 +4837,11 @@ a:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 
-/* Tag-input focus-within glow */
 .tag-input:focus-within {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 28%, transparent);
 }
 
-/* ─── Type hierarchy refinements ─────────────────────────────────── */
-
-/* Modal / dialog / section titles: slightly larger, tighter tracking */
 .settings-modal__title,
 .favorites-manager__title {
   font-size: 19px;
@@ -5405,14 +4849,12 @@ a:focus-visible {
   letter-spacing: -0.01em;
 }
 
-/* Body-copy line heights for readability */
 .permission-prompt__message,
 .confirm-dialog__message,
 .error-overlay__body {
   line-height: 1.5;
 }
 
-/* Secondary / muted labels consistent at --fg-muted */
 .downloads-tab__hint,
 .adblock-shield__hint,
 .my-filters-tab__count,
@@ -5420,20 +4862,10 @@ a:focus-visible {
   color: var(--fg-muted);
 }
 
-/* Error overlay body already 1.6 — nudge the heading tracking */
 .error-overlay__heading {
   letter-spacing: -0.015em;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   TASK 5: Polished empty states + accent flair
-   ═══════════════════════════════════════════════════════════════════ */
-
-/* ─── Empty states: sidebar panels ──────────────────────────────── */
-
-/* Shared layout for all three panel empty states.
-   Override the earlier per-panel __empty rules (those set margin/padding
-   on the <p> element; now it's a <div>, so these take effect cleanly). */
 .history-panel__empty,
 .saved-panel__empty,
 .downloads-panel__empty {
@@ -5444,18 +4876,15 @@ a:focus-visible {
   padding: 32px 16px;
   color: var(--fg-muted);
   text-align: center;
-  /* Reset margin from the old <p> rule */
   margin: 0;
 }
 
-/* Large icon: muted opacity so it reads as decorative, not functional */
 .history-panel__empty svg,
 .saved-panel__empty svg,
 .downloads-panel__empty svg {
   opacity: 0.5;
 }
 
-/* Hint line: smaller, slightly more transparent */
 .history-panel__empty-hint,
 .saved-panel__empty-hint,
 .downloads-panel__empty-hint {
@@ -5463,12 +4892,6 @@ a:focus-visible {
   opacity: 0.8;
 }
 
-/* ─── Accent flair: gradient on primary/accent-filled buttons ────── */
-
-/* All buttons that currently use background:var(--accent-color) as their
-   base fill get a subtle top-to-bottom gradient (slightly lighter at top,
-   full accent at bottom) plus a soft accent glow on hover.
-   This replaces the flat fill without changing any dimensions or layout. */
 .appearance-tab__field button,
 .search-tab__add button,
 .home-tab button,
@@ -5489,9 +4912,6 @@ a:focus-visible {
   border: none;
 }
 
-/* Soft accent box-shadow glow on hover — replaces the flat brightness filter
-   with something that feels more physical. Keep the filter for colour accuracy
-   and add the shadow on top. */
 .appearance-tab__field button:hover:not(:disabled),
 .search-tab__add button:hover:not(:disabled),
 .home-tab button:hover:not(:disabled),
@@ -5507,26 +4927,15 @@ a:focus-visible {
   box-shadow: 0 2px 10px color-mix(in srgb, var(--accent-color) 35%, transparent);
 }
 
-/* ─── Active tab: crisp 2px accent underline, full-fg label ─────── */
-
-/* Sidebar active tab — already styled in the glass pill block above */
-/* (active state handled by .sidebar__tab[aria-selected='true'] at line ~1343) */
-
-/* Settings modal active tab — left accent on the vertical rail (the mobile/narrow
-   overrides flip this to a bottom underline when the rail is horizontal). */
 .settings-modal__tab[aria-selected='true'] {
   color: var(--accent);
   background: var(--glass-1);
   border-left: 2px solid var(--accent);
 }
 
-/* ─── HTTPS-failed interstitial overlay ─────────────────────────── */
-
 .interstitial {
   position: fixed;
   inset: 0;
-  /* Above the toast layer (--z-toast) so nothing routine paints over a security
-     warning. */
   z-index: var(--z-interstitial);
   display: flex;
   align-items: center;
@@ -5560,7 +4969,6 @@ a:focus-visible {
   align-items: center;
   gap: 12px;
 }
-/* "Go back" is the recommended action → primary accent treatment. */
 .interstitial__back {
   background: var(--accent-gradient);
   color: var(--on-accent);
@@ -5572,7 +4980,6 @@ a:focus-visible {
   cursor: pointer;
   transition: all var(--duration) var(--ease);
 }
-/* "Continue anyway" is the dangerous action → visually subordinate (quiet outline). */
 .interstitial__continue {
   background: var(--glass-1);
   color: var(--fg);
@@ -5597,13 +5004,10 @@ a:focus-visible {
   color: var(--danger);
 }
 
-/* ===== Mobile (Android) chrome — the MobileApp shell ===== */
-/* The URL field only: a bare `input` also matched the shield panel's checkboxes, which render
-   inside the address bar, and made them 44px tall. */
 .aegis-mobile .address-bar input[type='text'] {
   font-size: var(--font-size-5);
   height: 44px;
-} /* 16px avoids focus-zoom; 44px is the min touch height */
+}
 
 .aegis-mobile .address-bar__status-label,
 .aegis-mobile .address-bar__hint,
@@ -5615,9 +5019,6 @@ a:focus-visible {
   margin-left: 10px;
 }
 
-/* --aegis-inset-top/bottom are pushed from MainActivity.kt (the real status/nav bar
-   insets). On Android WebView env(safe-area-inset-*) is only the display cutout, so it
-   can't clear the system bars — the vars do; env() stays as a desktop/browser fallback. */
 .mobile-topbar {
   position: fixed;
   top: 0;
@@ -5633,20 +5034,6 @@ a:focus-visible {
     calc(8px + var(--aegis-inset-left, env(safe-area-inset-left)));
 }
 
-/* Find-in-page on mobile needs the same treatment as `.mobile-favourites` below.
-   `.mobile-topbar` is `position: fixed`, so it is OUT OF FLOW: the find bar, which
-   follows it in the DOM and is `position: static`, laid out at y=0 — inside the
-   topbar's own 48px band, under its opaque glass, blurred by its backdrop-filter and
-   receiving no pointer events, while FindBar focuses the input on mount so the soft
-   keyboard opens onto an invisible field. On desktop none of this shows: the desktop
-   topbar is in flow, so `.find-bar` lands below it on its own. Hence the mobile-only
-   scope (`aegis-mobile` is set on <html> by ipcClient for the Android shell).
-
-   z-index 10 beats `.mobile-favourites`' 9 — the two share this band, and equal
-   z-index would let the later-in-DOM favourites paint over the find bar. It matches
-   `.mobile-topbar` / `.mobile-bottombar`, whose bands do not overlap this one, so the
-   shared value is not a conflict. 48px is MOBILE_ADDRESS_H (lib/layout.ts:31), the
-   same constant `.mobile-favourites` and `.mobile-sheet` already spell out here. */
 .aegis-mobile .find-bar {
   position: fixed;
   left: 0;
@@ -5700,7 +5087,6 @@ a:focus-visible {
   border-bottom: 1px solid var(--glass-border);
   overflow-x: auto;
   scrollbar-width: none;
-  /* Fade the right edge to hint the strip scrolls horizontally. */
   mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
@@ -5724,13 +5110,6 @@ a:focus-visible {
   background: var(--glass-2);
 }
 
-/* Touch targets. The visual box stays 28px because MOBILE_FAV_H (36dp) is
-   contractually locked to the content-WebView margins in MainActivity.kt — grow
-   the chips and the native content area no longer lines up. So on touch
-   pointers the *hit* area is grown instead, with an overlay pseudo-element that
-   contributes nothing to layout. The pseudo-element is 44px tall (the floor the
-   rest of the mobile chrome holds) and keeps the element's own width, so
-   neighbouring chips' targets never overlap. */
 @media (pointer: coarse) {
   .mobile-favourites__chip,
   .mobile-favourites__add {
@@ -5774,8 +5153,8 @@ a:focus-visible {
   right: 0;
   bottom: 0;
   z-index: 10;
-  height: 56px; /* must match MOBILE_BOTTOMBAR_H in layout.ts and MainActivity.kt bottomMargin */
-  box-sizing: content-box; /* the nav-inset padding extends the bar UP, not inward (global reset is border-box) */
+  height: 56px;
+  box-sizing: content-box;
   display: flex;
   align-items: center;
   justify-content: space-around;
@@ -5823,10 +5202,7 @@ a:focus-visible {
   position: fixed;
   left: 0;
   right: 0;
-  /* Start below the chrome: address bar (48px) + favourites (36px) + top safe area.
-     Matches MOBILE_ADDRESS_H + MOBILE_FAV_H in layout.ts. */
   top: calc(48px + 36px + var(--aegis-inset-top, env(safe-area-inset-top)));
-  /* Stop above the bottom bar so its buttons stay tappable. */
   bottom: calc(56px + var(--aegis-inset-bottom, env(safe-area-inset-bottom)));
   z-index: 50;
   display: flex;
@@ -5949,8 +5325,6 @@ a:focus-visible {
   gap: 4px;
 }
 
-/* Reused desktop modals go full-screen on mobile. */
-/* SettingsModal: root=.settings-modal (scrim+centering), content card=.settings-modal__content */
 .aegis-mobile .settings-modal {
   inset: 0;
 }
@@ -5965,7 +5339,6 @@ a:focus-visible {
     var(--aegis-inset-bottom, env(safe-area-inset-bottom))
     var(--aegis-inset-left, env(safe-area-inset-left));
 }
-/* FavoritesManager: outer scrim=.favorites-manager__scrim, dialog card=.favorites-manager */
 .aegis-mobile .favorites-manager__scrim {
   inset: 0;
 }
@@ -5980,7 +5353,6 @@ a:focus-visible {
     var(--aegis-inset-bottom, env(safe-area-inset-bottom))
     var(--aegis-inset-left, env(safe-area-inset-left));
 }
-/* DownloadsModal: outer scrim=.downloads-modal__scrim, dialog card=.downloads-modal */
 .aegis-mobile .downloads-modal__scrim {
   inset: 0;
 }
@@ -5996,8 +5368,6 @@ a:focus-visible {
     var(--aegis-inset-left, env(safe-area-inset-left));
 }
 
-/* First-run onboarding: grow the scrim padding by the insets so the centered card
-   (max-height: 88vh) never dips under the status/nav bars on a phone. */
 .aegis-mobile .onboarding {
   padding: calc(24px + var(--aegis-inset-top, env(safe-area-inset-top)))
     calc(24px + var(--aegis-inset-right, env(safe-area-inset-right)))
@@ -6005,7 +5375,6 @@ a:focus-visible {
     calc(24px + var(--aegis-inset-left, env(safe-area-inset-left)));
 }
 
-/* Toasts (fixed bottom-right) clear the navigation bar / side inset on a phone. */
 .aegis-mobile .toaster {
   bottom: calc(16px + var(--aegis-inset-bottom, env(safe-area-inset-bottom)));
   right: calc(16px + var(--aegis-inset-right, env(safe-area-inset-right)));
@@ -6023,7 +5392,6 @@ a:focus-visible {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -45%);
-  /* Pill so a 2-digit count stays legible over the (same-coloured) Layers icon strokes. */
   background: rgba(20, 22, 27, 0.78);
   border-radius: 3px;
   padding: 1px 2px;
@@ -6120,7 +5488,6 @@ a:focus-visible {
   color: var(--aegis-private-accent, #b794f6);
 }
 
-/* ===== Tab strip ===== */
 .tabstrip {
   display: flex;
   align-items: stretch;
@@ -6245,14 +5612,11 @@ a:focus-visible {
 .tab--private .tab__icon {
   color: var(--aegis-private-accent, #b794f6);
 }
-/* The tab is a role="tab" div (keyboard-focusable via roving tabindex), so it needs
-   its own focus ring — the global :focus-visible rule only covers button/input/a. */
 .tab:focus-visible {
   outline: 2px solid var(--accent-color);
   outline-offset: -2px;
 }
 
-/* ── Vault save prompt (autofill-save toast) ────────────────────────────── */
 .autofill-save-prompt {
   position: fixed;
   bottom: 60px;
@@ -6298,11 +5662,6 @@ a:focus-visible {
   color: var(--fg);
 }
 
-/* ── Vault sync status ──────────────────────────────────────────────────── */
-/* A saved-password row: identity (site over username), the masked value, then the
-   four actions on one line. The actions are the reason this is its own block — a row
-   that tried to fit site + username + password + four buttons on one line wrapped
-   into an unreadable two-row jumble at every width the panel had. */
 .vault-row {
   flex-wrap: wrap;
   align-items: flex-start;
@@ -6334,8 +5693,6 @@ a:focus-visible {
   font-size: var(--font-size-2);
 }
 
-/* A revealed secret is monospaced so its character count is readable, and it is the
-   one thing on the row allowed to take the full width. */
 .vault-row__password {
   flex: 1 1 100%;
   font-family: ui-monospace, monospace;
@@ -6386,7 +5743,6 @@ a:focus-visible {
   opacity: 0.4;
 }
 
-/* ── Workspace Switcher ──────────────────────────────────────────────── */
 .tabstrip-container {
   display: flex;
   flex-direction: column;
@@ -6414,7 +5770,6 @@ a:focus-visible {
 .workspace-switcher__scroll::-webkit-scrollbar {
   display: none;
 }
-/* ── Workspace pill ── */
 .ws-pill {
   display: inline-flex;
   align-items: center;
@@ -6486,7 +5841,6 @@ a:focus-visible {
 .ws-pill__create-input::placeholder {
   color: var(--fg-dim);
 }
-/* ── Add button ── */
 .ws-add {
   display: inline-flex;
   align-items: center;
@@ -6506,7 +5860,6 @@ a:focus-visible {
   color: var(--fg-muted);
   border-color: var(--border-2);
 }
-/* ── Context menu ── */
 .ws-ctx-menu {
   position: fixed;
   z-index: var(--z-workspace-menu);
@@ -6546,7 +5899,6 @@ a:focus-visible {
 .ws-ctx-menu__item--danger:hover {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
-/* ── Color picker ── */
 .ws-color-picker {
   display: flex;
   gap: 4px;
@@ -6574,28 +5926,14 @@ a:focus-visible {
   box-shadow: 0 0 0 1px var(--bg);
 }
 
-/* ── Hide workspace switcher on mobile ── */
 .aegis-mobile .workspace-switcher {
   display: none;
 }
 
-/* ── the popover surface webview ────────────────────────────────────────────────
-   A SECOND React root, in its own webview, rendering one popover over the page inside
-   a rect the chrome measured. Both entries import this one file, so these variables and
-   `var(--bg-elevated)` etc. are identical in both roots — a duplicated stylesheet is how
-   two roots drift apart on theming, and there is a test for that.
-
-   The surface paints an OPAQUE background (spec §6.5). That is what removes the riskiest
-   part of the design — suppressing WebKitWebView's default opaque background via
-   `draw-background` — and it is why three of the four popovers are already solid. The
-   fourth (the ad-block shield) becomes solid in Phase 4 for the same reason. */
 .aegis-surface body {
   background: var(--bg-elevated);
 }
 
-/* The surface's own box: the webview IS the popover's rect, so no positioning here — a
-   `position: absolute` box would only risk a second coordinate space between the rect Rust
-   placed the webview at and the box the panel draws in. */
 .popover {
   padding: 8px;
   color: var(--fg);

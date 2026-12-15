@@ -16,7 +16,7 @@ GitHub Actions workflows and Dependabot config for Aegis.
     `npm run lint` (ESLint flat config; the script is
     `eslint . --max-warnings=0`, so a `'warn'` rule gates exactly like an `'error'` —
     there is NO warning tier in this repo's ESLint setup, contrary to what this line
-    used to say; see `eslint.config.mjs`'s own header for the same note) → `npm run format:check` (Prettier) → `npm run test:coverage`
+    used to say; see the `eslint.config.mjs` entry in the root `DESIGN-NOTES.md` for the same note) → `npm run format:check` (Prettier) → `npm run test:coverage`
     (vitest, node project and jsdom, 2094 tests, **with** the v8 report) →
     `npm run coverage:ratchet` → `npm run build:renderer` → `npm run sizecheck` →
     `node scripts/check-npm-audit.mjs` → `node scripts/check-android-versioncode.mjs`.

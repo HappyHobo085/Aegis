@@ -17,26 +17,13 @@ const EMPTY: SyncState = {
 
 export interface UseSync {
   state: SyncState;
-  /** Start fresh — returns the 24-word recovery phrase ONCE (caller shows then discards). */
-  /** `registrationCode`: the server's registration secret, when it requires one for a NEW
-   * account. Sent once, never stored. */
   enableNew(passphrase?: string, registrationCode?: string): Promise<string>;
   enableFromPhrase(phrase: string, passphrase?: string, registrationCode?: string): Promise<void>;
   unlock(passphrase: string): Promise<void>;
   disable(forget?: boolean): Promise<void>;
   syncNow(): Promise<void>;
   testConnection: (url: string) => Promise<{ ok: boolean; latencyMs?: number; error?: string }>;
-  /**
-   * Reveal the 24-word recovery phrase. `confirmed` MUST be the result of a real user
-   * confirmation — the core refuses the channel without `confirm: true`, and hardcoding that
-   * flag here would turn the gate into a bypass.
-   */
   getRecoveryPhrase(confirmed: boolean): Promise<string>;
-  /**
-   * The most recent rejected-write report — a peer tried to write to the vault and the record
-   * was quarantined — or `null` when there is nothing to report. The Sync tab renders this and
-   * nothing else should.
-   */
   quarantined: SyncVaultQuarantined | null;
   listDevices: typeof aegis.sync.listDevices;
   removeDevice: typeof aegis.sync.removeDevice;
@@ -53,7 +40,6 @@ export function useSync(): UseSync {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch. `sync.onState` registers its backend listener
     const offState = aegis.sync.onState((s) => setState(s));
     const offChanged = aegis.sync.onChanged((c) => publishSyncChange(c.namespace, c.changedUuids));
     void aegis.sync.getState().then((s) => {

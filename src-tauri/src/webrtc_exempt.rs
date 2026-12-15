@@ -1,44 +1,10 @@
-//! Per-host WebRTC IP-leak exemptions — a **local-only** list, deliberately separate from
-//! the ad-block allowlist.
-//!
-//! # Why this is its own store
-//!
-//! The ad-block allowlist ("show me this site's ads") is a SYNCED store, and every device
-//! holding the account data key can write a record into it. It used to double as the WebRTC
-//! escape hatch, which meant one poisoned record on one paired device permanently disabled
-//! WebRTC IP-leak protection for that host on **every device the user owns**, with nothing
-//! on screen reporting a sync event as the cause. A false-positive list and a privacy
-//! guarantee are not the same switch, and one is synced while the other must not be.
-//!
-//! The sibling farbling exemption (`fp-allowlist`, local-only) is the pattern this follows —
-//! see `farble.rs`, which has been local-only from the start. So `adblock::host_allowlisted`
-//! now drives ad-blocking alone, and this store drives WebRTC alone.
-//!
-//! # Scope
-//!
-//! Exact host or a subdomain of it, via [`crate::adblock::host_covered`] — the one definition
-//! of "allowlisted" in the crate, so the two lists cannot drift in what they match even
-//! though they are separate sets.
-//!
-//! # Android
-//!
-//! The composed document-start script is built on a JNI thread with no `AppHandle`, so the
-//! exemption is mirrored into a process-global by [`note_exempt_hosts`], and
-//! [`seed_from_disk`] pushes it at boot exactly as `farble::seed_from_disk` does for the
-//! farble level. If you add a store like this, that boot push is not optional.
-
 use serde_json::{json, Value};
 #[cfg(any(target_os = "android", test))]
 use std::sync::{OnceLock, RwLock};
 use tauri::{AppHandle, Runtime};
 
-/// The store name. Local-only: deliberately NOT in `sync_stores::SYNCABLE`, which is what
-/// stops a remote record from reaching it.
 pub const STORE: &str = "webrtc-allowlist";
 
-/// Mirrors [`STORE`] for callers with no `AppHandle`. `cfg`'d to Android + test rather than
-/// `#[allow(dead_code)]`: the absence of a reader on other platforms IS the truth, and this
-/// crate's convention is a gate over an allow for exactly that reason.
 #[cfg(any(target_os = "android", test))]
 static ANDROID_EXEMPT: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 
@@ -47,8 +13,6 @@ fn android_exempt_hosts() -> &'static RwLock<Vec<String>> {
     ANDROID_EXEMPT.get_or_init(|| RwLock::new(Vec::new()))
 }
 
-/// Push the exempt hosts into the app-free global. Called by [`seed_from_disk`] at boot and
-/// after every mutation. Take the write lock inside the call so a caller cannot forget.
 #[cfg(any(target_os = "android", test))]
 pub fn note_exempt_hosts(hosts: &[String]) {
     *android_exempt_hosts()
@@ -56,13 +20,6 @@ pub fn note_exempt_hosts(hosts: &[String]) {
         .unwrap_or_else(|e| e.into_inner()) = hosts.to_vec();
 }
 
-/// Whether `host` is exempt, with no `AppHandle`. The JNI document-start path.
-///
-/// Read by the Android WebRTC shim getter
-/// (`Java_com_aegis_browser_NativeWebrtc_shimScript`), which receives the tab's content host
-/// and has no other way to reach this store — there is no `AppHandle` on a JNI thread. That
-/// getter is why this is a real production caller on Android and not merely a test seam; the
-/// app's rule is that a capability must not work on desktop and quietly not work on Android.
 #[cfg(any(target_os = "android", test))]
 pub fn android_host_exempt(host: &str) -> bool {
     let g = android_exempt_hosts()
@@ -71,20 +28,16 @@ pub fn android_host_exempt(host: &str) -> bool {
     crate::adblock::host_covered(&g, host)
 }
 
-/// Seed the app-free global from disk. Must be called from the boot hook alongside
-/// `webrtc_shim::note_policy` and `farble::seed_from_disk`.
 pub fn seed_from_disk<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(any(target_os = "android", test))]
     note_exempt_hosts(&crate::jsonstore::live_hosts(app, STORE));
     let _ = app;
 }
 
-/// The exempt hosts as a JSON array, for the `webrtc.getExemptHosts` reply.
 pub fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     json!({ "exemptHosts": crate::jsonstore::live_hosts(app, STORE) })
 }
 
-/// Whether `host` is exempt from the WebRTC IP-leak defence.
 pub fn host_exempt<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     if host.is_empty() {
         return false;
@@ -113,11 +66,6 @@ fn host_of(payload: &Value) -> Result<String, String> {
     Ok(h)
 }
 
-/// `webrtc.*` channels. Returns `None` for a channel that is not ours.
-///
-/// Deliberately does NOT call `sync::nudge`: this store is local-only, so there is nothing to
-/// push. `farble`'s mutation arms do nudge because farbling state is reachable from a synced
-/// `fingerprint.*` setting; copying that here would be a copy of the wrong thing.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -160,8 +108,6 @@ fn clear<R: Runtime>(app: &AppHandle<R>) -> Result<Value, String> {
     Ok(json!({ "cleared": true }))
 }
 
-/// Refresh the app-free global after a mutation. Separate from [`seed_from_disk`] so the
-/// boot path reads as boot and the mutation path reads as mutation.
 fn reseed<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(any(target_os = "android", test))]
     note_exempt_hosts(&crate::jsonstore::live_hosts(app, STORE));
@@ -173,9 +119,6 @@ mod tests {
     use super::*;
     use crate::test_support::with_tmp_app;
 
-    /// THE DECOUPLING. Before this store existed, the ad-block allowlist was the WebRTC
-    /// escape hatch — so a synced record written by any device holding the data key turned
-    /// off IP-leak protection on every device. The ad-block allowlist must no longer do it.
     #[test]
     fn the_ad_block_allowlist_no_longer_exempts_a_host_from_webrtc() {
         with_tmp_app(|app| {
@@ -201,7 +144,6 @@ mod tests {
         });
     }
 
-    /// The new list is its own switch, scoped exactly like the old one.
     #[test]
     fn a_webrtc_exemption_covers_the_host_and_its_subdomains() {
         with_tmp_app(|app| {
@@ -225,7 +167,6 @@ mod tests {
         });
     }
 
-    /// Toggling twice removes it, so the channel is a genuine toggle.
     #[test]
     fn toggling_twice_returns_to_exempt_and_not_exempt() {
         with_tmp_app(|app| {
@@ -241,10 +182,6 @@ mod tests {
         });
     }
 
-    /// The security property itself: the store is NOT in `sync_stores::SYNCABLE`, so a
-    /// synced record can never reach it. This is a direct assertion on the constant rather
-    /// than on behaviour, because the behaviour (absence of a pull path) is hard to observe
-    /// from a unit test — but this is the fact the whole store exists to guarantee.
     #[test]
     fn the_exemption_store_is_not_reachable_from_sync() {
         assert!(
@@ -253,8 +190,6 @@ mod tests {
         );
     }
 
-    /// A hostile host string is refused: these entries become a WebKit/WebView2 exemption
-    /// and are matched by substring-style comparisons in two engines.
     #[test]
     fn a_hostile_exemption_host_is_refused() {
         with_tmp_app(|app| {
@@ -277,8 +212,6 @@ mod tests {
         });
     }
 
-    /// Clearing removes every entry, so the IP-leak defence is restorable in one action —
-    /// which is the property that makes this list safe to expose in a UI.
     #[test]
     fn clearing_restores_the_defence_for_every_host() {
         with_tmp_app(|app| {
@@ -296,9 +229,6 @@ mod tests {
         });
     }
 
-    /// The app-free global is what the JNI document-start path reads, so it must agree with
-    /// the store after a mutation — a divergence would mean Android's tier disagreed with
-    /// every other platform, which is the exact class of bug this wave has been fixing.
     #[test]
     fn the_app_free_global_tracks_every_mutation() {
         with_tmp_app(|app| {
@@ -316,8 +246,6 @@ mod tests {
         });
     }
 
-    /// A `getExemptHosts` reply carries the array, so the UI can render the list without a
-    /// second round trip.
     #[test]
     fn the_state_reply_lists_the_exempt_hosts() {
         with_tmp_app(|app| {
@@ -331,8 +259,6 @@ mod tests {
         });
     }
 
-    /// Guards the `removeExempt` reply: it must name the host it removed, or a UI cannot
-    /// tell a no-op removal from a real one.
     #[test]
     fn removing_reports_the_host_it_removed() {
         with_tmp_app(|app| {
@@ -347,8 +273,6 @@ mod tests {
         });
     }
 
-    /// Non-`webrtc.*` channels must fall through untouched, or the new dispatch would
-    /// shadow another module's channel.
     #[test]
     fn a_foreign_channel_is_not_claimed() {
         with_tmp_app(|app| {

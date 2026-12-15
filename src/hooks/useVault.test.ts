@@ -1,10 +1,7 @@
-// src/hooks/useVault.test.ts
-// TDD: tests written first — mirror useUpdate.test.tsx's structure.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { VaultState, VaultRecord, VaultRecordInput } from '../../shared/types';
 
-// ---- mock ipcClient (vault namespace only) ----
 const getState = vi.fn();
 const create = vi.fn();
 const unlock = vi.fn();
@@ -35,7 +32,6 @@ vi.mock('../lib/ipcClient', () => ({
 
 import { useVault } from './useVault';
 
-// ---- helpers ----
 const vs = (over: Partial<VaultState> = {}): VaultState => ({
   exists: false,
   unlocked: false,
@@ -72,7 +68,6 @@ beforeEach(() => {
 });
 
 describe('useVault', () => {
-  // ---- mount behaviour ----
   it('seeds state from aegis.vault.getState on mount', async () => {
     getState.mockResolvedValue(vs({ exists: true }));
     const { result } = renderHook(() => useVault());
@@ -86,8 +81,7 @@ describe('useVault', () => {
   });
 
   it('starts with the EMPTY state before getState resolves', () => {
-    // Don't await — inspect synchronous initial render
-    getState.mockReturnValue(new Promise(() => {})); // never resolves
+    getState.mockReturnValue(new Promise(() => {}));
     const { result } = renderHook(() => useVault());
     expect(result.current.state).toEqual(vs());
   });
@@ -115,7 +109,6 @@ describe('useVault', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  // ---- create ----
   it('create() calls aegis.vault.create and updates state to unlocked', async () => {
     const { result } = renderHook(() => useVault());
     await waitFor(() => expect(getState).toHaveBeenCalled());
@@ -126,7 +119,6 @@ describe('useVault', () => {
     expect(result.current.state).toMatchObject({ exists: true, unlocked: true });
   });
 
-  // ---- unlock ----
   it('unlock(correct) sets state to unlocked', async () => {
     unlock.mockResolvedValue(vs({ exists: true, unlocked: true, count: 2 }));
     const { result } = renderHook(() => useVault());
@@ -139,9 +131,6 @@ describe('useVault', () => {
   });
 
   it('unlock(wrong) surfaces the error and state stays locked', async () => {
-    // The REAL message from `vault.rs` (both the decrypt failure and the verifier
-    // mismatch). Mocking a shorter string here would have let this test pass against a
-    // product that said something else entirely, because `toThrow` matches on a SUBSTRING.
     unlock.mockRejectedValue(new Error('wrong master password'));
     const { result } = renderHook(() => useVault());
     await waitFor(() => expect(getState).toHaveBeenCalled());
@@ -149,16 +138,11 @@ describe('useVault', () => {
       act(async () => {
         await result.current.unlock('wrongpassword');
       }),
-      // Anchored and exact, so the assertion pins the string a user actually sees and
-      // cannot be satisfied by any message merely CONTAINING `wrong password`.
     ).rejects.toThrow(/^wrong master password$/);
-    // state remains locked (getState returned the initial vs())
     expect(result.current.state.unlocked).toBe(false);
   });
 
-  // ---- lock ----
   it('lock() sets state to locked', async () => {
-    // start unlocked
     getState.mockResolvedValue(vs({ exists: true, unlocked: true }));
     lock.mockResolvedValue(vs({ exists: true, unlocked: false }));
     const { result } = renderHook(() => useVault());
@@ -170,7 +154,6 @@ describe('useVault', () => {
     expect(result.current.state.unlocked).toBe(false);
   });
 
-  // ---- list ----
   it('list() delegates to aegis.vault.list and returns records', async () => {
     list.mockResolvedValue([rec()]);
     const { result } = renderHook(() => useVault());
@@ -184,7 +167,6 @@ describe('useVault', () => {
     expect(records[0].uuid).toBe('abc-123');
   });
 
-  // ---- add ----
   it('add() calls aegis.vault.add with the input and returns the updated list', async () => {
     add.mockResolvedValue([rec()]);
     const { result } = renderHook(() => useVault());
@@ -198,7 +180,6 @@ describe('useVault', () => {
     expect(records[0].site).toBe('example.com');
   });
 
-  // ---- update ----
   it('update() calls aegis.vault.update with uuid + partial fields', async () => {
     const partial = { site: 'updated.com' };
     update.mockResolvedValue([rec({ site: 'updated.com' })]);
@@ -212,7 +193,6 @@ describe('useVault', () => {
     expect(records[0].site).toBe('updated.com');
   });
 
-  // ---- remove ----
   it('remove() calls aegis.vault.remove and returns the updated list', async () => {
     remove.mockResolvedValue([]);
     const { result } = renderHook(() => useVault());
@@ -225,7 +205,6 @@ describe('useVault', () => {
     expect(records).toHaveLength(0);
   });
 
-  // ---- search ----
   it('search() calls aegis.vault.search and returns filtered records', async () => {
     search.mockResolvedValue([rec()]);
     const { result } = renderHook(() => useVault());

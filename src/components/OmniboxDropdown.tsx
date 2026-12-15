@@ -7,17 +7,9 @@ import type { OmniboxSuggestion } from '../lib/omnibox';
 export interface OmniboxDropdownProps {
   suggestions: OmniboxSuggestion[];
   activeIndex: number;
-  /** DOM id prefix for the input's `aria-activedescendant` (useId in the parent). */
   idPrefix: string;
-  /** The root element, so the parent can measure it for the content inset. */
   ref?: Ref<HTMLDivElement>;
-  /** Appended to the root's class list. The chrome passes `address-bar__omnibox-source` for
-   *  the copy it keeps after the popover surface takes over rendering — invisible to the eye,
-   *  still in the accessibility tree, still measurable. See `index.css`. */
   className?: string;
-  /** `index` is passed alongside the suggestion so a consumer that only holds the payload —
-   *  the popover surface — can report a row NUMBER, which is what Rust bounds-checks.
-   *  Callers that own the array (the chrome) ignore it. */
   onPick(suggestion: OmniboxSuggestion, index: number): void;
   onHover(index: number): void;
 }
@@ -40,9 +32,6 @@ const KIND_LABEL: Record<OmniboxSuggestion['kind'], string> = {
   search: 'Search',
 };
 
-/** Split `text` into plain / highlighted runs at the given character indices.
- *  `start` is the run's offset in the source string, so callers can key on it
- *  (a content-independent, index-independent identity). */
 function runs(
   text: string,
   matches: number[],
@@ -67,7 +56,6 @@ function runs(
   return out;
 }
 
-/** One label, with its matched characters emphasised. */
 function Highlighted({ text, matches }: { text: string; matches: number[] }) {
   return (
     <>

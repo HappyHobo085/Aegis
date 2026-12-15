@@ -1,26 +1,6 @@
-//! Request authentication: the `AegisSig` token shape, its canonical signed bytes, and every
-//! check on it that does not need server state.
-//!
-//! The auth `canonical()` + token shape below MUST match src-tauri/src/sync_auth.rs
-//! byte-for-byte (kept in sync by hand; covered by the round-trip test).
-//!
-//! **v2 tokens are bound to their request.** The signed bytes ([`canonical`]) cover the method,
-//! the route path, the raw query and a SHA-256 of the exact body bytes ([`RequestBinding`]), not
-//! only the token's own fields. A captured `Authorization` header therefore authorizes exactly one
-//! request: it cannot be attached to a different path or body. (v1 signed only the token, so a
-//! header seen in transit could carry any request until its nonce was spent; and the replay-nonce
-//! set is per node on the mesh, so "spent" only held on the node that saw it first.) v1 is
-//! refused: its signature never verifies over the v2 bytes.
-//!
-//! What is NOT here is the replay-nonce bookkeeping: it is state, so it belongs to the host.
-//! [`check_token`] decides whether a token is acceptable at all; the host then runs its own
-//! authorization (`admit`) and only after that records the `(device, nonce)` pair. See
-//! `auth::authenticate` in `sync-server/wasm/src/auth.rs` for why that order is load-bearing.
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-// ----------------------------------------------------------------------------- auth
 
 #[derive(Serialize, Deserialize)]
 pub struct AuthToken {
@@ -31,15 +11,6 @@ pub struct AuthToken {
     pub nonce: String,
 }
 
-/// The request a token authorizes, as the server sees it and the client sends it.
-///
-/// - `method`: the HTTP method exactly as on the wire (`GET`, `POST`).
-/// - `path`: the ROUTE path the server dispatches on (`/v1/records`), without the query. A client
-///   whose server URL has a path prefix (a reverse proxy at `https://host/sync`) signs the path
-///   AFTER that prefix, which is what reaches the server once the proxy strips it.
-/// - `query`: the raw query string without the `?`, exactly as sent (percent-encoding included);
-///   empty when there is none.
-/// - `body`: the exact body bytes; empty for a request without one.
 #[derive(Clone, Copy, Debug)]
 pub struct RequestBinding<'a> {
     pub method: &'a str,
@@ -48,7 +19,6 @@ pub struct RequestBinding<'a> {
     pub body: &'a [u8],
 }
 
-/// Lower-case hex SHA-256 of `body`: what [`canonical`] signs in place of the body itself.
 pub fn body_digest(body: &[u8]) -> String {
     Sha256::digest(body)
         .iter()
@@ -56,11 +26,6 @@ pub fn body_digest(body: &[u8]) -> String {
         .collect()
 }
 
-/// The bytes a v2 token's signature covers: the token's fields, then the request it authorizes.
-/// No field can contain a newline (ids and nonce are hex, times are decimal, and an HTTP request
-/// line cannot carry one), so the encoding is unambiguous.
-///
-/// MUST match src-tauri/src/sync_auth.rs `canonical` byte-for-byte.
 pub fn canonical(t: &AuthToken, req: &RequestBinding) -> Vec<u8> {
     format!(
         "aegis-auth-v2\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -87,64 +52,31 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Lower-case hex only — the one spelling of an id this server will store or compare.
 pub fn is_canonical_hex(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Maximum token validity span. MUST be >= the client's `DEFAULT_TTL_MS`
-/// (`src-tauri/src/sync_auth.rs`) so honest clients are never rejected; the server enforces it
-/// because `expires_ms` is inside the signed-but-self-chosen token body.
 pub const MAX_TTL_MS: i64 = 5 * 60_000;
-/// Tolerance for a client whose clock runs slightly ahead of the server's.
 pub const MAX_FUTURE_SKEW_MS: i64 = 60_000;
-/// Tolerance for a client whose clock runs behind, and the bound on replaying a token that was
-/// captured long ago (its own `expires_ms` may still be in the future if the attacker minted it).
 pub const MAX_PAST_SKEW_MS: i64 = 5 * 60_000;
-/// Hard cap on the replay-nonce map so a long-lived process can't grow it without bound. Each
-/// authenticated request inserts one entry and the sweep only removes EXPIRED ones, so a
-/// high-rate client needs a real ceiling. At the 5-minute TTL this holds ~1 hour of 12k req/s.
 pub const MAX_SEEN_NONCES: usize = 250_000;
 
-/// Per-device ceiling on live nonces. The global `MAX_SEEN_NONCES` alone made backpressure
-/// *shared*: one high-rate (or hostile) paired device filled the map and every other device on
-/// the server got a `429` for up to the 5-minute TTL. Capping per device turns that into "the
-/// abusive device is refused on its own while everyone else keeps syncing"; the global cap stays
-/// as the memory backstop. 2_000 entries at the 5-minute TTL is ~10 minutes at a sustained 3.3
-/// req/s, far above any real client, and 2_000 x 125 devices still fits under the global cap.
 pub const MAX_SEEN_NONCES_PER_DEVICE: usize = 2_000;
 
-/// Longest wire nonce accepted. A real client sends 16 random bytes as 32 hex chars
-/// (`src-tauri/src/sync_auth.rs` `mint`); the nonce is stored for the token's whole lifetime, so
-/// an unbounded caller-chosen string was memory the caller chose how much of to spend.
 pub const MAX_NONCE_HEX_LEN: usize = 64;
 
-/// Why [`check_token`] refused a token. Every variant is a `401` on the wire; the reason exists
-/// for tests and logs, never for the response body (telling a caller WHICH check failed would
-/// only help it forge the next attempt).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthError {
-    /// `account_id` or `device_id` is not canonical lower-case hex.
     NonCanonicalId,
-    /// The nonce is empty, longer than [`MAX_NONCE_HEX_LEN`], or not hex.
     BadNonce,
-    /// `now > expires_ms`.
     Expired,
-    /// `issued_ms` is more than [`MAX_FUTURE_SKEW_MS`] ahead of `now`.
     IssuedInFuture,
-    /// `issued_ms` is more than [`MAX_PAST_SKEW_MS`] behind `now`.
     IssuedTooLongAgo,
-    /// `expires_ms - issued_ms` exceeds [`MAX_TTL_MS`].
     TtlTooLong,
-    /// `device_id` is not a valid 32-byte Ed25519 public key.
     BadDeviceKey,
-    /// The signature is malformed or does not verify over [`canonical`] for this request (which
-    /// includes a v1 token, and a token signed for a different method, path, query or body).
     BadSignature,
 }
 
-/// A token that passed [`check_token`]: the authenticated ids plus what the host needs to record
-/// the spent nonce (it is single-use until `expires_ms`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     pub account_id: String,
@@ -153,25 +85,12 @@ pub struct Verified {
     pub expires_ms: i64,
 }
 
-/// Every stateless check `verify_auth` makes on a parsed token, in the same order: canonical ids,
-/// nonce shape, lifetime bounds against `now_ms`, then the Ed25519 signature by `device_id` over
-/// [`canonical`] of the token and `req`, the request being served. `sig_hex` is the third
-/// `.`-separated part of the `Authorization` header.
-///
-/// Does NOT check the header's account against `token.account_id` (that is header parsing) and
-/// does NOT touch replay state: the caller records `(device_id, nonce)` only after its own
-/// `admit` decision passes.
 pub fn check_token(
     token: &AuthToken,
     req: &RequestBinding,
     now_ms: i64,
     sig_hex: &str,
 ) -> Result<Verified, AuthError> {
-    // CANONICAL IDS ONLY. `unhex` accepts upper-case digits, so `ABCD…` and `abcd…` decode to the
-    // same key while being different strings — and every map this server keys on a device or
-    // account (`devices`, `revoked`, `owner`, `pending`) compares STRINGS. A revoked device could
-    // re-register under an upper-cased spelling of its own id. Clients emit lower-case hex
-    // (`crypto::hex`), so refusing anything else costs an honest client nothing.
     if !is_canonical_hex(&token.account_id) || !is_canonical_hex(&token.device_id) {
         return Err(AuthError::NonCanonicalId);
     }
@@ -182,14 +101,6 @@ pub fn check_token(
         return Err(AuthError::BadNonce);
     }
     let now = now_ms;
-    // LIFETIME BOUNDS. `expires_ms` is attacker-controlled (anyone holding one device key can
-    // sign their own token), so both the forward window and the *span* must be clamped:
-    //   - already expired                      -> reject
-    //   - issued in the future                 -> reject (clock-skew allowance only)
-    //   - issued implausibly long ago          -> reject (a stale replayed token)
-    //   - validity span longer than MAX_TTL_MS -> reject (would be valid FOREVER)
-    // Without the span clamp a captured `Authorization` header can be replayed indefinitely,
-    // and because `seen` stores the token's OWN expires_ms the replay set never gets swept.
     if now > token.expires_ms {
         return Err(AuthError::Expired);
     }
@@ -220,17 +131,10 @@ pub fn check_token(
     })
 }
 
-/// Compare two byte strings without an early exit on the first differing byte, so the time a
-/// wrong registration secret takes to refuse does not reveal how much of it was right. (The
-/// length is not hidden; it is not the secret.)
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Verify that `account_sig` is a valid signature over the registration message by the
-/// account key — and the account id IS that key's public half. So only a holder of the
-/// account root (which derives the account signing key) can register a device; knowing the
-/// public account id is not enough.
 pub fn verify_account_root(account_id: &str, device_id: &str, account_sig: &str) -> bool {
     let Some(vk_bytes) = unhex(account_id).and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
         return false;
@@ -263,7 +167,6 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    /// A token signed by `key`, issued at `issued` and valid until `expires`, with its sig hex.
     fn signed(key: &SigningKey, issued: i64, expires: i64) -> (AuthToken, String) {
         let token = AuthToken {
             account_id: "abcd".into(),
@@ -301,8 +204,6 @@ mod tests {
 
     #[test]
     fn a_token_authorizes_only_the_request_it_was_signed_for() {
-        // The point of v2: the same header cannot carry a different request. Each field of the
-        // binding is load-bearing; changing any one breaks the signature.
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, sig) = signed(&key, NOW, NOW + MAX_TTL_MS);
         assert!(check_token(&t, &REQ, NOW, &sig).is_ok());
@@ -335,7 +236,6 @@ mod tests {
 
     #[test]
     fn a_v1_token_is_refused() {
-        // A client that still signs the v1 bytes is a 401, not a silent downgrade.
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, _) = signed(&key, NOW, NOW + MAX_TTL_MS);
         let v1 = format!(
@@ -383,7 +283,6 @@ mod tests {
     fn check_token_rejects_expired() {
         let key = SigningKey::from_bytes(&[3; 32]);
         let (t, sig) = signed(&key, NOW, NOW + 1_000);
-        // `now > expires_ms` rejects, so the expiry instant itself is still valid.
         assert!(check_token(&t, &REQ, NOW + 1_000, &sig).is_ok());
         assert_eq!(
             check_token(&t, &REQ, NOW + 1_001, &sig).unwrap_err(),

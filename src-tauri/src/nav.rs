@@ -6,17 +6,11 @@ use serde_json::{json, Value};
 use tauri::WebviewUrl;
 use tauri::{AppHandle, Manager, Runtime, Url, Webview};
 
-/// Tabs that have committed at least one real (non-`about:blank`) top-frame page.
-/// Used to auto-close pop-under shells: a background tab opened by `window.open` that
-/// goes straight to a blocked ad domain (directly or via a redirector) never shows real
-/// content, so when its ad navigation is cancelled we close the empty tab instead of
-/// leaving it behind. A tab that DID load a real page is never auto-closed.
 static TABS_WITH_CONTENT: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 fn tabs_with_content() -> &'static Mutex<HashSet<u32>> {
     TABS_WITH_CONTENT.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// Mark tab `id` as having shown a real page (called on a non-blank top-frame load).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn mark_tab_has_content(id: u32) {
     tabs_with_content()
@@ -25,14 +19,6 @@ pub fn mark_tab_has_content(id: u32) {
         .insert(id);
 }
 
-/// Forget a closed tab's content flag (ids are monotonic, so this is just tidiness).
-///
-/// NOT tidiness, though: the flag's only consumer is the pop-under auto-close in
-/// [`decide_navigation`], which refuses to close a tab that has real content. A
-/// flag left set on a closed id therefore suppresses a security behaviour for
-/// whatever tab is later given that id. Both writers of the flag — the
-/// programmatic [`crate::tabs::close_tab`] and the `tabs.close` IPC arm — must
-/// clear it.
 pub fn forget_tab_content(id: u32) {
     tabs_with_content()
         .lock()
@@ -40,9 +26,6 @@ pub fn forget_tab_content(id: u32) {
         .remove(&id);
 }
 
-/// Test-only reader for the content flag, so the forget paths can be asserted
-/// rather than assumed. `#[cfg(test)]` because production has no reader: the
-/// pop-under check reads the whole set at its single call site.
 #[cfg(test)]
 pub fn tab_has_content(id: u32) -> bool {
     tabs_with_content()
@@ -51,16 +34,11 @@ pub fn tab_has_content(id: u32) -> bool {
         .contains(&id)
 }
 
-/// Tabs with a load in flight, so `nav.reloadOrStop` can honour the Stop half of its
-/// contract. `on_page_load` is the ONLY place that knows this — the engine reports the
-/// load edges and the core forwards them to the renderer, but nothing kept the state,
-/// so the core could not answer "is this tab loading?" when the button was pressed.
 static TABS_LOADING: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 fn tabs_loading() -> &'static Mutex<HashSet<u32>> {
     TABS_LOADING.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// Record a load edge for tab `id`: `true` when the load started, `false` when it settled.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn note_tab_loading(id: u32, loading: bool) {
     let mut set = tabs_loading().lock().unwrap_or_else(|e| e.into_inner());
@@ -71,7 +49,6 @@ pub fn note_tab_loading(id: u32, loading: bool) {
     }
 }
 
-/// Whether tab `id` has a load in flight.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn tab_is_loading(id: u32) -> bool {
     tabs_loading()
@@ -80,7 +57,6 @@ pub fn tab_is_loading(id: u32) -> bool {
         .contains(&id)
 }
 
-/// Forget a closed tab's loading flag (ids are monotonic, so this is just tidiness).
 pub fn forget_tab_loading(id: u32) {
     tabs_loading()
         .lock()
@@ -88,19 +64,14 @@ pub fn forget_tab_loading(id: u32) {
         .remove(&id);
 }
 
-/// The blank page a new tab starts on, and the target the Stop button uses to abandon a
-/// load (see [`reload_or_stop`]).
 const ABOUT_BLANK: &str = "about:blank";
 
-/// What the Reload/Stop button should do for a tab in the given state.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReloadOrStop {
     Reload,
     Stop,
 }
 
-/// The decision behind the Reload/Stop button, as a pure function so the branch is
-/// testable: Stop while a load is in flight, Reload once it has settled.
 pub(crate) fn reload_or_stop_action(is_loading: bool) -> ReloadOrStop {
     if is_loading {
         ReloadOrStop::Stop
@@ -109,16 +80,6 @@ pub(crate) fn reload_or_stop_action(is_loading: bool) -> ReloadOrStop {
     }
 }
 
-/// The Reload/Stop button's core action.
-///
-/// Stop is implemented as a navigation to [`ABOUT_BLANK`], NOT a platform stop call:
-/// wry 0.55.1 exposes no `stop()` and no `is_loading()` (nor do tauri 2.11.3 or
-/// tauri-runtime-wry 2.11.3 — `stop_loading` appears nowhere in any of the three), and
-/// `ICoreWebView2Find::Stop` is the WebView2 *find* API, not a page stop. Navigating
-/// away is what all three engines treat as abandoning an in-flight load, and
-/// `about:blank` is already this app's blank-page target. The cost is that the tab
-/// ends up blank rather than frozen mid-load, which is what a user who pressed Stop on
-/// a slow page asked for anyway; a real stop would need a wry upgrade to be exact.
 pub(crate) fn reload_or_stop<R: Runtime>(
     app: &AppHandle<R>,
     nav_id: u32,
@@ -141,43 +102,11 @@ pub(crate) fn reload_or_stop<R: Runtime>(
     }
 }
 
-/// Whether a tab whose ad navigation was just cancelled should be auto-closed as a
-/// pop-under shell. ONLY a non-active tab that has never shown a real page: the active
-/// tab is never closed (the user is looking at it), and a tab that already loaded real
-/// content is kept (the ad navigation is still blocked, just not fatal to the tab).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn should_autoclose_popunder(tab_id: u32, active_id: u32, has_content: bool) -> bool {
     tab_id != active_id && !has_content
 }
 
-/// Whether a URL is an address Aegis will **RECORD** — the scheme policy for anything
-/// that becomes a real navigable URL: the address bar, history, `tabs.recordNav`,
-/// `tabs.on_tab_url`, session restore, `open_redirect_background`, `nav.home`,
-/// `tabs.create` and `safety.proceed`. A PAGE may navigate to a slightly wider set;
-/// see [`is_page_navigable`].
-///
-/// This mirrors two helpers that already exist and are NOT a substitute for it:
-/// the renderer's `isAllowedNavigationUrl` (`src/lib/schemes.ts`) and the Android
-/// `isLoadableUrl` (`MainActivity.kt`). The renderer's guard sits *inside* the trust
-/// boundary Tauri assumes is trusted — it is a UI affordance, not a policy. Anything
-/// that reaches a URL without going through the chrome (a synced setting, an imported
-/// bundle, a `tabs.json` written before this check existed, or a page's own
-/// `window.open`) bypasses it entirely, so the core needs its own copy.
-///
-/// http/https are the two browsable schemes. `about:blank` is allowed because that is
-/// what a new tab starts on and what the ad-block/pop-under shell logic keys off.
-/// Everything else is refused:
-///
-/// * `file:` — makes the content webview read a local file. This is the one that
-///   mattered: `tabs.recordNav` persists the URL, so a single `file:` nav became a
-///   local-file read on *every subsequent launch*, not just the current one.
-/// * `javascript:` — script injection into a webview that can reach the IPC chokepoint.
-/// * `data:`/`blob:`/custom schemes — a page-controlled origin we have no policy for.
-/// * `about:srcdoc` — **even though a page is allowed to LOAD it** (see
-///   [`is_page_navigable`]). A sandboxed `about:srcdoc` frame carries no `src` of its
-///   own and nothing can fetch the URL, so there is no address to record: persisting
-///   one would write a blank entry into `tabs.json` that session restore then re-spawns
-///   on every launch.
 pub fn is_navigable(u: &Url) -> bool {
     match u.scheme() {
         "http" | "https" => true,
@@ -186,40 +115,11 @@ pub fn is_navigable(u: &Url) -> bool {
     }
 }
 
-/// Whether a **page-initiated** navigation may proceed: the same list as
-/// [`is_navigable`], plus `about:srcdoc`.
-///
-/// Widened for Cloudflare's Turnstile, whose widget is built inside a sandboxed iframe
-/// loaded via `about:srcdoc`. WebKitGTK surfaces that as a `decide-policy` navigation,
-/// so `decide_navigation` cancelled it and the widget never rendered — measured against
-/// comix.to, the page sat on `Just a moment...` indefinitely, and allowing this one
-/// scheme made the same binary load the page in under 6 s.
-///
-/// **This adds NO capability, and that distinction is the whole argument.** The scheme
-/// that actually mattered in this policy was `file:`, because it granted something
-/// genuinely new: a local filesystem read. `about:srcdoc` grants nothing — its content
-/// comes from the frame's own `srcdoc` attribute, so byte-identical markup is already
-/// renderable with no navigation at all, it cannot reach the filesystem, and the content
-/// webview cannot reach the IPC chokepoint (`withGlobalTauri` is off, so
-/// `window.__TAURI__` is undefined — which is exactly why `vault_inject` is inert).
-/// Refusing the navigation blocked content the page could already display.
-///
-/// **Load-only, on purpose.** [`is_navigable`] stays strict so this never reaches
-/// `tabs.json` — see its doc for why recording it would be worse than allowing it.
-///
-/// **Desktop-only, and Android deliberately does not mirror it.** Android's equivalent
-/// gate is `MainActivity.isLoadableUrl`, and Android WebView does not route an
-/// `about:srcdoc` iframe document through `shouldOverrideUrlLoading` at all (Turnstile
-/// completes there today), so there is nothing to widen. Keeping Kotlin strict keeps
-/// Android the more restrictive of the two; `nav::tests` still pins it to
-/// [`is_navigable`].
 #[cfg(any(desktop, test))]
 pub fn is_page_navigable(u: &Url) -> bool {
     is_navigable(u) || (u.scheme() == "about" && u.path() == "srcdoc")
 }
 
-/// [`is_navigable`] as a fallible check, naming the refused scheme so the renderer (and
-/// the user, via its error toast) can see *why* a navigation was rejected.
 pub fn require_navigable(u: &Url) -> Result<(), String> {
     if is_navigable(u) {
         Ok(())
@@ -232,20 +132,16 @@ pub fn require_navigable(u: &Url) -> Result<(), String> {
     }
 }
 
-/// Parse `raw` and require it to be navigable, in one step. Returns the parse error or
-/// the scheme error so callers can just `?` it.
 pub fn parse_navigable(raw: &str) -> Result<Url, String> {
     let u = Url::parse(raw).map_err(|e| format!("invalid url '{raw}': {e}"))?;
     require_navigable(&u)?;
     Ok(u)
 }
 
-/// Webview label for a tab. Tab ids start at 1; the first tab is `content:1`.
 pub fn content_label(id: u32) -> String {
     format!("content:{id}")
 }
 
-/// Parse the tab id out of a `content:{id}` label (defaults to 1).
 fn label_id(label: &str) -> u32 {
     label
         .strip_prefix("content:")
@@ -253,9 +149,6 @@ fn label_id(label: &str) -> u32 {
         .unwrap_or(1)
 }
 
-/// Navigate a tab's content webview, FIRST registering the target as an
-/// app-initiated navigation so the redirect guard never blocks it. Every
-/// programmatic content navigation must go through here.
 #[cfg(desktop)]
 #[allow(dead_code)]
 pub fn navigate_tab(app: &AppHandle, id: u32, url: Url) {
@@ -264,7 +157,6 @@ pub fn navigate_tab(app: &AppHandle, id: u32, url: Url) {
         let _ = w.navigate(url);
     }
 }
-/// The active tab's webview label (from the registry).
 pub fn active_content_label<R: Runtime>(app: &AppHandle<R>) -> String {
     let id = app
         .try_state::<crate::tabs::Tabs>()
@@ -272,89 +164,24 @@ pub fn active_content_label<R: Runtime>(app: &AppHandle<R>) -> String {
         .unwrap_or(1);
     content_label(id)
 }
-/// The active tab's webview, if it exists.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn active_webview<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Webview<R>> {
     app.get_webview(&active_content_label(app))
 }
 
-/// Default top inset = WORKSPACE_BAR_H(32) + TABSTRIP_H(40) + TOOLBAR_H(56) + FAVBAR_H(36);
-/// Refined by view.setContentInset (renderer reports actual DOM measurement).
 pub const DEFAULT_INSET_TOP: f64 = 164.0;
 
-/// The engine Aegis actually runs on, per platform.
-///
-/// This exists so the user-agent below is ONE pure function instead of three
-/// `#[cfg]`-selected constants. A `cfg`-gated constant is invisible to every other
-/// target's test run, so a wrong UA on macOS or Windows would go unnoticed from a
-/// Linux checkout — which is exactly how the previous arrangement shipped the same
-/// Chrome string for all three.
-///
-/// The per-variant `cfg_attr`s are honest platform tiering, not a papered-over lint: a
-/// variant is *constructed* only by the `content_ua()` arm for its own platform (a
-/// `match` destructures all three but constructs one), so each is dead on the other two.
-/// They keep `dead_code` live everywhere the variant IS built, which a blanket allow
-/// would not. Under `cfg(test)` every variant is constructed by the `ENGINES` table, so
-/// the attributes are simply redundant there.
 #[cfg(any(desktop, test))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ContentEngine {
-    /// WebKitGTK, Linux.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     WebKitLinux,
-    /// WKWebView, macOS. Same engine family as Safari.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     WebKitMac,
-    /// WebView2, Windows. Chromium — so a Chromium UA is HONEST here.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Chromium,
 }
 
-/// The `User-Agent` sent to browsed sites, chosen to MATCH the engine we really run.
-///
-/// **This used to claim `Chrome/148` on every desktop, and that broke Cloudflare on
-/// both WebKit platforms.** Cloudflare's bot scoring compares the claimed UA against
-/// the engine's observable traits (TLS/JA3, HTTP/2 SETTINGS, JS feature surface, the
-/// presence of `navigator.userAgentData` / `window.chrome`). Claiming Chromium over
-/// WebKit fails that comparison, so CF served an interactive Turnstile challenge that
-/// never resolved — `Just a moment...` spinning forever — instead of the page.
-///
-/// Measured on comix.to with a bare WebKitGTK 2.52.5 webview and zero Aegis code, so
-/// this is the ENGINE's behaviour, not our filtering, injection or nav policy:
-///
-/// | UA presented                                                | result |
-/// |------------------------------------------------------------|--------|
-/// | WebKitGTK native (`Version/60.5`)                           | stuck  |
-/// | `Chrome/148`                                                | stuck  |
-/// | `Chrome/148` + faked `userAgentData`/`window.chrome`        | stuck  |
-/// | honest `Version/26.0 Safari/605.1.15`                       | **passed** |
-///
-/// Three things that table settles, each of which was a plausible fix on its own and
-/// is NOT one:
-///
-/// 1. **Faking the missing surfaces does not help.** Installing `userAgentData` and
-///    `window.chrome` to match the Chrome claim still hung. The signal is deeper than
-///    two globals.
-/// 2. **Dropping the override and using the native UA does not help either.**
-///    WebKitGTK's own string claims `Version/60.5` — Safari 15, from 2021 — over a
-///    Safari-26-era engine, so it is internally inconsistent on the *version* axis
-///    where the Chrome string was inconsistent on the *brand* axis. The `native` and
-///    `safari-ua` arms differed only in that one token and the outcome flipped.
-/// 3. **A stale version token is not a neutral default**, and it cannot be caught by a
-///    numeric bound: `Version/60.5` has a HIGHER major than the working `Version/26.0`,
-///    so "major >= 26" would accept the broken string. `every_engines_user_agent_is_
-///    pinned_exactly` is therefore the only thing holding it, which is why it pins the
-///    whole string rather than parsing it.
-///
-/// Windows is the opposite case and keeps Chromium: WebView2 genuinely IS Chromium,
-/// so there is no inconsistency to fix and Chromium is what it should claim. Android
-/// is untouched for the same reason — its `CHROME_UA` over the Chromium WebView is
-/// already truthful.
-///
-/// **Maintenance:** the WebKitGTK↔Safari correspondence is the part that goes stale.
-/// `Version/26.0` matches WebKitGTK 2.52.x; bump BOTH when WebKitGTK moves a major
-/// version. A stale token reproduces the `Version/60.5` failure exactly, and it fails
-/// loudly (CF-protected sites stop loading) rather than silently.
 #[cfg(any(desktop, test))]
 pub(crate) fn content_ua_for(engine: ContentEngine) -> &'static str {
     match engine {
@@ -373,17 +200,6 @@ pub(crate) fn content_ua_for(engine: ContentEngine) -> &'static str {
     }
 }
 
-/// The UA this build actually sends. A `cfg` arm can only pick the engine; the string
-/// itself comes from [`content_ua_for`] so a test can audit every platform at once.
-///
-/// Gated `desktop`, NOT `any(desktop, test)`: the body's arms below are all
-/// `target_os`-selected, so a gate that admitted a platform the arms do not cover would
-/// compile the function with an EMPTY body there. `test` alone did exactly that — a mobile
-/// `--all-targets` lib-test build compiled this with no arm, so the implicit `()` failed
-/// `E0308` against the declared `&'static str`. `desktop` is `!(ios || android)`
-/// (`tauri-build`), which is exactly the platform set the arms cover, and a desktop *test*
-/// build keeps it, so `this_build_sends_the_user_agent_for_the_engine_it_actually_runs`
-/// still runs everywhere it is meaningful.
 #[cfg(desktop)]
 pub(crate) fn content_ua() -> &'static str {
     #[cfg(target_os = "linux")]
@@ -410,7 +226,6 @@ fn is_local_host(url: &Url) -> bool {
     }
 }
 
-/// Emit a `nav.state` carrying the real tab id and page state.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn emit_state(app: &AppHandle, id: u32, url: &str, title: &str, loading: bool) {
     if std::env::var_os("AEGIS_NAV_DEBUG").is_some() {
@@ -438,9 +253,6 @@ pub(crate) fn emit_state(app: &AppHandle, id: u32, url: &str, title: &str, loadi
     );
 }
 
-/// Emit a `nav.failed` event when a page load fails (network error, certificate
-/// error, DNS failure, etc.). The `kind` discriminates load errors (`"load"`) from
-/// certificate errors (`"cert"`).
 #[allow(dead_code)]
 pub(crate) fn emit_nav_failed(
     app: &AppHandle,
@@ -463,8 +275,6 @@ pub(crate) fn emit_nav_failed(
     );
 }
 
-/// Emit a `nav.crashed` event when the webview/renderer process crashes.
-/// Wired on Linux by `linux_layout::connect_nav_failure_label`.
 #[allow(dead_code)]
 pub(crate) fn emit_nav_crashed(app: &AppHandle, id: u32, reason: &str) {
     crate::emit_event(
@@ -477,31 +287,6 @@ pub(crate) fn emit_nav_crashed(app: &AppHandle, id: u32, reason: &str) {
     );
 }
 
-// TODO(M12): Wire platform-specific load-failure and crash signals to the helpers above.
-
-/// The navigation-policy decision shared by every desktop platform: returns `true` to
-/// ALLOW the navigation, `false` to CANCEL it. Runs the overlay-cancel, malware, ad-block
-/// (document-level + pop-under autoclose), and HTTPS-Only checks. Fires for subframes too
-/// (the caller doesn't filter frames) — intentional, so a malware/insecure iframe is caught.
-/// Non-Linux: wired via Tauri's `on_navigation`. Linux: called from our own `decide-policy`
-/// handler (which also adds the gesture/frame-aware redirect guard), because wry otherwise
-/// claims the `decide-policy` signal and our handler never runs.
-///
-/// **KNOWN LIMITATION — the HTTPS-Only arm cannot tell a subframe from the top frame.** It
-/// gets no frame argument, and no desktop path can supply one: Tauri's `on_navigation` is
-/// `Fn(&Url) -> bool` (tauri 2.11.3), and wry reduces each backend's richer signal before
-/// calling us — WebKitGTK's `WebKitNavigationAction` exposes no main-frame API at all (only
-/// `WebKitResponsePolicyDecision` does, checked against webkit2gtk 2.52.5's exported symbols
-/// and headers), WebView2's `NavigationStarting` args are cut down to `Uri()`, and
-/// WKWebView's `WKNavigationAction` never leaves wry's private delegate. Consequence: when
-/// an `http://` SUBFRAME (ad slot, comment widget, embedded map) loads, the arm cancels that
-/// subframe load AND navigates the TAB to the same URL over https, so the page the user was
-/// reading is replaced by the iframe's URL. `httpsOnly` defaults to `true`, so this is the
-/// default path. Deferring the decision to the frame-aware `ResponsePolicyDecision` oracle the
-/// redirect guard uses is the only frame-aware hook the crate owns, and it fires AFTER the
-/// request went out — enforcing HTTPS-Only there would newly send the plaintext `http://`
-/// request this feature exists to prevent. Left unchanged deliberately; see gotcha 13 in
-/// `src-tauri/AGENTS.md`.
 #[cfg(desktop)]
 pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
     if !is_page_navigable(u) {
@@ -571,21 +356,6 @@ pub(crate) fn decide_navigation(app: &AppHandle, nav_id: u32, u: &Url) -> bool {
     true
 }
 
-/// Create a content webview for tab `id` loading `url` as a child of the main
-/// window. The label is `content:<id>`. Initial bounds put it below the chrome;
-/// `view::apply_inset` keeps it sized on inset/resize.
-///
-/// `private` marks the tab as incognito — the webview uses an ephemeral data
-/// partition (`.incognito(true)`) so cookies, localStorage, IndexedDB, and cache
-/// live only in memory and vanish when the webview closes. Platform mapping
-/// (Tauri 2.11.2 / wry 0.55.1):
-///   Linux   WebKitGTK  → WebContext::new_ephemeral() (in-memory WebsiteDataManager)
-///   macOS   WKWebView  → WKWebsiteDataStore::nonPersistentDataStore
-///   Windows WebView2   → SetIsInPrivateModeEnabled(true) (WebView2 ≥101.0.1210.39)
-///   Android: UNSUPPORTED by wry — handled natively in MainActivity (best-effort flush).
-///
-/// Desktop only: uses the `unstable` multi-webview API (`Window::add_child`).
-/// Mobile (single-webview) is a no-op so the chrome still loads.
 #[cfg(desktop)]
 pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Result<()> {
     let Some(window) = app.get_window("main") else {
@@ -820,25 +590,11 @@ pub fn spawn_tab(app: &AppHandle, id: u32, url: Url, private: bool) -> tauri::Re
     Ok(())
 }
 
-/// Mobile placeholder: no separate content webview yet (single-webview platform).
 #[cfg(mobile)]
 pub fn spawn_tab(_app: &AppHandle, _id: u32, _url: Url, _private: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Handle `nav.*` channels. Returns `None` if `channel` is not a nav channel.
-///
-/// PLACE 2 of the three-place rule: these names also live in `shared/types.ts`
-/// (`IPC.nav*`) and in `src/lib/ipcClient.ts`.
-///
-/// Generic over `R: Runtime` purely so the dispatcher is drivable from a
-/// `MockRuntime` test — the renderer's `useNav` depends on the shape of the
-/// `nav.getState` answer, on `nav.back`/`nav.forward` really walking the tab's
-/// history, and on `nav.navigate` refusing a forbidden scheme *before* a webview is
-/// needed, and none of that was observable while this took a concrete
-/// `&AppHandle`. Every callee it uses was already generic except
-/// `settings::home_url`, which was widened with it. The only production caller is
-/// `lib.rs`'s `ipc()` arm, which infers `R = Wry` unchanged.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -960,9 +716,6 @@ pub fn dispatch<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    /// HTTPS-Only must not upgrade a loopback address. `host_str()` keeps an IPv6
-    /// literal's brackets, so `::1` never matched, and only `127.0.0.1` of the whole
-    /// `127.0.0.0/8` block was recognised.
     #[test]
     fn every_loopback_form_is_a_local_host_and_a_lookalike_is_not() {
         let local = |s: &str| super::is_local_host(&url::Url::parse(s).expect("url"));
@@ -986,8 +739,6 @@ mod tests {
         }
     }
 
-    /// The picker's `AEGISPICK:` title is a message to the core; the title hook must
-    /// drop it BEFORE `emit_state`, or the nonce + JSON lands in the tab strip.
     #[test]
     fn the_title_hook_drops_the_picker_sentinel_before_reporting_it() {
         let src = crate::test_support::rust_production_source(include_str!("nav.rs"));
@@ -1008,9 +759,6 @@ mod tests {
         );
     }
 
-    /// Audit 7.7: a pull-to-refresh's hard timeout was a bare `postDelayed` that nothing ever
-    /// removed, so a SECOND refresh of the same tab inside the window had its spinner cleared
-    /// early by the FIRST refresh's stale timeout. Android-only (no Kotlin test set), so pinned.
     #[test]
     fn a_stale_refresh_timeout_cannot_clear_a_newer_refresh() {
         use crate::test_support::{kotlin_fn_body, kotlin_source};
@@ -1025,11 +773,6 @@ mod tests {
         assert!(clear.contains("removeCallbacks(refreshTimeout)"), "{clear}");
     }
 
-    /// Audit 4.5: WebView2 hands back every URI/title as a `PWSTR` the CALLER owns and must free
-    /// with `CoTaskMemFree`. These three Windows modules converted them with `.to_string()` and
-    /// dropped the buffer — one leaked string per request on the WebView2 network tier, i.e. per
-    /// ad/tracker check. Every out-param must go through `webview2_com::take_pwstr`, which
-    /// copies and frees. The files only compile for Windows, so the pin reads them as text here.
     #[test]
     fn every_webview2_out_string_is_freed() {
         for (name, src) in [
@@ -1052,13 +795,6 @@ mod tests {
         }
     }
 
-    /// Audit 3.3: the spawn-time callbacks (page load → history, download → downloads row, new
-    /// window → inherited privateness, Linux title → history title) asked
-    /// `tabs::is_private(app, id)` WHEN THEY FIRED — and that answers `false` for a tab that is
-    /// no longer in the registry. A late event from a private tab that was just closed (a
-    /// download finishing, a final page-load, a popup) was therefore recorded as NORMAL. They
-    /// now use the `private` the webview was SPAWNED with, which cannot change and cannot be
-    /// forgotten. Text pin over production source: no MockRuntime test can spawn a webview.
     #[test]
     fn spawn_time_callbacks_use_the_privateness_the_tab_was_spawned_with() {
         let nav = crate::test_support::rust_production_source(include_str!("nav.rs"));
@@ -1078,24 +814,20 @@ mod tests {
         let end = start + layout[start..].find("\n}\n").expect("end");
         assert!(!layout[start..end].contains("is_private("));
     }
+    #[cfg(desktop)]
+    use super::content_ua;
     use super::{
         content_ua_for, dispatch, forget_tab_content, forget_tab_loading, is_navigable,
         is_page_navigable, mark_tab_has_content, note_tab_loading, parse_navigable, reload_or_stop,
         reload_or_stop_action, require_navigable, should_autoclose_popunder, tab_is_loading,
         tabs_with_content, ContentEngine, ReloadOrStop,
     };
-    // `content_ua` does not exist off `desktop` (see its `cfg` gate), so an unconditional
-    // `use` would be an unresolved import there and a dead one here.
-    #[cfg(desktop)]
-    use super::content_ua;
     use crate::test_support::with_tmp_app;
     use crate::test_support::{kotlin_fn_body, kotlin_source, rust_production_source};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use tauri::{AppHandle, Manager, Runtime, Url};
 
-    /// Every platform's UA at once, which is the whole point of routing the string
-    /// through `content_ua_for` instead of a `#[cfg]`-selected constant.
     const ENGINES: [ContentEngine; 3] = [
         ContentEngine::WebKitLinux,
         ContentEngine::WebKitMac,
@@ -1104,9 +836,6 @@ mod tests {
 
     #[test]
     fn the_content_webview_presents_an_honest_user_agent() {
-        // THE defect, as an invariant: a UA may claim Chromium only where Chromium IS
-        // the engine. Claiming Chrome over WebKit is what made Cloudflare serve an
-        // interactive challenge that never resolved (see `content_ua_for`'s table).
         for engine in ENGINES {
             let ua = content_ua_for(engine);
             let claims_chrome = ua.contains("Chrome/");
@@ -1121,18 +850,12 @@ mod tests {
 
     #[test]
     fn a_webkit_engine_advertises_a_safari_version() {
-        // SHAPE only, deliberately: the token's VALUE cannot be bounded numerically,
-        // because WebKitGTK's stale `Version/60.5` has a higher major (60) than the
-        // working `Version/26.0`. So a ">= 26" check here would accept the broken
-        // string; `every_engines_user_agent_is_pinned_exactly` is what catches that,
-        // and this test is only here to catch a UA that stops being Safari-shaped.
         for engine in [ContentEngine::WebKitLinux, ContentEngine::WebKitMac] {
             let ua = content_ua_for(engine);
             assert!(
                 ua.contains("Version/") && ua.contains("Safari/"),
                 "{engine:?} sends {ua:?}: a WebKit engine must present a Safari version"
             );
-            // WebKitGTK's frozen AppleWebKit build number, not Chromium's 537.36.
             assert!(
                 ua.contains("AppleWebKit/605.1.15"),
                 "{engine:?} sends {ua:?}: expected the WebKit AppleWebKit build number"
@@ -1147,8 +870,6 @@ mod tests {
 
     #[test]
     fn every_engines_user_agent_is_pinned_exactly() {
-        // The literal strings, so a silent edit (or a WebKitGTK bump that forgets the
-        // Safari token) is a red test rather than a live regression.
         for (engine, expected) in [
             (
                 ContentEngine::WebKitLinux,
@@ -1172,8 +893,6 @@ mod tests {
 
     #[test]
     fn this_build_sends_the_user_agent_for_the_engine_it_actually_runs() {
-        // The wiring half: catches a `#[cfg]` arm pointing at the wrong engine, which is
-        // precisely how one Chrome string shipped for all three platforms before.
         #[cfg(target_os = "linux")]
         assert_eq!(content_ua(), content_ua_for(ContentEngine::WebKitLinux));
         #[cfg(target_os = "macos")]
@@ -1184,12 +903,6 @@ mod tests {
 
     #[test]
     fn a_cfg_gate_never_admits_a_platform_whose_body_arm_is_missing() {
-        // THE defect, as an invariant: `content_ua` was gated `any(desktop, test)` while every
-        // one of its body arms is `target_os`-selected. `test` alone therefore admitted a mobile
-        // `--all-targets` lib-test build, which compiled the function with NO arm — so the
-        // implicit `()` body failed `E0308` against the declared `&'static str`. No Linux build
-        // can see that, and CI's cross-target leg does not pass `--all-targets`, so this pin is
-        // the only automated guard.
         let src = rust_production_source(include_str!("nav.rs"));
         let lines: Vec<&str> = src.lines().collect();
         let sig = lines
@@ -1206,7 +919,6 @@ mod tests {
             "content_ua's gate admits `test`, which on a mobile --all-targets build compiles it \
              with no body arm and fails E0308. Found: {gate}"
         );
-        // The other half: every platform `desktop` admits needs an arm, or it compiles empty.
         let body: Vec<&str> = lines[sig..]
             .iter()
             .take_while(|l| **l != "}")
@@ -1224,17 +936,14 @@ mod tests {
 
     #[test]
     fn autoclose_only_nonactive_blank_tabs() {
-        // A background (non-active) tab that never showed content → close the shell.
         assert!(should_autoclose_popunder(7, 3, false));
-        // The ACTIVE tab is never auto-closed, even with no content — it's the user's tab.
         assert!(!should_autoclose_popunder(3, 3, false));
-        // A tab that already loaded a real page is kept (the ad nav is still blocked).
         assert!(!should_autoclose_popunder(7, 3, true));
     }
 
     #[test]
     fn content_flag_round_trips() {
-        let id = 99_001; // unlikely to collide with other tests sharing the global
+        let id = 99_001;
         assert!(!tabs_with_content()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1251,20 +960,12 @@ mod tests {
             .contains(&id));
     }
 
-    // ── scheme allowlist ───────────────────────────────────────────────────
-    //
-    // These pin the predicate the six call sites depend on. The call sites themselves
-    // (`tabs::dispatch`) take a concrete wry `&AppHandle` and so cannot be driven from
-    // a MockRuntime test — that is a pre-existing limitation of those signatures, not
-    // of this check, and it is why the predicate is pure and tested here.
-
     #[test]
     fn http_and_https_are_navigable() {
         for raw in [
             "http://example.com/",
             "https://example.com/",
             "https://example.com:8443/a?b=c#d",
-            // The url crate lowercases the scheme, so mixed case needs no special case.
             "HTTPS://EXAMPLE.COM/",
             "HtTp://example.com/",
         ] {
@@ -1275,11 +976,8 @@ mod tests {
 
     #[test]
     fn about_blank_is_navigable_but_other_about_pages_are_not() {
-        // A new tab starts here and the pop-under shell logic keys off it.
         assert!(is_navigable(&Url::parse("about:blank").unwrap()));
-        // A benign fragment must not break a legitimate blank tab.
         assert!(is_navigable(&Url::parse("about:blank#x").unwrap()));
-        // about:config & friends are privileged pages we have no policy for.
         for raw in ["about:config", "about:blankx", "about:"] {
             let Ok(u) = Url::parse(raw) else { continue };
             assert!(!is_navigable(&u), "{raw} must not be navigable");
@@ -1288,11 +986,6 @@ mod tests {
 
     #[test]
     fn a_page_may_load_about_srcdoc_but_it_is_never_recorded() {
-        // The two halves of the split, asserted together because the BUG is the
-        // combination: a page must be able to load a sandboxed `about:srcdoc` frame
-        // (Cloudflare's Turnstile widget; refusing it hangs the challenge forever), and
-        // it must NOT be recordable as a tab address, or session restore re-spawns a
-        // blank tab on every launch.
         let u = Url::parse("about:srcdoc").expect("about:srcdoc parses");
         assert!(
             is_page_navigable(&u),
@@ -1312,9 +1005,6 @@ mod tests {
 
     #[test]
     fn about_srcdoc_is_the_only_thing_the_page_gate_widens() {
-        // `is_page_navigable` must be `is_navigable` and NOT ONE SCHEME MORE, so every
-        // member the recorded gate refuses must stay refused — including the `about:`
-        // lookalikes, which are how a future edit would smuggle a second widening in.
         let still_refused = [
             "about:config",
             "about:srcdocx",
@@ -1341,15 +1031,10 @@ mod tests {
 
     #[test]
     fn the_page_gate_admits_exactly_the_recorded_set_plus_a_bare_srcdoc() {
-        // The other half of the partition, so the test above cannot pass on a page gate
-        // that refuses EVERYTHING (which would satisfy it just as well).
         for raw in [
             "http://ok.test/",
             "https://ok.test/",
             "about:blank",
-            // A fragment is not part of `path()`, so `about:blank#x` passes today and
-            // `about:srcdoc#frag` must behave the same way — the existing precedent is
-            // deliberate, not an oversight.
             "about:blank#x",
             "about:srcdoc#frag",
         ] {
@@ -1365,18 +1050,12 @@ mod tests {
                 assert!(recorded, "{raw} must also stay recordable");
             }
         }
-        // A bare `about:srcdoc` is the single admitted difference, and it is load-only.
         let srcdoc = Url::parse("about:srcdoc").expect("parses");
         assert!(is_page_navigable(&srcdoc) && !is_navigable(&srcdoc));
     }
 
     #[test]
     fn the_page_navigation_gate_is_the_one_decide_navigation_consults() {
-        // WIRING. `decide_navigation` takes a concrete `&AppHandle`, so no `MockRuntime`
-        // test can reach it (unlike the `R: Runtime` dispatchers), and the observable —
-        // "a page may load about:srcdoc" — lives entirely in which list the guard reads.
-        // Read through `rust_production_source` so this pin cannot be satisfied by its own
-        // literal or by the surrounding prose: comments and the test module are both cut.
         let prod = rust_production_source(include_str!("nav.rs"));
         assert!(
             prod.contains("if !is_page_navigable(u)"),
@@ -1384,8 +1063,6 @@ mod tests {
              Cloudflare Turnstile about:srcdoc frame is cancelled again and the challenge \
              hangs forever."
         );
-        // …and the RECORDING list must stay the strict one everywhere it is consulted, or
-        // tabs.json grows a blank about:srcdoc tab on every launch.
         for (owner, needle) in [
             ("tabs.recordNav", "require_navigable"),
             ("nav.home", "require_navigable"),
@@ -1406,7 +1083,7 @@ mod tests {
             "file:///etc/passwd",
             "file:///home/u/.ssh/id_rsa",
             "javascript:alert(1)",
-            "JavaScript:alert(1)", // scheme is case-insensitive; must still be refused
+            "JavaScript:alert(1)",
             "data:text/html,<script>alert(1)</script>",
             "blob:https://example.com/abc",
             "ftp://example.com/",
@@ -1423,45 +1100,29 @@ mod tests {
     fn require_navigable_names_the_scheme_it_refused() {
         let u = Url::parse("file:///etc/passwd").unwrap();
         let err = require_navigable(&u).expect_err("file: must be refused");
-        // The message has to name the scheme, or the renderer's error toast is useless.
         assert!(err.contains("file"), "error should name the scheme: {err}");
         assert!(require_navigable(&Url::parse("https://ok.test/").unwrap()).is_ok());
     }
 
     #[test]
     fn parse_navigable_reports_a_parse_error_before_a_scheme_error() {
-        // Not a URL at all → the parse error, not a confusing "empty scheme" refusal.
         let e = parse_navigable("not a url").expect_err("garbage must be refused");
         assert!(e.contains("invalid url"), "got: {e}");
-        // Parses fine but the wrong scheme → the scheme refusal.
         let e = parse_navigable("file:///etc/passwd").expect_err("file: must be refused");
         assert!(e.contains("file"), "got: {e}");
-        // The happy path returns the parsed Url for the caller to navigate to.
         assert_eq!(
             parse_navigable("https://example.com/x").unwrap().as_str(),
             "https://example.com/x"
         );
     }
 
-    /// The Stop branch of the Reload/Stop button, driven through the real `reload_or_stop`.
-    ///
-    /// The observable is `redirect_guard::PendingNavs`, which the Stop branch arms via
-    /// `expect` — state work that needs no webview, so the branch is observable on the
-    /// mock (which has none). `reload_or_stop_action` is the pure decision, asserted
-    /// inline so the helper and the pure fn cannot drift apart.
-    ///
-    /// HONEST LIMIT: this pins that the Stop branch is TAKEN and that the tab's loading
-    /// state is settled. The `navigate(about:blank)` call itself is not observable from
-    /// Linux — there is no webview on the mock runtime — so it is compile-verified only.
     #[test]
     fn a_settled_tab_reloads_and_a_loading_tab_is_stopped() {
-        // The pure decision, both ways: this is the branch the whole fix rests on.
         assert_eq!(reload_or_stop_action(true), ReloadOrStop::Stop);
         assert_eq!(reload_or_stop_action(false), ReloadOrStop::Reload);
 
-        let id = 4_240_001u32; // unlikely to collide with other tests sharing the global
+        let id = 4_240_001u32;
         with_tmp_app(|app| {
-            // A SETTLED tab: no load in flight, so the button reloads and arms nothing.
             note_tab_loading(id, true);
             note_tab_loading(id, false);
             assert!(!tab_is_loading(id), "the load edge must have been recorded");
@@ -1474,10 +1135,6 @@ mod tests {
                 "a settled tab reloads in place and must arm no navigation, got {armed:?}"
             );
 
-            // A LOADING tab: the button abandons the load, which is a navigation to the
-            // blank page, so it DOES arm one — and that is what a test without a webview
-            // can see. Passing `None` for the webview proves the arming happens before the
-            // webview is needed, so the branch is not skipped for want of one.
             note_tab_loading(id, true);
             reload_or_stop(app, id, None);
             let armed: HashMap<u32, String> =
@@ -1487,8 +1144,6 @@ mod tests {
                 Some("about:blank"),
                 "a loading tab must be stopped by abandoning the load for the blank page"
             );
-            // …and the flag is cleared here rather than waiting for a `Finished` edge
-            // that will never arrive, so the next press reloads instead of re-stopping.
             assert!(
                 !tab_is_loading(id),
                 "Stop must settle the tab's loading flag, or the next press stops again"
@@ -1497,25 +1152,6 @@ mod tests {
         });
     }
 
-    // ── nav.* dispatch (PLACE 2 of the three-place rule) ─────────────────
-    //
-    // What is worth pinning here is what the CHROME depends on and what the SCHEME
-    // POLICY depends on, neither of which was reachable while `dispatch` took a
-    // concrete `&AppHandle`: that an unowned channel falls THROUGH (a `Some(..)` here
-    // would swallow the channel in `ipc()` and no later arm would run), that
-    // `nav.navigate` refuses a forbidden scheme, that the `nav.getState` answer is
-    // complete and per-tab, and that the back/forward channels really walk the tab's
-    // history rather than only the webview's.
-    //
-    // HONEST LIMIT: the mock runtime has no webview, so `app.get_webview(..)` is
-    // `None` for every label. That is what makes the scheme refusal observable at all
-    // (it must be decided BEFORE the webview lookup) and it also means the arms that
-    // need one are exercised only through their side effects on state. So the
-    // `navigate` calls themselves — and `nav.home`'s point-of-use
-    // `require_navigable` check, which sits INSIDE `if let Some(w) = content` and is
-    // therefore unreachable here — are compile-verified only.
-
-    /// One `nav.*` call, with the routing already asserted by the caller.
     fn nav_call<R: Runtime>(
         app: &AppHandle<R>,
         channel: &str,
@@ -1527,9 +1163,6 @@ mod tests {
         }
     }
 
-    /// The one-shot expected-navigation table as a plain map. `nav.reloadOrStop`'s
-    /// Stop branch arms it, and arming is state work that needs no webview — which is
-    /// why it is the observable for that channel.
     fn armed_navs<R: Runtime>(app: &AppHandle<R>) -> HashMap<u32, String> {
         app.state::<crate::redirect_guard::PendingNavs>()
             .0
@@ -1538,7 +1171,6 @@ mod tests {
             .clone()
     }
 
-    /// Record two navigations on a tab, so it has somewhere to go back to.
     fn give_history<R: Runtime>(app: &AppHandle<R>, id: u32) {
         let tabs = app.state::<crate::tabs::Tabs>();
         let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -1554,10 +1186,10 @@ mod tests {
     fn nav_dispatch_declines_every_channel_it_does_not_own() {
         with_tmp_app(|app| {
             for channel in [
-                "nav",          // the prefix, not a channel
-                "nav.goBack",   // camelCase is a DIFFERENT channel (the real one is `nav.back`)
-                "nav.getstate", // channel names are exact, not case-folded
-                "nav.state",    // an EVENT name, and `emit_event` translates `.`→`:` for it
+                "nav",
+                "nav.goBack",
+                "nav.getstate",
+                "nav.state",
                 "tabs.list",
                 "settings.get",
                 "view.getState",
@@ -1588,16 +1220,13 @@ mod tests {
                     "the refusal must name the scheme the renderer's toast shows: got {err}"
                 );
             }
-            // Not a URL at all → the parse error, not a confusing "empty scheme" refusal.
             let err = nav_call(app, "nav.navigate", json!({ "url": "not a url" }))
                 .expect_err("garbage must be refused");
             assert!(err.contains("invalid url"), "got: {err}");
-            // A missing `url` is a refusal too, never a silent success.
             assert!(
                 nav_call(app, "nav.navigate", json!({})).is_err(),
                 "a nav.navigate with no url must not report success"
             );
-            // …and the schemes the policy DOES allow go through.
             for raw in [
                 "https://example.com/x",
                 "http://example.com/",
@@ -1619,15 +1248,12 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .active_id();
             give_history(app, active);
-            let other = active.wrapping_add(9_001); // a tab id that does not exist
+            let other = active.wrapping_add(9_001);
 
-            // No `viewId` → the ACTIVE tab, which is what the toolbar reads on mount.
             let s = nav_call(app, "nav.getState", json!({})).expect("getState must answer");
             assert_eq!(s["viewId"].as_u64(), Some(active as u64));
             assert_eq!(s["canGoBack"], json!(true), "the active tab has history");
             assert_eq!(s["canGoForward"], json!(false), "…and is at the end of it");
-            // `useNav` reads all of these; a missing or wrongly-typed one is a crash or a
-            // blank address bar in the chrome, and nothing else covers this answer's shape.
             for k in [
                 "url",
                 "title",
@@ -1638,12 +1264,8 @@ mod tests {
             ] {
                 assert!(s.get(k).is_some(), "nav.getState must report {k}: {s}");
             }
-            // No webview on the mock, so `url` takes its documented fallback rather than
-            // reporting nothing the chrome would have to null-check.
             assert_eq!(s["url"].as_str(), Some("about:blank"), "got {s}");
 
-            // An EXPLICIT `viewId` is answered for THAT tab: the flags are per-tab, and a
-            // tab with no history of its own must not inherit the active tab's.
             let s = nav_call(app, "nav.getState", json!({ "viewId": other }))
                 .expect("getState must answer for any tab");
             assert_eq!(s["viewId"].as_u64(), Some(other as u64));
@@ -1653,7 +1275,6 @@ mod tests {
                 "a tab with no history cannot go back"
             );
             assert_eq!(s["canGoForward"], json!(false));
-            // The active tab's own state is untouched by asking about another one.
             let s = nav_call(app, "nav.getState", json!({ "viewId": active })).expect("answered");
             assert_eq!(s["canGoBack"], json!(true));
         });
@@ -1670,7 +1291,6 @@ mod tests {
                 .active_id();
             give_history(app, id);
 
-            // Back once: the forward stack opens up, which is what enables the button.
             nav_call(app, "nav.back", json!({})).expect("nav.back must answer");
             let s = nav_call(app, "nav.getState", json!({})).expect("answered");
             assert_eq!(
@@ -1684,10 +1304,6 @@ mod tests {
                 "going back must open the forward stack"
             );
 
-            // Back to the very start, then one more: the ends are no-ops, not errors and
-            // not an underflow. (The webview's own history is what stops the navigation on
-            // a real platform; the registry is the chrome's source of truth for the
-            // button states, so it must settle, not run away.)
             nav_call(app, "nav.back", json!({})).expect("nav.back must answer");
             nav_call(app, "nav.back", json!({})).expect("an exhausted back must still answer");
             let s = nav_call(app, "nav.getState", json!({})).expect("answered");
@@ -1698,7 +1314,6 @@ mod tests {
             );
             assert_eq!(s["canGoForward"], json!(true));
 
-            // Forward again, and past the end: still a no-op.
             nav_call(app, "nav.forward", json!({})).expect("nav.forward must answer");
             nav_call(app, "nav.forward", json!({})).expect("an exhausted forward must answer");
             nav_call(app, "nav.forward", json!({})).expect("an exhausted forward must answer");
@@ -1714,10 +1329,6 @@ mod tests {
                 "and going forward must keep the way back"
             );
 
-            // A STALE `viewId` — a tab that no longer exists, which is exactly what the
-            // chrome sends if the tab closed between the state it read and the click —
-            // must NOT fall back to the active tab. Falling back would navigate the tab
-            // the user is looking at, out from under them, on a click aimed at nothing.
             nav_call(app, "nav.back", json!({ "viewId": id.wrapping_add(9_002) }))
                 .expect("answered");
             let s = nav_call(app, "nav.getState", json!({})).expect("answered");
@@ -1742,7 +1353,6 @@ mod tests {
             note_tab_loading(active, true);
             note_tab_loading(other, true);
 
-            // No `viewId` → the ACTIVE tab, which is what the toolbar button acts on.
             nav_call(app, "nav.reloadOrStop", json!({})).expect("must answer");
             assert!(
                 armed_navs(app).get(&active).map(String::as_str) == Some("about:blank"),
@@ -1754,9 +1364,6 @@ mod tests {
                 "the stop must settle the tab's loading flag, or the next press stops again"
             );
 
-            // An EXPLICIT `viewId` acts on THAT tab. Re-arm the active tab's loading edge
-            // first (the call above settled it), so a dispatch that quietly fell back to
-            // the active tab would be caught rather than looking correct.
             note_tab_loading(active, true);
             nav_call(app, "nav.reloadOrStop", json!({ "viewId": other })).expect("must answer");
             let armed = armed_navs(app);
@@ -1770,9 +1377,6 @@ mod tests {
                 "an explicit viewId must not fall back to the active tab"
             );
 
-            // A SETTLED tab reloads in place and arms no navigation at all. The table is
-            // cleared first: nothing CONSUMES an entry without a real navigation, and the
-            // mock has none, so the two arms above would still be sitting in it.
             app.state::<crate::redirect_guard::PendingNavs>()
                 .0
                 .lock()
@@ -1793,27 +1397,10 @@ mod tests {
         });
     }
 
-    /// Wave 6.10: the Android content WebView is a native `WebView`, so it does not
-    /// go through `decide_navigation` — the scheme policy there is desktop-only. Kotlin
-    /// has its own copy, `MainActivity.isLoadableUrl`, and for years nothing checked the
-    /// two against each other, so they had drifted into DIFFERENT lists
-    /// (`is_navigable` = http/https/about:blank, `isLoadableUrl` = http/https/ANY `about:`)
-    /// while the main-frame `shouldOverrideUrlLoading` consulted NEITHER and let every
-    /// non-`http` navigation proceed (`return false` = "let the WebView do it").
-    ///
-    /// There is no Kotlin test source set, so the drift is pinned from here: this test
-    /// reads the Kotlin source and asserts the allowlist it spells is the same set this
-    /// module enforces. It is a TEXT pin on purpose — it is the only thing that can catch
-    /// a future Kotlin edit, and it fails the Rust suite if the two lists ever diverge
-    /// again. (`script/`Kotlin half is compile-verified only; the behaviour still needs a
-    /// device check.)
     fn kotlin_main_activity() -> String {
         kotlin_source("MainActivity.kt")
     }
 
-    /// The body of the Kotlin `fun isLoadableUrl`, from its opening brace to the one
-    /// that closes it. Brace counting, not a line range, so inserting a line inside the
-    /// function cannot silently narrow what this test looks at.
     fn kotlin_is_loadable_body(src: &str) -> String {
         let start = src.find("private fun isLoadableUrl(").expect(
             "MainActivity.kt no longer has a private fun isLoadableUrl — rename it and this test",
@@ -1838,24 +1425,11 @@ mod tests {
         panic!("isLoadableUrl has no matching closing brace");
     }
 
-    /// 6.12 #4: `Bridge.openExternal` hands a URL to another app through `ACTION_VIEW`,
-    /// and it is a `@JavascriptInterface` method on the CHROME WebView — so it is
-    /// reachable by anything that can run script in the chrome document, and it used to
-    /// fire the intent on whatever string it was handed. It is pinned here, with no
-    /// Kotlin test source set to pin it from, the same way the content-WebView allowlist
-    /// is (see [kotlin_is_loadable_body]).
-    ///
-    /// The list is http/https only — a stricter set than [isLoadableUrl], because handing
-    /// a URL to another app is a different act from loading it in a tab, and there is
-    /// nothing legitimate to hand over except a web address.
     #[test]
     fn the_android_external_url_allowlist_is_http_and_https_and_nothing_else() {
         let src = kotlin_main_activity();
         let body =
             crate::test_support::kotlin_fn_body(&src, "private fun isExternallyOpenableUrl(");
-        // The two schemes that must be accepted. Asserted as the comparison the Kotlin
-        // spells, not as the word appearing anywhere — the helper's own KDoc names the
-        // schemes it refuses, so a bare substring check would match the comment.
         for scheme in ["http", "https"] {
             assert!(
                 body.contains(&format!("scheme == \"{scheme}\"")),
@@ -1863,9 +1437,6 @@ mod tests {
                  caller — a hardcoded https release URL — would stop working. Body was:\n{body}"
             );
         }
-        // And the schemes it must NOT accept. `about:` is in this list deliberately:
-        // `isLoadableUrl` allows `about:blank` for a tab, and allowing it here too would
-        // be the same "a third scheme list" drift the Kotlin comment describes.
         for refused in [
             "about",
             "data",
@@ -1884,9 +1455,6 @@ mod tests {
                  defect this test exists to catch. Body was:\n{body}"
             );
         }
-        // The refusal must be reached, not merely declared: `openExternal` has to consult
-        // the helper before it builds the intent. A helper nothing calls is the shape
-        // the drift guard was written to be blind to.
         let ext = crate::test_support::kotlin_fn_body(&src, "fun openExternal(url: String)");
         assert!(
             ext.contains("!isExternallyOpenableUrl(url)"),
@@ -1900,28 +1468,10 @@ mod tests {
         );
     }
 
-    /// The Android Back button was dead on every release build, and nothing in the crate
-    /// could see it. `MainActivity`'s only back handling was a `@Deprecated override fun
-    /// onBackPressed()`, but on API 33+ `ComponentActivity` registers an
-    /// `OnBackInvokedDispatcher` observer on `ON_CREATE`, and with no callback enabled on
-    /// `onBackPressedDispatcher` the dispatcher's fallback runnable calls
-    /// `androidx.core.app.ComponentActivity.onBackPressed()` NON-virtually (verified with
-    /// `javap` against androidx.activity 1.10.1) — the superclass, not the override. So the
-    /// documented three-tier precedence (close a chrome sheet, else page-back, else exit)
-    /// never ran and Back exited the app. `TauriActivity` pins
-    /// `handleBackNavigation = false`, so WryActivity registers no callback of its own.
-    ///
-    /// There is NO Kotlin test source set, so the Kotlin half of this fix is
-    /// compile-verified (Gradle) and nothing else; these text pins are the substitute, and
-    /// they are written to go red on the three properties whose loss restores the bug: the
-    /// dispatcher callback is INSTALLED, it runs the SHARED precedence, and its exit arm
-    /// cannot re-enter itself.
     #[test]
     fn android_back_press_runs_the_three_tier_precedence_from_the_dispatcher() {
         let src = kotlin_main_activity();
 
-        // 1. Installed. A declared-but-unregistered callback is the defect itself, and a
-        //    helper nothing calls is exactly the shape the IPC drift guard is blind to.
         let on_create = kotlin_fn_body(&src, "override fun onCreate(");
         assert!(
             on_create.contains("installBackCallback()"),
@@ -1942,11 +1492,6 @@ mod tests {
             "the callback must delegate to the shared precedence rather than re-implement it, \
              so the two entry points cannot drift. Body was:\n{install}"
         );
-        // 2. The exit arm. `super.onBackPressed()` here would resolve to
-        //    androidx.activity.ComponentActivity.onBackPressed() ==
-        //    getOnBackPressedDispatcher().onBackPressed(), which re-enters THIS callback and
-        //    leaves the app un-exitable; the fix disables the callback first, so the press
-        //    lands on the dispatcher's fallback (the platform default).
         assert!(
             install.contains("isEnabled = false")
                 && install.contains("onBackPressedDispatcher.onBackPressed()"),
@@ -1960,8 +1505,6 @@ mod tests {
              callback is still enabled, so the press loops instead of exiting. Body was:\n{install}"
         );
 
-        // 3. The policy, in order: a chrome sheet outranks page-back, page-back outranks
-        //    exit, and the sheet arm really closes the sheet.
         let policy = kotlin_fn_body(&src, "private fun handleBackPress(");
         let sheet = policy.find("backInterceptActive").unwrap_or_else(|| {
             panic!(
@@ -1988,8 +1531,6 @@ mod tests {
             "the sheet arm must call the chrome's own back handler, not just consume the press. \
              Body was:\n{policy}"
         );
-        // 4. The legacy platform entry point keeps the SAME policy rather than a second copy,
-        //    so an OEM that still routes Back to the override behaves identically.
         let legacy = kotlin_fn_body(&src, "override fun onBackPressed()");
         assert!(
             legacy.contains("handleBackPress()") && legacy.contains("super.onBackPressed()"),
@@ -1998,27 +1539,6 @@ mod tests {
         );
     }
 
-    /// The main-frame `shouldOverrideUrlLoading` as CODE: the FIRST such override in
-    /// `MainActivity.kt` (the popup temp WebView's is the second), sliced to its
-    /// MATCHING closing brace, with comment lines dropped.
-    ///
-    /// The shared `test_support::kotlin_fn_body` cannot be used here because it looks a
-    /// function up by DECLARATION text, and this one is a member of an anonymous
-    /// `object : WebChromeClient()` that exists once per tab. Brace counting rather than
-    /// a byte window, because inserting lines inside the function must not silently
-    /// narrow what these tests look at; comment stripping because the function's own
-    /// comment QUOTES the bypass it replaced, so a negative assert against raw text
-    /// would match the documentation of the bug instead of the bug.
-    /// Android's half of the tab-title fix must keep pushing a title. There is no
-    /// Kotlin test source set, so a source-text pin is the only thing that can catch a
-    /// future edit that deletes the override — and the symptom would be a silently
-    /// stale tab strip on a phone, which no Rust test could otherwise see.
-    ///
-    /// Asserts the CALL and not just the override: a `onReceivedTitle` that never
-    /// called `pushNavState` would compile and pass a presence-only check while
-    /// doing nothing. `pushNavState` is asserted rather than the title, because the
-    /// payload it builds already carried `title` and that is the part the chrome
-    /// reads.
     #[test]
     fn the_android_tab_title_change_pushes_nav_state_with_it() {
         let src = kotlin_main_activity();
@@ -2028,26 +1548,12 @@ mod tests {
             "MainActivity.kt's onReceivedTitle no longer pushes nav state, so a page that \
              renames itself would leave this tab's title stale: {body}"
         );
-        // The per-tab id is what makes the push land on the right tab, and the tab's
-        // OWN webview is what makes `title` describe this tab rather than the active one.
         assert!(
             body.contains("pushNavState(id,") && body.contains("view"),
             "onReceivedTitle must push the tab's own id and webview, not the active tab's: {body}"
         );
     }
 
-    /// The desktop half: the wry builder must register `on_document_title_changed`, and
-    /// it must go through `emit_state` so the chrome's ONE `nav.state` subscriber serves
-    /// desktop and Android alike. A direct `tabs::set_title` call here would still update
-    /// the tab but would leave the two platforms on different code paths — the
-    /// opposite of what the shared handler is for.
-    ///
-    /// Both asserts read `test_support::rust_production_source`, NOT the whole file.
-    /// This test is itself a line of `nav.rs`, so `include_str!("nav.rs")` hands it the
-    /// very literals it searches for and the pin is satisfied by its own ASSERTION: a
-    /// probe that deleted the `on_document_title_changed` hook outright — all three
-    /// lines, closure included — left this test GREEN. It proved nothing about the
-    /// code, and would have shipped the regression it claims to catch.
     #[test]
     fn the_content_webview_reports_a_title_the_page_changed_itself() {
         let src = crate::test_support::rust_production_source(include_str!("nav.rs"));
@@ -2098,7 +1604,6 @@ mod tests {
     #[test]
     fn the_android_scheme_allowlist_is_the_same_set_this_module_enforces() {
         let body = kotlin_is_loadable_body(&kotlin_main_activity());
-        // Every scheme this module accepts must be named in the Kotlin allowlist …
         for scheme in ["http", "https", "about"] {
             assert!(
                 body.contains(&format!("scheme == \"{scheme}\"")),
@@ -2106,7 +1611,6 @@ mod tests {
                  the two lists have diverged. Body was:\n{body}"
             );
         }
-        // … and Kotlin must not have grown a scheme this module refuses.
         for refused in [
             "data",
             "file",
@@ -2122,9 +1626,6 @@ mod tests {
                  refuses — the drift this test exists to catch. Body was:\n{body}"
             );
         }
-        // The `about:` case is narrowed to `about:blank`, matching `u.path() == "blank"`
-        // here. Asserted as a PROPERTY (a Kotlin `about:` that is not blank-and-only is
-        // what drifted) rather than by string-matching the whole expression.
         assert!(
             body.contains("uri.path == \"blank\""),
             "Android's isLoadableUrl no longer restricts `about:` to about:blank; this module \
@@ -2135,10 +1636,6 @@ mod tests {
     #[test]
     fn the_android_main_frame_navigation_no_longer_bypasses_the_allowlist() {
         let code = kotlin_main_frame_code(&kotlin_main_activity());
-        // The bypass was `if (!raw.startsWith("http")) return false`, and `false` is
-        // WebView's "carry on" answer. Its return value cannot be asserted from here (no
-        // device), so the pin is on the *decision*: the override must now consult the
-        // allowlist, and no non-http prefix test may hand the WebView a green light.
         assert!(
             code.contains("isLoadableUrl(raw)"),
             "the main-frame shouldOverrideUrlLoading must gate on isLoadableUrl, not on an \
@@ -2152,21 +1649,6 @@ mod tests {
              Snippet was:\n{code}"
         );
     }
-    /// A full-window chrome overlay (Settings / Downloads / the shield) covers the page
-    /// while it is open, and desktop refuses any navigation the CONTENT initiates in
-    /// that state — `nav::decide_navigation` reads the managed `view::ContentInset` and
-    /// bails on `lay.overlay && !lay.sidebar`, because malvertising fires top-frame
-    /// redirects off the resize/blur that OPENING an overlay causes.
-    ///
-    /// Android had the flag (`overlayHidden`, set by `setContentHidden`, which is the
-    /// mirror of `view.setChromeOverlay`) but only used it for VISIBILITY: the page kept
-    /// loading underneath the overlay, the destination still reached `pageUrls[id]`, and
-    /// `NativeHistory.recordVisit` recorded a visit the user never asked for.
-    ///
-    /// Again a TEXT pin — there is no Kotlin test source set, so this is the only thing
-    /// that can catch a future Kotlin edit, and it fails the Rust suite on drift. The
-    /// observable is the DECISION (a guard that consumes the navigation) and its ORDER
-    /// relative to the redirect guard, not a return value, which no Linux test can see.
     #[test]
     fn the_android_overlay_cancels_page_initiated_navigations_like_desktop() {
         let src = kotlin_main_activity();
@@ -2180,8 +1662,6 @@ mod tests {
                  pageUrls[] and NativeHistory.recordVisit. Snippet was:\n{code}"
             )
         });
-        // The guard must CONSUME the navigation — `true` is WebView's "handled, do not
-        // proceed". A log-only guard would be the same bug wearing a message.
         let block = &code[guard
             ..code[guard..]
                 .find('}')
@@ -2192,9 +1672,6 @@ mod tests {
             "the `overlayHidden` guard logs but does not consume the navigation; `return true` \
              is what stops the WebView loading it. Snippet was:\n{code}"
         );
-        // ORDER, the same one desktop uses: after the scheme allowlist, before the
-        // anti-malvertising redirect guard. Checked because moving it later would let the
-        // overlay mask a refusal the user is meant to be told about.
         let redirect_guard = code.find("redirectBlocked(").unwrap_or_else(|| {
             panic!(
                 "the main-frame hook no longer calls redirectBlocked( — the redirect guard \
@@ -2206,9 +1683,6 @@ mod tests {
             "the overlay check must come BEFORE the anti-malvertising redirect guard, the same \
              ORDER `nav::decide_navigation` uses; it now runs after it."
         );
-        // And the flag must still be what the chrome sets: `setContentHidden` is the only
-        // writer, so a rename cannot leave the guard permanently false — which would look
-        // exactly like the bug this test exists for.
         let setter = src
             .find("fun setContentHidden(")
             .expect("MainActivity.kt no longer has fun setContentHidden");
@@ -2218,10 +1692,6 @@ mod tests {
              never fire."
         );
     }
-    /// The document-start layer for one host is ~1 MB (`src-tauri/AGENTS.md`), and the
-    /// cache key is (ad-block toggle, host), so an unbounded map grew the process heap
-    /// for every distinct host a session visited. There is no Kotlin test source set, so
-    /// this pins the Kotlin source the way the two scheme pins above do.
     #[test]
     fn the_android_document_start_script_cache_cannot_grow_without_bound() {
         let src = kotlin_main_activity();
@@ -2242,15 +1712,6 @@ mod tests {
             "the eviction loop no longer checks for an entry to evict."
         );
 
-        // The bound itself must be a FINITE number, and the map must be an access-ordered
-        // LinkedHashMap rather than a bare ConcurrentHashMap: the plain map has no order at
-        // all, so the iterator could not yield the least recently USED entry.
-        // The declaration is found by LINE, not by its exact modifier text: `const val` is
-        // illegal for a member of the Activity class (Kotlin only allows it at top level or
-        // in a named/companion object — the Gradle build caught that), so pinning the
-        // literal `private const val …` would pin a form the compiler rejects. A comment
-        // line mentioning the name, or the LinkedHashMap line that only *uses* it, must
-        // not be mistaken for the declaration, hence the '=' and comment filters.
         let decl = src
             .lines()
             .find(|l| {
@@ -2286,21 +1747,6 @@ mod tests {
              unguarded map is a data race."
         );
     }
-    /// Android opened a blocked redirect by asking the CHROME webview to do it
-    /// (`window.__aegisOpenTab` -> `MobileApp` -> `tabs.create(url, true)`), which is the
-    /// same registry-create + `emit_and_persist` that `tabs::open_redirect_background`
-    /// performs on desktop. So Android was missing EXACTLY the two things desktop also
-    /// has: the `RedirectBudget` (dedup within `REDIRECT_DEDUP_WINDOW`, at most
-    /// `MAX_LIVE_REDIRECT_TABS` live) and the 30-second auto-close of a tab the user
-    /// never looked at. A malverting page could therefore accumulate unbounded
-    /// background tabs on a phone while the desktop build refused to, and nothing in the
-    /// Kotlin path could report whether a tab had been opened at all.
-    ///
-    /// There is NO Kotlin test source set, so this pins the Kotlin SOURCE TEXT read from
-    /// the Rust suite (the technique the three tests above use). That means the probes for
-    /// it must neutralise the KOTLIN side: a Rust-only change cannot redden a text pin,
-    /// and a text pin is not runtime behaviour. What is NOT covered here is the Rust
-    /// JNI export's own body — see `redirect_guard::tests` for what the budget does.
     #[test]
     fn the_android_blocked_redirect_goes_through_the_rust_budget() {
         let src = kotlin_main_activity();
@@ -2317,16 +1763,11 @@ mod tests {
              path bypasses RedirectBudget entirely, and keeping it would open TWO tabs per \
              block. body was:\n{body}"
         );
-        // The dedup key is the (from, to) PAIR. A one-argument helper cannot supply it, and
-        // deduping on `to` alone would let a page hop one destination through a chain of
-        // different pages and still be admitted every time.
         assert!(
             src.contains("private fun showRedirectBlocked(id: Int, from: String, to: String)"),
             "showRedirectBlocked must take BOTH urls: the budget's dedup key is the \
              (from, to) pair, so half a pair is not a redirect and Rust refuses it."
         );
-        // …and the call site must hand over the page the redirect came FROM, not just the
-        // target, or the pair is still incomplete.
         let frame = kotlin_main_frame_code(&src);
         assert!(
             frame.contains("showRedirectBlocked(id, current, raw)"),
@@ -2334,9 +1775,6 @@ mod tests {
              well as the target (`raw`); anything else is a half pair. frame was:\n{frame}"
         );
 
-        // The bridge itself: the same pair, and answering whether a tab was ACTUALLY
-        // opened — a `Unit` return would leave the caller unable to tell a budget refusal
-        // from an open tab, and unable to avoid a double open.
         let guard = kotlin_source("NativeRedirectGuard.kt");
         assert!(
             guard.contains("external fun openBlockedRedirect(tab: Int, from: String, to: String): Boolean"),
@@ -2345,31 +1783,6 @@ mod tests {
         );
     }
 
-    /// A page cannot open a tab on Android without a user gesture, and a find session
-    /// cannot outlive the tab that ran it.
-    ///
-    /// Both are Android-only Kotlin behaviour with no Rust seam, and there is NO Kotlin
-    /// test source set, so a source-text pin from `cargo test` is the only automated gate
-    /// either can have. `kotlin_fn_body` already strips `//` comment lines, which is
-    /// load-bearing here rather than hygiene: the guard's own comment QUOTES
-    /// `if (!isUserGesture) return false`, so a raw-text `contains` would match the prose
-    /// documenting the fix instead of the code.
-    ///
-    /// The gesture pin asserts ORDER as well as presence. `onCreateWindow` receives
-    /// `isUserGesture` and used to ignore it entirely, which meant any page could call
-    /// `window.open()` and get a real, ad-block-contexted tab — the shape an ad network
-    /// uses to open a background tab and then navigate it to a tracking pixel. Refusing
-    /// AFTER the capture WebView was built would still leave the popup's own navigation to
-    /// whatever `__aegisOpenTab` does, so a presence-only pin would pass a fix that does
-    /// not actually refuse. Hence: the guard must come before the `WebView` it avoids
-    /// constructing.
-    ///
-    /// The find pin exists because `findAllAsync` is ASYNCHRONOUS and Android's
-    /// `FindListener` never reports the query back, so the query is held in one
-    /// Activity-wide `@Volatile`. A tab closed mid-search left that value behind, and the
-    /// late `findAllAsync` callback then pushed a `__aegisFindState` naming a tab that no
-    /// longer existed, carrying a match count for highlights that had just been destroyed.
-    /// Clearing it in `teardownTab` is the only place that knows the tab is gone.
     #[test]
     fn the_android_popup_needs_a_user_gesture_and_a_find_session_dies_with_its_tab() {
         let src = kotlin_main_activity();

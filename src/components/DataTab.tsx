@@ -9,14 +9,6 @@ export interface DataTabProps {
   onImport(mode: ImportMode, source?: { text?: string }): Promise<ImportResult>;
 }
 
-/**
- * The core's `data.import` reply.
- *
- * `failed` names the stores whose file could NOT be written. It is empty on success, and
- * also empty on the refusals where the bundle never parsed (nothing was written, so nothing
- * is named) — so a non-empty `failed` means "some of this restore did not land" and the
- * counts beside it belong to the stores that did.
- */
 export interface ImportResult {
   ok: boolean;
   counts?: unknown;
@@ -48,18 +40,6 @@ export function DataTab({ onExport, onImport }: DataTabProps) {
     }
   };
 
-  /**
-   * Read the chosen file into the paste box rather than importing it straight away.
-   *
-   * Two reasons, both about not taking a choice away from the user:
-   *
-   * - The paste box is where a restore can be READ before it is run, and `replace`
-   *   mode is destructive. Importing on `change` would restore a file nobody looked
-   *   at, and would do it behind the user instead of behind the Import button.
-   * - It reuses the one already-tested path. `onImport(mode, { text })` and the
-   *   `replace`-mode confirm above are untouched, and the failure message that
-   *   promises "your pasted backup has been kept" stays literally true.
-   */
   const handleFile = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
     e.target.value = '';

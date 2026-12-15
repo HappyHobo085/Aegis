@@ -25,7 +25,6 @@ export function useDownloads(): {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch. `downloads.onChanged` registers its backend
     const unsubscribe = aegis.downloads.onChanged(() => {
       void refresh();
     });

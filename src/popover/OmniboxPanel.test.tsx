@@ -44,9 +44,6 @@ describe('OmniboxPanel', () => {
     expect(options[1].getAttribute('aria-selected')).toBe('true');
   });
 
-  // The surface may only report an INDEX. Rust bounds-checks it against the itemCount the
-  // chrome declared, and the chrome then picks from its OWN array — so a surface that
-  // reported a suggestion object would be reporting data it does not own.
   it('reports the INDEX of the row the user pressed, never the row itself', () => {
     render(<OmniboxPanel shown={shown({ suggestions: [ROW, ROW2], activeIndex: -1 })} />);
     screen.getAllByRole('option')[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
@@ -57,7 +54,6 @@ describe('OmniboxPanel', () => {
   it('reports a hover as an index plus the hover action', () => {
     render(<OmniboxPanel shown={shown({ suggestions: [ROW, ROW2], activeIndex: -1 })} />);
     screen.getAllByRole('option')[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    // `onMouseEnter` is what React binds; a raw `mouseover` bubbles into it for this tree.
     expect(picked).toHaveBeenCalledWith({ id: 'address-omnibox', action: 'hover', index: 0 });
   });
 

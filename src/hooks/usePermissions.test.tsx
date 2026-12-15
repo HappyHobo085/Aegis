@@ -1,4 +1,3 @@
-// src/hooks/usePermissions.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SitePermission, PermissionPrompt } from '../../shared/types';
@@ -147,8 +146,6 @@ describe('usePermissions', () => {
   });
 
   it('a second prompt queues behind the first instead of replacing it (FIFO)', async () => {
-    // Audit 5.2: a second `permissions.prompt` used to overwrite the first, so the first
-    // request was never answered and its page waited forever.
     let pushed: ((p: PermissionPrompt) => void) | undefined;
     onPrompt.mockImplementation((cb: (p: PermissionPrompt) => void) => {
       pushed = cb;
@@ -162,7 +159,6 @@ describe('usePermissions', () => {
     act(() =>
       pushed!({ requestId: 2, viewId: 1, origin: 'https://b.example', permission: 'geolocation' }),
     );
-    // A duplicate delivery of a queued request must not be shown twice.
     act(() =>
       pushed!({ requestId: 2, viewId: 1, origin: 'https://b.example', permission: 'geolocation' }),
     );

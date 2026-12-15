@@ -1,24 +1,3 @@
-//! The sync engine (F2b): enable/disable, device pairing, and the encrypted pull→merge→
-//! push loop against a user-configured server (`syncServerUrl`, empty by default).
-//!
-//! Design (v1): per namespace, PULL all records → decrypt → `sync_stores::merge_into`
-//! (per-uuid HLC last-writer-wins) → PUSH the merged-latest. The server stores opaque
-//! ciphertext keyed by (accountId, ns, uuid) and applies the SAME HLC-LWW on store (it has
-//! the cleartext HLC, never the plaintext), so a stale push can't clobber a newer record —
-//! no cursors needed for v1 (the synced stores are small; history is not synced). Requests
-//! carry a per-device Ed25519 signed token (sync_auth). HTTP runs on a dedicated thread
-//! (the proven reqwest-blocking pattern from subs.rs/update.rs).
-//!
-//! Only `favorites`/`saved`/`allowlist` sync in v1 (the array stores with the clean
-//! merge_into seam). The settings + custom-filter projections are built in F2a and are a
-//! documented fast-follow. An allowlist merge re-applies the engine (handled in merge_into).
-//!
-//! "The synced stores are small" above is about the PULL, which is why v1 needs no cursor: a
-//! namespace is fetched whole and folded, rather than tracked incrementally. It is NOT true of
-//! the PUSH, which re-sealed and re-uploaded every record on every pass until `sync_ns` learned
-//! to skip a namespace the server demonstrably already holds — 200 `saved` records measured
-//! 148,580 bytes of wire JSON per pass, 42.8 MB/day per namespace at the default interval. See
-//! [`push_is_redundant`].
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
@@ -56,9 +35,7 @@ impl Status {
 pub struct SyncState(pub Mutex<Inner>);
 
 pub struct Inner {
-    /// The master secret while unlocked (zeroized on drop when sync is disabled/locked).
     root: Option<RootSecret>,
-    /// This device's Ed25519 signing seed (HKDF-derived per install). Zeroized on drop.
     device_seed: Option<Zeroizing<[u8; 32]>>,
     enabled: bool,
     account_id: String,
@@ -67,22 +44,9 @@ pub struct Inner {
     status: Status,
     last_sync_ms: i64,
     last_error: String,
-    /// Bumped every time sync is enabled/disabled. A pass snapshots it before it starts and
-    /// re-checks before touching the network, so disabling mid-pass actually stops the upload
-    /// instead of letting an already-spawned thread keep pushing the user's data. See
-    /// [`cancelled`].
     generation: u64,
-    /// Wall-clock time (ms) before which the client must not retry the server, because the last
-    /// pass was refused with `429`. `0` / a value in the past means "no backoff in force".
-    /// Deliberately NOT in `state_json` — it is retry bookkeeping, not user-visible state, and
-    /// adding it would change the `shared/types.ts` IPC contract for no user-facing reason.
     rate_limit_until_ms: i64,
-    /// This device asked to join an EXISTING account and the server is holding it until the
-    /// account's owner device approves it (sync-server D2). Cleared by the first pass that
-    /// succeeds, which can only happen once the owner has approved.
     pending_approval: bool,
-    /// Consecutive rate-limited passes, driving the exponential curve in
-    /// [`rate_limit_backoff`]. Reset to 0 by the first pass that is not rate-limited.
     consecutive_rate_limits: u32,
 }
 
@@ -106,13 +70,6 @@ impl Default for SyncState {
     }
 }
 
-/// True when sync was enabled/disabled since `gen` was captured, i.e. the pass that
-/// snapshotted `gen` must stop touching the network.
-///
-/// This is what makes "stop syncing" mean *stop now*. Previously `sync.disable` cleared the
-/// root and set `Status::Disabled`, but a pass that had already snapshotted the root kept
-/// pushing every namespace to the server, and then unconditionally wrote `Status::Idle` on
-/// completion — so the UI showed a disabled account as idle while the upload finished.
 fn cancelled<R: Runtime>(app: &AppHandle<R>, gen: u64) -> bool {
     let st = app.try_state::<SyncState>();
     let Some(st) = st else { return true };
@@ -138,10 +95,6 @@ fn is_disabled_flag<R: Runtime>(app: &AppHandle<R>) -> bool {
     disabled_flag_path(app).map(|p| p.exists()).unwrap_or(false)
 }
 
-/// Whether sync is currently enabled for this install (i.e. the account is set up and not
-/// disabled by the durable user-disabled marker). Read WITHOUT taking the state lock into a
-/// long-held guard by callers that also need other state, so this is the cheap accessor the
-/// vault bridge uses to decide whether it may sync at all.
 pub fn is_enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<SyncState>()
         .map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()).enabled)
@@ -170,8 +123,6 @@ fn emit_state<R: Runtime>(app: &AppHandle<R>) {
     crate::emit_event(app, "sync.state", state_json(app));
 }
 
-/// Seal a local record into a wire record `{uuid, hlc, deleted, nonce, ct}` — cleartext
-/// uuid/hlc/deleted (so the server can key/order without decrypting) + the sealed record.
 pub(crate) fn seal_wire(data_key: &[u8; 32], ns: &str, rec: &Value) -> Result<Value, String> {
     let uuid = rec
         .get("uuid")
@@ -190,8 +141,6 @@ pub(crate) fn seal_wire(data_key: &[u8; 32], ns: &str, rec: &Value) -> Result<Va
     }))
 }
 
-/// Open a wire record back into the local record, authenticating it against the cleartext
-/// uuid/hlc (the AAD binding). Returns the decrypted local record.
 pub(crate) fn open_wire(data_key: &[u8; 32], ns: &str, w: &Value) -> Result<Value, String> {
     let uuid = w
         .get("uuid")
@@ -226,42 +175,11 @@ pub(crate) fn open_wire(data_key: &[u8; 32], ns: &str, w: &Value) -> Result<Valu
     Ok(rec)
 }
 
-/// Background sync/registration HTTP timeout (these run off the UI thread, so generous).
 const SYNC_TIMEOUT_SECS: u64 = 30;
-/// Interactive HTTP timeout for user-initiated device calls that still run on the IPC
-/// thread — kept short so a slow/unreachable server can't freeze the window for long.
 const INTERACTIVE_TIMEOUT_SECS: u64 = 8;
 
-/// Hard ceiling on a sync server's response body, in bytes.
-///
-/// The timeouts above bound how long a request may take; they bound NOTHING about how much a
-/// peer can send. `resp.text()` buffers the whole body before any of it is parsed, so a
-/// server — or anything that can answer on its port, which for a self-hosted deployment is
-/// "whoever holds the DNS name or the address" — can make this process allocate as much memory
-/// as it likes to, one page at a time, until the allocation fails. A timeout cannot help: a
-/// peer that streams 8 GB slowly is well inside a 30 s budget and still exhausts memory.
-///
-/// The cap is generous for what a *legitimate* response holds — [`PUSH_CHUNK`] rows of change
-/// records per request, each a bookmark/history/vault row, plus one page of pulls — and it is
-/// on the response, not the request, so a user with a large local history is unaffected. An
-/// over-budget response is refused by name rather than silently truncated, because a truncated
-/// JSON body would fail `serde_json::from_str` with a message that says nothing about the real
-/// cause.
 const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Read a response body, refusing anything over [`MAX_RESPONSE_BYTES`].
-///
-/// Split out of `http` so the CAP is testable without a socket: `http` is the one function
-/// whose only seam is a real server, and the cap is exactly the kind of arithmetic a test
-/// should pin — a cap that is off by one either truncates a legitimate response (a peer
-/// cannot sync at all) or accepts an over-budget one (the thing it exists to prevent). This
-/// takes a `&mut impl Read`, which is what `reqwest::blocking::Response` derefs to, so
-/// `http` passes the response itself and a test passes `&mut Vec<u8>` or a failing reader.
-///
-/// The `+ 1` is load-bearing and is why the cap check comes AFTER the read rather than
-/// replacing it: the extra byte is what distinguishes "exactly at the cap" from "over it".
-/// A truncated body would otherwise reach `serde_json::from_str` as "unexpected end of
-/// input", naming nothing about the real cause.
 fn read_body_capped<R: Read>(reader: &mut R) -> Result<String, String> {
     let mut capped = reader.take(MAX_RESPONSE_BYTES + 1);
     let mut raw = Vec::new();
@@ -286,18 +204,12 @@ fn http(
     http_with(method, url, signer, &[], body, timeout_secs)
 }
 
-/// What a sync request is signed with: the device's credentials, and the configured server URL
-/// (its path is a prefix the route is measured from, see [`signed_target`]).
 pub(crate) struct RequestSigner<'a> {
     pub base: &'a str,
     pub account_id: &'a str,
     pub device_seed: &'a [u8; 32],
 }
 
-/// The URL to send and the ROUTE path a v2 token signs for it: `url`'s path after `base`'s own
-/// path, so a server behind a reverse-proxy prefix (`https://host/sync`) verifies the path it
-/// actually routes on (`/v1/records`). The URL is parsed once here and that parsed form is what
-/// [`http_with`] sends, so the signed path and query are byte-for-byte the ones on the wire.
 pub(crate) fn signed_target(base: &str, url: &str) -> Result<(url::Url, String), String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("bad sync URL: {e}"))?;
     let base = url::Url::parse(base).map_err(|e| format!("bad sync server URL: {e}"))?;
@@ -311,11 +223,6 @@ pub(crate) fn signed_target(base: &str, url: &str) -> Result<(url::Url, String),
     Ok((parsed, route))
 }
 
-/// [`http`] with extra request headers (the registration secret is the one user).
-///
-/// Signs the request here, after its final URL and exact body bytes are known: a v2 token is
-/// bound to the method, route path, query and body (`sync_auth::RequestBinding`), and the body
-/// is sent as exactly the bytes that were signed.
 fn http_with(
     method: &'static str,
     url: String,
@@ -370,36 +277,12 @@ fn http_with(
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
-/// The canonical prefix of the error [`http`] returns for `429 Too Many Requests`.
-///
-/// A single source of truth shared by the producer ([`http`]) and the consumer
-/// ([`is_rate_limit_error`]), so the two cannot drift apart. The error channel is a plain
-/// `String` end-to-end (≈10 call sites, surfaced to the UI verbatim as `lastError`), so a
-/// documented marker is the cheapest way to carry the one piece of structured information the
-/// retry policy needs.
 pub(crate) const RATE_LIMIT_ERR_PREFIX: &str = "rate limited by the sync server";
 
-/// Whether an error from [`http`] is the server refusing new requests from this device.
-///
-/// The server returns `429` from two caps in its replay-nonce map — per-device and global (see
-/// `sync-server/legacy-docker/src/main.rs`). The cap check runs BEFORE the nonce is recorded, so a refused
-/// request consumes nothing: retrying immediately is *safe* but pointless, because the map is
-/// only swept of entries that have EXPIRED, and a token lives [`crate::sync_auth::DEFAULT_TTL_MS`]
-/// (5 minutes). A client that cannot tell a rate-limit from a real error therefore retries every
-/// `syncIntervalSec` — the minimum is 1 second — for up to 5 minutes, i.e. up to ~300 wasted
-/// signed round trips, and reports a bare "HTTP 429" to the user with no hint that waiting is
-/// the fix.
 pub(crate) fn is_rate_limit_error(e: &str) -> bool {
     e.starts_with(RATE_LIMIT_ERR_PREFIX)
 }
 
-/// How long to stop retrying for after `consecutive` consecutive rate-limited passes.
-///
-/// Exponential, because the server's own lockout is a sliding window that only clears as tokens
-/// expire — a constant short delay would keep the client inside it, and a constant long one
-/// would stall sync long after the server would have accepted it again. The cap is the token TTL
-/// itself: waiting longer than that can never help, because by then every nonce this device minted
-/// has expired and the map has necessarily been swept.
 pub(crate) fn rate_limit_backoff(consecutive: u32) -> Duration {
     const BASE_SECS: u64 = 30;
     let shift = consecutive.saturating_sub(1).min(32);
@@ -409,8 +292,6 @@ pub(crate) fn rate_limit_backoff(consecutive: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// A fresh `Authorization: AegisSig …` value for one request: a v2 token (new nonce) signed for
-/// exactly this `method`, route `path`, raw `query` and `body`.
 fn auth_header(
     signer: &RequestSigner,
     method: &str,
@@ -439,7 +320,6 @@ fn auth_header(
     ))
 }
 
-/// One sync pass: per namespace pull→merge→push. Runs on the caller's (background) thread.
 fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), String> {
     let (root, account_id, device_seed) = {
         let st = app.state::<SyncState>();
@@ -647,32 +527,9 @@ fn emit_changed<R: Runtime>(app: &AppHandle<R>, ns: &str, changed: &[String]) {
     }
 }
 
-/// Pull → decrypt → merge → push for ONE namespace. `read_local` is read AFTER the merge so
-/// the push reflects the merged-latest (the server applies HLC-LWW, so a stale push is
-/// ignored). Decrypt/seal failures on a single record are skipped + logged, never aborting.
-///
-/// The pull PAGE-LOOPS (see `MAX_PULL_PAGES`): one `GET` only ever returns the server's
-/// page-sized slice of a namespace, so a namespace larger than that cap is not fully pulled
-/// without following the `next` cursor.
 #[allow(clippy::too_many_arguments)]
-/// Records per `POST /v1/records` request.
-///
-/// The server rejects a body with more than `MAX_RECORDS_PER_REQUEST` (1000) records, and
-/// this client used to push a whole namespace in ONE un-chunked request. So a user with
-/// 1001 favourites could **never push again**: the 413 was permanent (raising the server
-/// cap or splitting the store were the only escapes) and silent — the sole symptom was
-/// `lastError: "HTTP 413"` in the sync panel. 500 leaves headroom so a future server-side
-/// cap reduction does not immediately re-break it.
 const PUSH_CHUNK: usize = 500;
 
-/// Split one namespace's sealed records into request-sized batches.
-///
-/// Pure and `pub(crate)` so the property that actually fixes the bug — *no single request
-/// ever exceeds the cap* — is unit-testable without standing up an HTTP server (there is
-/// no mock transport in this module, which is why `sync_ns` itself has no test).
-///
-/// An empty namespace yields exactly ONE empty batch: the pre-chunking code always issued
-/// a POST per namespace, and dropping that would silently stop proving the device is alive.
 pub(crate) fn push_batches(wire: &[Value]) -> Vec<&[Value]> {
     if wire.is_empty() {
         return vec![&[]];
@@ -680,22 +537,8 @@ pub(crate) fn push_batches(wire: &[Value]) -> Vec<&[Value]> {
     wire.chunks(PUSH_CHUNK).collect()
 }
 
-/// Maximum number of `GET /v1/records` pages one `sync_ns` will fetch for a single namespace.
-///
-/// The server caps one response at `MAX_RESPONSE_RECORDS` and hands back a `next` cursor when
-/// there is more, so a namespace larger than that cap is only fully pullable by following the
-/// cursor. This bound is what stops a hostile or buggy server from spinning the client forever
-/// by always returning a cursor: on exhaustion we keep what we pulled (a partial pull beats
-/// none — the next sync run resumes from the start and converges) and warn.
 const MAX_PULL_PAGES: usize = 64;
 
-/// Build the `GET /v1/records` URL for one page of a namespace pull.
-///
-/// `cursor` is the opaque value the SERVER handed back in the previous page's `next`. It is
-/// server-supplied text, so it is percent-encoded as a query value: a raw `&`, `#` or `=` in it
-/// would otherwise truncate or re-parse the query string and silently fetch the wrong page.
-/// `ns` is not encoded because it is a fixed internal string (never user input), matching the
-/// pre-existing call.
 pub(crate) fn pull_url(base: &str, ns: &str, cursor: Option<&str>) -> String {
     let Some(c) = cursor else {
         return format!("{base}/v1/records?ns={ns}");
@@ -706,13 +549,6 @@ pub(crate) fn pull_url(base: &str, ns: &str, cursor: Option<&str>) -> String {
     format!("{base}/v1/records?ns={ns}&{enc}")
 }
 
-/// The cursor for the next page, or `None` when this was the last page.
-///
-/// `next` is absent on a server that does not paginate (so this client stays compatible with an
-/// older sync-server), `null` on the final page, and a non-empty string otherwise. An EMPTY
-/// string is treated as the end too: a server that echoed `""` back would otherwise re-request
-/// page 1 forever, since the server's own retain is `uuid > cursor` and every uuid is `> ""`.
-/// A non-string `next` is likewise ignored rather than stringified into a bogus cursor.
 pub(crate) fn next_cursor(page: &Value) -> Option<String> {
     page.get("next")
         .and_then(Value::as_str)
@@ -720,24 +556,6 @@ pub(crate) fn next_cursor(page: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Decide whether a completed pull of one namespace should be reported as a success.
-///
-/// `served` is how many wire records the server returned for this namespace across every page,
-/// and `opened` how many of them decrypted. The distinction matters because the two failure
-/// modes are otherwise indistinguishable to the caller: a namespace with nothing to pull returns
-/// `Ok(())`, and a namespace where EVERY record failed to open used to return `Ok(())` too — so
-/// `sync_ns` reported success, the engine cleared the namespace's dirty flag, and the UI showed
-/// a clean sync while not one record was readable.
-///
-/// The overwhelmingly likely cause is a data key that no longer matches the key the records were
-/// sealed under (a re-key, a restored backup, an account restored on a second device before its
-/// key arrived). Continuing is what makes that destructive: `sync_ns` pushes the local records up
-/// afterwards, sealing them under the key it thinks is right, and then clears the dirty flag —
-/// so the namespace is left with records that NO device can open, and nothing reports an error.
-///
-/// Only a TOTAL failure is an error. A partial one is tolerated on purpose: a single corrupt or
-/// legacy-keyed record must not block the rest of a namespace from syncing, and
-/// `open_wire`'s own reason (logged per record) is the diagnostic for those.
 pub(crate) fn pull_verdict(ns: &str, served: usize, opened: usize) -> Result<(), String> {
     if served > 0 && opened == 0 {
         return Err(format!(
@@ -750,25 +568,12 @@ pub(crate) fn pull_verdict(ns: &str, served: usize, opened: usize) -> Result<(),
     Ok(())
 }
 
-/// What the sync server is already HOLDING for one namespace, indexed by record uuid.
-///
-/// Built by [`sync_ns`] from the wire records the pull returned, and **only** from the ones
-/// [`open_wire`] accepted: `open_wire` is what authenticates a wire record's cleartext `hlc`
-/// against its AEAD, so the stamp on a record that failed to open is an unauthenticated claim
-/// and must not be able to talk this device out of an upload.
-///
-/// Pure and `AppHandle`-free so the one policy it decides — [`push_is_redundant`] — is
-/// unit-testable without a socket, which matters because the failure direction of that policy
-/// is silent data loss and the happy direction is only a saved request.
 #[derive(Default)]
 pub(crate) struct Held {
-    /// `uuid` -> the `(wall_ms, counter)` the server holds for it.
     by_uuid: HashMap<String, (i64, u32)>,
 }
 
 impl Held {
-    /// Index one wire record the server returned. Call this ONLY on the `open_wire` success
-    /// arm — see the type's doc for why that is the whole security property here.
     fn see(&mut self, w: &Value) {
         let Some(uuid) = w.get("uuid").and_then(Value::as_str) else {
             return;
@@ -784,29 +589,6 @@ impl Held {
     }
 }
 
-/// Would pushing `local` provably change NOTHING on the server?
-///
-/// True only when, for every local record, the server already holds that uuid at this record's
-/// stamp **or newer**. Both halves are needed and neither alone is sound:
-///
-/// * The uuid half alone is wrong because a record the server holds can be an OLDER version of
-///   one this device holds — that is exactly what a local edit looks like. Folding the uuid
-///   check in on its own meant a local change was never uploaded at all, until some unrelated
-///   later change happened to raise the comparison.
-/// * The stamp half alone is wrong for the same reason in reverse, and for a second reason:
-///   nothing local has moved does not mean the server still has it. A wiped server, a restored
-///   server backup, a re-pointed `syncServerUrl` or a re-keyed account all leave the local
-///   records untouched and the server empty.
-///
-/// So this is deliberately decided from the PULL, which is the only evidence about the server
-/// that this pass actually holds, rather than from a persisted "what I last pushed" note. A
-/// cursor is the cheaper design and it is wrong in a way nothing reports: the note is still
-/// there, the comparison still succeeds, and the user's data simply stops reaching the account.
-/// A derived-from-the-server check cannot go stale, because the pull re-asks every pass.
-///
-/// An EMPTY local array is never redundant. `push_batches` keeps an empty namespace's single
-/// empty POST on purpose — it is how the device proves it is alive to the server — and there is
-/// nothing to upload to save the request anyway.
 pub(crate) fn push_is_redundant(held: &Held, local: &[Value]) -> bool {
     if local.is_empty() {
         return false;
@@ -919,10 +701,6 @@ pub(crate) fn sync_ns<R: Runtime>(
     Ok(changed)
 }
 
-/// Register this device with the server (best-effort; needs a configured server). Carries
-/// an ACCOUNT-ROOT signature over (accountId, deviceId): the account id is the account's
-/// public key, so the server verifies this proves possession of the root — without it,
-/// anyone who learned the public account id could self-register a rogue device.
 fn register_device<R: Runtime>(
     app: &AppHandle<R>,
     account_id: &str,
@@ -975,10 +753,6 @@ fn register_device<R: Runtime>(
         .unwrap_or(false))
 }
 
-/// Record what registration reported in the engine state, so the Sync panel can say WHY a
-/// device is not syncing. A refused registration (wrong or missing server registration code,
-/// the server's account cap) used to be discarded, and the user only ever saw a later,
-/// unexplained `HTTP 403` from the first pass.
 fn note_registration<R: Runtime>(app: &AppHandle<R>, result: &Result<bool, String>) {
     {
         let st = app.state::<SyncState>();
@@ -995,12 +769,6 @@ fn note_registration<R: Runtime>(app: &AppHandle<R>, result: &Result<bool, Strin
     emit_state(app);
 }
 
-/// Whether the first sync pass should run after registration reported `result`.
-///
-/// Skipped only for a join held for approval or a DEFINITIVE refusal (403: bad/missing code,
-/// revoked; 507: the server's account cap) — a pass could only be answered 403 and would
-/// overwrite the explanation `note_registration` recorded. Anything else (offline, a 5xx) is
-/// transient, and skipping the pass then left the device unsynced until the periodic timer.
 fn sync_after_registration(result: &Result<bool, String>) -> bool {
     match result {
         Ok(pending) => !pending,
@@ -1008,8 +776,6 @@ fn sync_after_registration(result: &Result<bool, String>) -> bool {
     }
 }
 
-/// Bring sync up for `root` (new or restored): derive identity, persist the seed, register,
-/// set state. Returns the chosen vault backing.
 fn enable_with_root<R: Runtime>(
     app: &AppHandle<R>,
     root: RootSecret,
@@ -1070,8 +836,6 @@ fn enable_with_root<R: Runtime>(
     });
 }
 
-/// Persist the root and unlock sync before returning to the renderer. Device registration
-/// and the first sync still run in the background, but the seed is durable once this returns.
 fn unlock_with_root<R: Runtime>(
     app: &AppHandle<R>,
     root: RootSecret,
@@ -1088,7 +852,6 @@ fn unlock_with_root<R: Runtime>(
     enable_with_root(app, root, passphrase.as_deref(), registration_code);
 }
 
-/// Trigger a background sync pass (no-op if disabled). Debounced only by the engine status.
 pub fn nudge<R: Runtime>(app: &AppHandle<R>) {
     let gen;
     {
@@ -1144,22 +907,6 @@ pub fn nudge<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// How long the periodic thread should wait before the next pass, given the configured
-/// interval AND the rate-limit backoff window: the periodic thread must not retry before
-/// `rate_limit_until_ms`, because a retry inside that window is guaranteed to be refused
-/// and each attempt costs a full TLS round trip and an Ed25519 signature verification.
-///
-/// `None` means "poll the setting again instead of passing".
-///
-/// `syncIntervalSec == 0` is the documented way to switch periodic sync off, and it used to
-/// be a hot spin: `sleep(0)` returns immediately, `nudge` only short-circuits while a pass is
-/// already `Syncing`, and the gap between passes is milliseconds — so the app free-ran
-/// pull → merge → push forever, burning CPU and hammering the server. It is reachable from an
-/// imported `data.export` bundle as well as the settings UI, so it is not merely a footgun.
-///
-/// The backoff can only ever *lengthen* the wait, never shorten it, and it never resurrects a
-/// pass the user switched off: `secs == 0` still returns `None`. `rate_limit_until_ms <= now_ms`
-/// means "no backoff in force" and leaves the configured interval untouched.
 pub(crate) fn next_periodic_delay(
     secs: u64,
     now_ms: i64,
@@ -1182,12 +929,8 @@ fn periodic_base(secs: u64) -> Option<Duration> {
     }
 }
 
-/// How often the periodic thread re-reads the interval while periodic sync is switched off.
-/// Bounded so re-enabling it takes effect promptly without the thread spinning.
 const PERIODIC_OFF_POLL_SECS: u64 = 30;
 
-/// At boot: spawn the periodic background sync, then (unless the user durably disabled
-/// sync) auto-unlock from the OS keychain and enable.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     {
         let app = app.clone();
@@ -1221,28 +964,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Validate a user-entered sync server URL and return it with trailing slashes trimmed.
-///
-/// Every sync request carries a real per-device `Authorization` header (an Ed25519-signed
-/// credential derived from the sync root), and the request/response bodies are the user's
-/// settings, history, bookmarks, subscriptions and custom filters. Plaintext transport is
-/// therefore only acceptable for a loopback server the user runs on their own machine, where
-/// the bytes never leave the host. Everything else must be https — unless the user has
-/// explicitly set `syncAllowInsecure`, which waives the rule for a plaintext remote server.
-///
-/// `allow_insecure` is that setting, read at the point of use by the callers. What the waiver
-/// does and does not buy, stated plainly: the record bodies are sealed under the sync root, so
-/// their *contents* stay unreadable, and a forged body fails the AEAD check. What a network
-/// attacker still gets is everything outside that envelope — which endpoints you talk to and
-/// when (full traffic analysis), the ability to drop, delay or reorder records (so deletions
-/// and edits can be selectively withheld or resurrected), and the ability to capture a
-/// `Authorization` header and replay it (the replay set is in-memory, so a restart clears it
-/// but a live process does not).
-///
-/// This is enforced here — at the point of use — rather than only when the setting is
-/// written, because `syncServerUrl` is a free-text setting that `settings.set` and an imported
-/// `data.export` bundle can both write. Those two write paths are the equivalent of the user
-/// typing the box: the same trust, not a bypass around it.
 fn validated_base(raw: &str, allow_insecure: bool) -> Result<String, String> {
     let base = raw.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -1269,22 +990,15 @@ fn validated_base(raw: &str, allow_insecure: bool) -> Result<String, String> {
     Err("sync server must be https:// — plain http:// is only allowed for localhost (or when you allow an unencrypted server in Settings → Sync)".into())
 }
 
-/// Validate `syncServerUrl` as it is configured, honoring the `syncAllowInsecure` waiver.
 fn validated_base_for<R: Runtime>(app: &AppHandle<R>, raw: &str) -> Result<String, String> {
     validated_base(raw, crate::settings::sync_allow_insecure(app))
 }
 
-/// Build the unauthenticated health-probe URL from a user-entered server URL. `None` for an
-/// empty/whitespace entry. Trims surrounding whitespace and any trailing slashes. The scheme
-/// is validated first so the probe can't be pointed at a plaintext remote host.
 fn healthz_url(raw: &str, allow_insecure: bool) -> Option<String> {
     let base = validated_base(raw, allow_insecure).ok()?;
     Some(format!("{base}/healthz"))
 }
 
-/// Probe `{url}/healthz` (unauthenticated) with a short timeout. Returns a STRUCTURED result —
-/// a failed probe is a value, not a thrown IPC error. Uses the spawn-thread + reqwest::blocking
-/// pattern (blocking client can't run in the command's async context); 8s keeps it interactive.
 fn test_connection<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Value {
     let allow_insecure = crate::settings::sync_allow_insecure(app);
     let Some(target) = healthz_url(raw_url, allow_insecure) else {
@@ -1316,7 +1030,6 @@ fn test_connection<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Value {
     }
 }
 
-/// The optional server registration code (`registrationCode`) a setup payload may carry.
 fn registration_code(payload: &Value) -> Option<String> {
     payload
         .get("registrationCode")
@@ -1595,15 +1308,6 @@ pub fn dispatch<R: Runtime>(
     }
 }
 
-/// Meshnode's gateway is LOOPBACK-ONLY (`mesh-gateway` refuses a non-loopback
-/// `gateway.listen`) and routes a service by its HOST NAME, `<service>.mesh.localhost`, so
-/// the address of any mesh URL is always this machine. Some clients' resolvers synthesize no
-/// `*.localhost` rule, though: measured on Android, the app process's `getaddrinfo` answers
-/// NODATA for `*.mesh.localhost` while that device's shell and browser resolve the same name,
-/// and Meshnode's own e2e notes record the same failure for Windows .NET. Resolve the name
-/// here instead of leaving it to the platform, so sync works on every client regardless of
-/// its resolver's `*.localhost` rule. Anything that is not a mesh name is delegated to the
-/// system resolver unchanged, so a real remote host still resolves normally.
 fn mesh_localhost_addr(host: &str) -> Option<IpAddr> {
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     if host == "mesh.localhost" || host.ends_with(".mesh.localhost") {
@@ -1613,15 +1317,6 @@ fn mesh_localhost_addr(host: &str) -> Option<IpAddr> {
     }
 }
 
-/// [`MeshLocalhostResolver`]'s mapping, kept pure so the rule is testable without a socket.
-/// A non-mesh host is delegated by the SAME expression reqwest's own default resolver uses
-/// (`hyper-util`'s `GaiResolver` is literally `(&*name.host, 0).to_socket_addrs()`), so no
-/// non-mesh host can behave differently for having gone through here. The lookup is made
-/// eagerly, before the future is returned, which the trait contract requires; the default
-/// resolver instead runs it on a `spawn_blocking` thread, which is harmless on
-/// `reqwest::blocking` (its own single-thread runtime, one request per client) but is a real
-/// difference if this type is ever reused on an async client. An empty answer is an error
-/// rather than an empty list, so the caller sees why the name failed.
 fn mesh_localhost_addrs(
     host: &str,
 ) -> Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> {
@@ -1635,10 +1330,6 @@ fn mesh_localhost_addrs(
     Ok(Box::new(addrs.into_iter()))
 }
 
-/// Resolves `*.mesh.localhost` to loopback and delegates every other name.
-///
-/// The reqwest contract says `resolve` is always ready to poll, so the mapping is computed
-/// eagerly and the future only hands the answer back.
 struct MeshLocalhostResolver;
 
 impl reqwest::dns::Resolve for MeshLocalhostResolver {
@@ -1649,14 +1340,6 @@ impl reqwest::dns::Resolve for MeshLocalhostResolver {
     }
 }
 
-/// Put the engine into the "enabled, not cancelled" state a real pass runs in.
-///
-/// `#[cfg(test)]` because production has no reader: `enabled` is only ever set by
-/// `enable_with_root`, which needs a stored root in the OS keychain — a thing a unit test
-/// cannot rely on being present. It exists so a test can drive the *production* sync pass
-/// (`sync_vault_once`) rather than calling that function's inner helpers and assuming the
-/// gate it guards is open. `gen` is recorded as the live generation so [`cancelled`] — which
-/// compares the two — agrees that this pass may still touch the network.
 #[cfg(test)]
 pub(crate) fn set_enabled_for_test<R: Runtime>(app: &AppHandle<R>, enabled: bool, gen: u64) {
     if let Some(st) = app.try_state::<SyncState>() {
@@ -1670,8 +1353,6 @@ pub(crate) fn set_enabled_for_test<R: Runtime>(app: &AppHandle<R>, enabled: bool
 mod tests {
     use super::*;
 
-    /// A `Read` that hands over `n` bytes and then fails, so the mid-read error path is
-    /// reachable without a socket. `[u8; N]` cannot be built at runtime, hence a Vec.
     struct FailingReader {
         remaining: usize,
     }
@@ -1689,14 +1370,8 @@ mod tests {
         }
     }
 
-    // The cap is arithmetic, so pin the arithmetic: an off-by-one either truncates a
-    // legitimate response (the peer can never sync again) or accepts an over-budget one
-    // (the exact thing the cap exists to prevent). 32 MiB is too much to allocate twice in
-    // a test, so this drives the helper with the REAL constant for the boundary cases and
-    // checks the arithmetic itself through a small local copy of the same expression.
     #[test]
     fn a_response_body_is_refused_when_it_is_over_the_limit_and_accepted_when_it_is_not() {
-        // Exactly at the cap: accepted. One byte over: refused, and refused BY NAME.
         let at_cap = vec![b'a'; MAX_RESPONSE_BYTES as usize];
         let mut reader = &at_cap[..];
         let text = read_body_capped(&mut reader).expect("a body exactly at the cap is legitimate");
@@ -1714,9 +1389,6 @@ mod tests {
 
     #[test]
     fn a_read_failure_is_reported_rather_than_read_as_an_empty_body() {
-        // The old `resp.text().unwrap_or_default()` turned a decode failure into an EMPTY
-        // body, which parsed as "no records" — a server could hide a real change set that
-        // way. A read failure must be an error the caller can see.
         let mut reader = FailingReader { remaining: 8 };
         let err = read_body_capped(&mut reader).expect_err("a mid-read failure must surface");
         assert!(err.contains("connection reset"), "{err}");
@@ -1728,14 +1400,10 @@ mod tests {
 
     #[test]
     fn an_empty_body_still_reads_as_empty() {
-        // The other end of the contract: a body-less 204 must not become an error, or the
-        // `Ok(Value::Null)` branch below would be dead.
         let mut empty: &[u8] = &[];
         assert_eq!(read_body_capped(&mut empty).expect("empty"), "");
     }
 
-    /// A restart must bring the Settings → Sync panel back ENABLED. `boot_restore` is the
-    /// body of `start()` minus the perpetual periodic-sync thread (a test must not leak one).
     fn boot_restore<R: Runtime>(app: &AppHandle<R>) {
         if is_disabled_flag(app) {
             return;
@@ -1748,18 +1416,6 @@ mod tests {
         }
     }
 
-    /// The cleartext `hlc` on a wire record is AEAD-associated data, so a peer that rewrites it
-    /// invalidates the tag and the record can never be opened again. The reference server used to
-    /// do exactly that — bumping `hlc` to break a cross-record HLC tie without re-sealing `ct` —
-    /// which permanently bricked every record it touched (and, because the retry then lost the
-    /// per-uuid LWW gate as stale, made them unwritable too). Pin the client half of that
-    /// contract: a rewritten `hlc` must be REJECTED, never silently accepted.
-    /// The core of Wave 3(8): a pull in which the server served records and NOT ONE of them
-    /// decrypted must be an ERROR, not an empty success. Otherwise `sync_ns` reports success,
-    /// the engine clears the namespace's dirty flag and the UI shows a clean sync, while the
-    /// namespace is in fact unreadable — and because `sync_ns` pushes local records afterwards,
-    /// it seals them under a key that does not match and leaves the namespace unreadable on
-    /// every device.
     #[test]
     fn a_pull_where_nothing_decrypts_is_an_error_not_an_empty_success() {
         let e = super::pull_verdict("favorites", 12, 0).expect_err(
@@ -1772,17 +1428,11 @@ mod tests {
         );
     }
 
-    /// The inverse, and the case a careless fix would break: an EMPTY namespace is the normal
-    /// "nothing to pull" case and must stay a success, or every fresh namespace would report an
-    /// error forever.
     #[test]
     fn a_pull_that_served_nothing_is_a_success() {
         super::pull_verdict("favorites", 0, 0).expect("an empty namespace is not a failure");
     }
 
-    /// A PARTIAL failure is tolerated on purpose — one corrupt or legacy-keyed record must not
-    /// block the rest of a namespace from syncing, and `open_wire`'s per-record log line is the
-    /// diagnostic for it. This is the guard against an over-broad fix ("fail on any error").
     #[test]
     fn a_pull_where_some_records_open_is_still_a_success() {
         super::pull_verdict("history", 12, 11).expect("11 of 12 opened is a partial success");
@@ -1806,13 +1456,9 @@ mod tests {
             "a rewritten hlc must fail the AEAD check, not open"
         );
 
-        // Same record untouched still opens — the guard must not be vacuously true.
         assert!(open_wire(&key, "favorites", &sealed).is_ok());
     }
 
-    /// The server's tie-break now lands in a SEPARATE `ord` field so `hlc` stays
-    /// authenticating. The client must adopt `ord` as the record's HLC, otherwise its own merge
-    /// would re-derive an arbitrary local tie-break and disagree with the server's total order.
     #[test]
     fn open_wire_adopts_the_servers_ordering_stamp() {
         let key = [7u8; 32];
@@ -1830,23 +1476,10 @@ mod tests {
             opened["hlc"], ord,
             "the server's ordering stamp must win so our merge matches its order"
         );
-        // The rest of the record is untouched by the adoption.
         assert_eq!(opened["name"], json!("Fav"));
         assert_eq!(opened["uuid"], json!("u1"));
     }
 
-    /// `ord` is the ONE field on a wire record the server authors rather than merely relays, and
-    /// `open_wire` adopts it as the record's HLC. That makes it the one place a hostile party can
-    /// write a stamp the client cannot authenticate: `wall_ms: i64::MAX` is a namespace-wide,
-    /// permanent poison — every pulled record lands beyond the reach of any real clock, so no
-    /// later local edit can ever dominate it and the user can never change a favorite, bookmark,
-    /// or history row again on any device. It needs a compromised server, or just an on-path
-    /// attacker, since `syncAllowInsecure` permits a plain `http://` endpoint.
-    ///
-    /// The genuine tie-break `ord` exists for is always a *local* ordering concern: the server
-    /// bumps a counter it owns, on a record whose wall it did not choose. So requiring the stamp
-    /// to be a well-formed HLC and no further ahead than the same `MAX_REMOTE_SKEW_MS` window the
-    /// receive path already trusts keeps every real tie-break working while refusing the poison.
     #[test]
     fn open_wire_refuses_a_server_stamp_outside_the_skew_window() {
         let key = [7u8; 32];
@@ -1864,8 +1497,6 @@ mod tests {
             open_wire(&key, "favorites", &w).unwrap()
         };
 
-        // Far future: the poison. The wire `hlc` is AEAD-authenticated, so it is the only stamp
-        // this record can be trusted to carry — falling back to it is the whole point.
         let poisoned = stamped(json!({ "wall_ms": i64::MAX, "counter": 0, "node": "srv" }));
         assert_eq!(
             poisoned["hlc"], hlc,
@@ -1873,28 +1504,14 @@ mod tests {
              its authenticated wire hlc"
         );
 
-        // Not an HLC at all. Adopting this would either fail the later merge or, worse, be
-        // stored verbatim and break the next push's `seal_wire`.
         let malformed = stamped(json!({ "wall_ms": "soon", "counter": 9, "node": "srv" }));
         assert_eq!(
             malformed["hlc"], hlc,
             "an `ord` that is not a well-formed HLC must be ignored, not adopted"
         );
 
-        // The genuine article still lands, so a fix that simply refused every `ord` could not
-        // pass this. The reject margin here is deliberately COMFORTABLE rather than 1 ms tight:
-        // `open_wire` reads the wall clock itself, so the `now` captured above and the `now` its
-        // check uses are two different reads, and anything within a millisecond or two of the
-        // boundary is decided by how long the test took to get there. That is a property of the
-        // measurement, not of the code — an earlier version of this test used `+60_001` and
-        // failed roughly one run in six. The exact boundary is asserted in
-        // `the_ord_window_boundary_is_exact` below, against the pure function where `now_ms` is
-        // an argument and therefore cannot drift.
-        for (delta, expect_adopted) in [
-            (30_000i64, true),   // inside the accepted window
-            (-30_000i64, true),  // in the past: LWW just loses, which is harmless
-            (120_000i64, false), // a full minute past the window
-        ] {
+        for (delta, expect_adopted) in [(30_000i64, true), (-30_000i64, true), (120_000i64, false)]
+        {
             let ord = json!({ "wall_ms": now + delta, "counter": 9, "node": "srv" });
             let got = stamped(ord.clone())["hlc"].clone();
             if expect_adopted {
@@ -1911,11 +1528,6 @@ mod tests {
         }
     }
 
-    /// The boundary itself, tested where it is deterministic.
-    ///
-    /// `ord_is_adoptable` takes `now_ms` as an argument, so "exactly at the window edge" is a
-    /// fact about the function rather than a race between two reads of the wall clock. Without
-    /// this test the boundary is only observable through `open_wire`, which cannot express it.
     #[test]
     fn the_ord_window_boundary_is_exact() {
         let now = 1_700_000_000_000i64;
@@ -1935,8 +1547,6 @@ mod tests {
             "a stamp in the past is harmless (LWW just loses) and must stay adoptable, or a \
              device whose clock runs slow could never merge anything"
         );
-        // The counter is bounds-checked by the same serde path: an out-of-range `u32` is
-        // unopenable by the client, so adopting it writes a stamp nothing can ever read back.
         assert!(
             !crate::sync_envelope::ord_is_adoptable(
                 &json!({ "wall_ms": now, "counter": u32::MAX as u64 + 1, "node": "srv" }),
@@ -1946,8 +1556,6 @@ mod tests {
         );
     }
 
-    /// An old server (or a record from before `ord` existed) sends no `ord` at all. The adoption
-    /// must be a no-op there, not an error and not a clobber.
     #[test]
     fn open_wire_leaves_hlc_alone_when_the_server_sent_no_ord() {
         let key = [7u8; 32];
@@ -1967,19 +1575,11 @@ mod tests {
 
     #[test]
     fn restart_restores_an_enabled_sync_state() {
-        // The whole point of this test is that `store_root` lands in the OS keychain, so
-        // it is meaningless where there is no keychain to land in. On a headless CI
-        // runner (no `org.freedesktop.secrets` owner) `store_root` correctly falls back
-        // to `VaultBacking::None`, the root is in-memory only, the simulated restart
-        // wipes it, and `boot_restore` has nothing to restore — a real environment gap,
-        // not the regression. Rust has no runtime skip, so return early; `keyring_available`
-        // eprintln's the reason so the skip is visible in CI output rather than silent.
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !crate::sync_keystore::keyring_available() {
             return;
         }
         crate::test_support::with_tmp_app(|app| {
-            // 1. First run: the user enables sync from Settings → Sync.
             let enabled = dispatch(app, "sync.enableNew", &Value::Null)
                 .unwrap()
                 .unwrap();
@@ -1987,7 +1587,6 @@ mod tests {
             assert_eq!(state_json(app)["enabled"], json!(true));
             let account = state_json(app)["accountId"].as_str().unwrap().to_string();
 
-            // 2. Restart: a FRESH SyncState (as a new process would have) + the same keychain.
             *app.state::<SyncState>()
                 .0
                 .lock()
@@ -2007,22 +1606,14 @@ mod tests {
                 pending_approval: false,
             };
 
-            // 3. Boot. The panel must render the ENABLED view again, for the SAME account.
             boot_restore(app);
             let after = state_json(app);
             assert_eq!(after["enabled"], json!(true), "sync must re-enable at boot");
-            // The regression this guards: store_root silently fell through to
-            // VaultBacking::None (the OS keychain rejected the non-UTF-8 seed), so the
-            // root was never durable and the next boot had nothing to restore.
             assert_eq!(
                 after["vaultBacking"],
                 json!("keychain"),
                 "the seed must be persisted in the OS keychain, not held in memory only"
             );
-            // `status` is deliberately not asserted to an exact value: enable_with_root
-            // spawns a background register_device + nudge pass that flips it to
-            // "syncing"/"error", so any exact read here races that thread. What must
-            // never happen is a boot that leaves sync disabled — the original symptom.
             assert_ne!(after["status"], json!("disabled"));
             assert_eq!(
                 after["accountId"].as_str(),
@@ -2039,7 +1630,6 @@ mod tests {
             dispatch(app, "sync.enableNew", &Value::Null)
                 .unwrap()
                 .unwrap();
-            // Disable WITHOUT forgetting, so the seed is still in the keychain.
             let _ = dispatch(app, "sync.disable", &json!({ "forget": false })).unwrap();
             *app.state::<SyncState>()
                 .0
@@ -2059,18 +1649,11 @@ mod tests {
                 consecutive_rate_limits: 0,
                 pending_approval: false,
             };
-            // The durable marker wins over the still-present keychain seed.
             boot_restore(app);
             assert_eq!(state_json(app)["enabled"], json!(false));
         });
     }
 
-    /// A `429` must actually change the retry cadence. Before this, the periodic thread slept
-    /// exactly `syncIntervalSec` and the minimum non-zero value is 1 second, so a rate-limited
-    /// client re-entered a server window that can only clear as its already-issued tokens expire
-    /// (up to `sync_auth::DEFAULT_TTL_MS` = 5 minutes) — up to ~300 signed round trips, each
-    /// costing an Ed25519 verification, with a bare "HTTP 429" shown to the user and no hint
-    /// that waiting is the fix.
     #[test]
     fn a_rate_limit_backoff_lengthens_the_periodic_wait() {
         let now = 1_700_000_000_000i64;
@@ -2081,7 +1664,6 @@ mod tests {
             "a 1-second sync interval must NOT be the retry cadence while the server is refusing \
              this device; the backoff window has to win"
         );
-        // Once the window has passed, the configured cadence resumes unchanged.
         assert_eq!(
             next_periodic_delay(1, backoff_until, backoff_until),
             Some(Duration::from_secs(1)),
@@ -2089,10 +1671,6 @@ mod tests {
         );
     }
 
-    /// The curve has to be exponential, because the server's limit is a sliding window: a
-    /// constant short delay keeps knocking inside a window that has not opened yet, and a
-    /// constant long one stalls sync for minutes after the server would have accepted again. It
-    /// has to terminate at the token TTL, because waiting longer than that can never help.
     #[test]
     fn the_rate_limit_backoff_doubles_and_stops_at_the_token_ttl() {
         let ttl_secs = (crate::sync_auth::DEFAULT_TTL_MS / 1_000) as u64;
@@ -2109,9 +1687,6 @@ mod tests {
                 "refusal {n} waited {now:?}, longer than the {ttl_secs}s token TTL, which can \
                  never help — every nonce this device minted has expired by then"
             );
-            // Strictly longer while it is still under the cap; pinned at the cap once it is not.
-            // Asserting "grows" outright would be the wrong invariant, because reaching the cap
-            // IS the termination property.
             if now < Duration::from_secs(ttl_secs) {
                 assert!(
                     now > prev,
@@ -2136,20 +1711,14 @@ mod tests {
         );
     }
 
-    /// The backoff may only ever LENGTHEN a wait. Two ways it could wrongly shorten or invent
-    /// one: a stale `rate_limit_until_ms` left in state from a previous window, and the user
-    /// turning periodic sync off while a backoff is in force.
     #[test]
     fn the_backoff_never_shortens_a_wait_or_resurrects_a_disabled_periodic_sync() {
         let now = 1_700_000_000_000i64;
-        // A backoff that has already elapsed must not shorten a 10-minute interval.
         assert_eq!(
             next_periodic_delay(600, now, now - 5_000),
             Some(Duration::from_secs(600)),
             "an expired backoff must leave the configured interval completely alone"
         );
-        // `syncIntervalSec == 0` is the documented off switch. A backoff must not turn it back
-        // on, or the app would keep polling a server that just told it to stop.
         assert_eq!(
             next_periodic_delay(0, now, now + 300_000),
             None,
@@ -2157,9 +1726,6 @@ mod tests {
         );
     }
 
-    /// Drift guard: the retry bookkeeping is internal and must NOT reach the IPC contract, which
-    /// lives in `shared/types.ts`. If it ever does, the renderer and the shared types have to
-    /// change together.
     #[test]
     fn the_rate_limit_backoff_is_not_exposed_over_ipc() {
         use crate::test_support::with_tmp_app;
@@ -2178,12 +1744,6 @@ mod tests {
         });
     }
 
-    /// `syncIntervalSec == 0` means "no periodic pass". It must NOT become `sleep(0)`,
-    /// which returns instantly and free-runs pull -> merge -> push forever.
-    ///
-    /// Called with no backoff in force (`now_ms == rate_limit_until_ms == 0`), so these assert
-    /// the configured interval is used verbatim. The backoff's own lengthening is covered
-    /// separately by `the_backoff_never_shortens_a_wait_or_resurrects_a_disabled_periodic_sync`.
     #[test]
     fn a_zero_interval_disables_the_periodic_pass_instead_of_spinning() {
         assert_eq!(next_periodic_delay(0, 0, 0), None);
@@ -2192,9 +1752,6 @@ mod tests {
             Some(Duration::from_secs(300))
         );
         assert_eq!(next_periodic_delay(1, 0, 0), Some(Duration::from_secs(1)));
-        // The parked thread still re-reads the setting, so this poll interval is what decides
-        // how long re-enabling periodic sync takes. It must be long enough to be cheap and
-        // short enough to feel immediate.
         const {
             assert!(
                 PERIODIC_OFF_POLL_SECS >= 5 && PERIODIC_OFF_POLL_SECS <= 60,
@@ -2203,13 +1760,9 @@ mod tests {
         }
     }
 
-    /// Disabling mid-pass must actually stop the upload. Before the generation counter,
-    /// `sync.disable` cleared the root and set `Disabled`, but the already-spawned pass kept
-    /// pushing every namespace and then unconditionally wrote `Idle` over `Disabled`.
     #[test]
     fn a_generation_change_cancels_an_in_flight_pass() {
         crate::test_support::with_tmp_app(|app| {
-            // Not cancelled while enabled at the same generation.
             let enabled = dispatch(app, "sync.enableNew", &Value::Null)
                 .unwrap()
                 .unwrap();
@@ -2220,9 +1773,7 @@ mod tests {
                 g.generation
             };
             assert!(!cancelled(app, gen), "a live pass must not cancel itself");
-            // A pass that started one generation ago is cancelled — this is the disable case.
             assert!(cancelled(app, gen + 1), "a bumped generation must cancel");
-            // Disabling must bump the generation, not just clear the root.
             let _ = dispatch(app, "sync.disable", &Value::Null).unwrap();
             assert_eq!(state_json(app)["enabled"], json!(false));
             assert!(
@@ -2237,9 +1788,7 @@ mod tests {
     fn healthz_url_builds_or_rejects() {
         assert_eq!(healthz_url("", false), None);
         assert_eq!(healthz_url("   ", false), None);
-        // Plaintext is refused for a remote host, so the probe can't be aimed at one.
         assert_eq!(healthz_url("http://sync.example.com:8787", false), None);
-        // ...but a loopback server the user runs themselves is fine.
         assert_eq!(
             healthz_url("http://127.0.0.1:8787", false),
             Some("http://127.0.0.1:8787/healthz".to_string())
@@ -2256,22 +1805,16 @@ mod tests {
             healthz_url("  https://sync.example.com/  ", false),
             Some("https://sync.example.com/healthz".to_string())
         );
-        // A double trailing slash (copy-paste artifact) collapses to one — no `//healthz`.
         assert_eq!(
             healthz_url("http://127.0.0.1:8787//", false),
             Some("http://127.0.0.1:8787/healthz".to_string())
         );
-        // The waiver applies to the probe too, so "Test connection" can reach a plaintext
-        // server the user has explicitly allowed (it is the only way to confirm one works).
         assert_eq!(
             healthz_url("http://sync.example.com:8787", true),
             Some("http://sync.example.com:8787/healthz".to_string())
         );
     }
 
-    /// The v2 token signs the ROUTE path: the request URL's path after the configured server
-    /// URL's own path. A server behind a reverse-proxy prefix routes on `/v1/...` once the proxy
-    /// strips the prefix, so signing the full path would refuse every request there.
     #[test]
     fn signed_target_measures_the_route_from_the_server_url() {
         let (u, route) = signed_target(
@@ -2287,7 +1830,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(route, "/v1/devices");
-        // Not under the server URL (a lookalike prefix included): refused, never signed.
         assert!(signed_target("https://h.example/sync", "https://h.example/v1/devices").is_err());
         assert!(signed_target(
             "https://h.example/sync",
@@ -2296,8 +1838,6 @@ mod tests {
         .is_err());
     }
 
-    /// The header `http_with` sends verifies for exactly the request it goes out with, and for
-    /// no other: the property that keeps a captured header from carrying a different request.
     #[test]
     fn auth_header_is_bound_to_its_request() {
         let seed = [7u8; 32];
@@ -2332,14 +1872,8 @@ mod tests {
         assert!(sync_auth::verify(&token, sig, now, &other).is_err());
     }
 
-    /// The sync transport carries a per-device `Authorization` credential and the user's
-    /// stores, so plaintext must be confined to loopback. These cases are the security
-    /// property, not incidental formatting. The `false` here is the DEFAULT posture — the
-    /// `syncAllowInsecure` waiver is opt-in, and `allow_insecure_waiver_opens_plaintext_remote`
-    /// covers what it changes.
     #[test]
     fn validated_base_requires_https_except_loopback() {
-        // https: always fine, trailing slashes trimmed.
         assert_eq!(
             validated_base("https://sync.example.com/", false),
             Ok("https://sync.example.com".into())
@@ -2348,13 +1882,11 @@ mod tests {
             validated_base("  https://sync.example.com//  ", false),
             Ok("https://sync.example.com".into())
         );
-        // Uppercase scheme is still https.
         assert_eq!(
             validated_base("HTTPS://Sync.Example.com", false),
             Ok("HTTPS://Sync.Example.com".into())
         );
 
-        // http: loopback forms allowed.
         for ok in [
             "http://localhost",
             "http://localhost:8787",
@@ -2362,7 +1894,6 @@ mod tests {
             "http://127.0.0.1:8787",
             "http://127.0.0.2",
             "http://[::1]:8787",
-            // userinfo must not smuggle a remote host past the check.
             "http://user:pw@localhost:8787",
         ] {
             assert!(
@@ -2371,18 +1902,17 @@ mod tests {
             );
         }
 
-        // http: everything else rejected, including the near-misses people actually type.
         for bad in [
             "http://sync.example.com",
             "http://sync.example.com:8787",
-            "http://192.168.1.10:8787", // RFC1918 — still leaves the host
+            "http://192.168.1.10:8787",
             "http://10.0.0.5",
-            "http://169.254.169.254",    // link-local metadata endpoint
-            "http://[::ffff:127.0.0.1]", // v4-mapped must not sneak through
-            "http://localhost.evil.com", // suffix trick
+            "http://169.254.169.254",
+            "http://[::ffff:127.0.0.1]",
+            "http://localhost.evil.com",
             "http://notlocalhost",
-            "ftp://sync.example.com", // no scheme we trust at all
-            "sync.example.com",       // scheme-less
+            "ftp://sync.example.com",
+            "sync.example.com",
         ] {
             assert!(
                 validated_base(bad, false).is_err(),
@@ -2390,16 +1920,11 @@ mod tests {
             );
         }
 
-        // Empty / whitespace is "not configured", not a validation failure.
         assert!(validated_base("", false).is_err());
         assert!(validated_base("    ", false).is_err());
         assert!(validated_base("///", false).is_err());
     }
 
-    /// Audit 1.8: the host check must be the host reqwest will CONNECT to. The hand-rolled
-    /// authority split took everything after the last `@`, but WHATWG URL parsing (what reqwest
-    /// uses) treats `\` as a path separator in http(s) URLs — so `http://evil.com\@127.0.0.1`
-    /// passed as loopback and then sent the device token in cleartext to `evil.com`.
     #[test]
     fn a_backslash_cannot_smuggle_a_remote_host_past_the_loopback_check() {
         for bad in [
@@ -2412,8 +1937,6 @@ mod tests {
                 "expected rejection for: {bad}"
             );
         }
-        // A PERCENT-ENCODED backslash is ordinary userinfo to the URL parser, so reqwest really
-        // does connect to the loopback host here — accepting it is correct.
         for ok in [
             "http://[::1]:8787",
             "http://127.0.0.1",
@@ -2424,29 +1947,23 @@ mod tests {
         }
     }
 
-    /// The `syncAllowInsecure` waiver: with it on, a plaintext REMOTE server is accepted —
-    /// and only that changes. https/loopback keep working, an empty URL stays "not
-    /// configured", and a scheme we have no business speaking (`ftp:`, scheme-less) is still
-    /// refused, because the waiver relaxes *transport* encryption, not URL parsing.
     #[test]
     fn allow_insecure_waiver_opens_plaintext_remote() {
         for ok in [
             "http://sync.example.com",
             "http://sync.example.com:8787",
-            "http://192.168.1.10:8787",  // a LAN self-hoster
-            "http://localhost:8787",     // unchanged
-            "https://sync.example.com/", // unchanged
+            "http://192.168.1.10:8787",
+            "http://localhost:8787",
+            "https://sync.example.com/",
         ] {
             assert!(
                 validated_base(ok, true).is_ok(),
                 "expected the waiver to allow: {ok}"
             );
         }
-        // The same values still fail with the waiver OFF — the default posture is untouched.
         for bad in ["http://sync.example.com", "http://192.168.1.10:8787"] {
             assert!(validated_base(bad, false).is_err());
         }
-        // Not a blanket "accept any string": unparseable/absent schemes stay rejected.
         for still_bad in [
             "",
             "   ",
@@ -2463,8 +1980,6 @@ mod tests {
 
     #[test]
     fn push_batches_never_exceeds_the_servers_request_cap() {
-        // The regression this pins: one request per namespace meant a store that grew past
-        // the server's `MAX_RECORDS_PER_REQUEST` (1000) could never sync again, silently.
         for n in [0usize, 1, 499, 500, 501, 1000, 1001, 5001] {
             let wire: Vec<Value> = (0..n).map(|i| json!({ "uuid": format!("r{i}") })).collect();
             let batches = push_batches(&wire);
@@ -2475,7 +1990,6 @@ mod tests {
                     b.len()
                 );
             }
-            // Nothing dropped, nothing duplicated, order preserved.
             let flat: Vec<&Value> = batches.iter().flat_map(|b| b.iter()).collect();
             assert_eq!(flat.len(), n, "n={n}: record count changed");
             for (i, r) in flat.iter().enumerate() {
@@ -2490,7 +2004,6 @@ mod tests {
 
     #[test]
     fn push_batches_splits_just_past_the_cap_and_keeps_one_empty_batch() {
-        // 1001 favourites = exactly the user the single-request bug locked out.
         let wire: Vec<Value> = (0..1001)
             .map(|i| json!({ "uuid": format!("r{i}") }))
             .collect();
@@ -2499,30 +2012,13 @@ mod tests {
         assert_eq!(batches[0].len(), PUSH_CHUNK);
         assert_eq!(batches[1].len(), PUSH_CHUNK);
         assert_eq!(batches[2].len(), 1);
-        // Empty still POSTs once, so the device keeps proving it is alive.
         let empty = push_batches(&[]);
         assert_eq!(empty.len(), 1);
         assert!(empty[0].is_empty());
     }
 
-    /// The mirror of the `push_batches` bug, on the pull side.
-    ///
-    /// The server caps one `GET /v1/records` response at `MAX_RESPONSE_RECORDS` and hands back
-    /// a `next` cursor when a namespace is larger than that. This client issued exactly ONE
-    /// un-paged GET and read `records` off it, so a namespace above the cap could never be
-    /// pulled — and after the server was taught to page, the same client would have silently
-    /// kept only page 1 and reported a successful pull, which is worse than the 413 it
-    /// replaced: the user would see a sync that "works" while their other device's bookmarks
-    /// never arrive.
-    ///
-    /// The two halves are tested separately because they are the two halves of the loop: the
-    /// cursor must reach the wire (`pull_url`), and the server's answer must reach the loop
-    /// (`next_cursor`). Testing only one would let a "fix" that pages forever, or one that
-    /// pages once, pass.
     #[test]
     fn a_paged_pull_follows_the_servers_cursor() {
-        // The cursor reaches the request. It is server-supplied text, so it is percent-encoded:
-        // a raw `&`/`#`/`=` would re-parse the query string and fetch the wrong page.
         let first = pull_url("http://h:8787", "favorites", None);
         assert_eq!(first, "http://h:8787/v1/records?ns=favorites");
         let second = pull_url("http://h:8787", "favorites", Some("ab&cd=ef"));
@@ -2535,8 +2031,6 @@ mod tests {
             !second.contains("cursor=ab&cd=ef"),
             "the cursor must be percent-encoded, not pasted raw: {second:?}"
         );
-        // Re-parsing the URL must yield the cursor back verbatim — the property that proves the
-        // encoding is correct rather than merely present.
         let parsed = url::Url::parse(&second).expect("built URL must parse");
         assert_eq!(
             parsed
@@ -2547,9 +2041,6 @@ mod tests {
             "the cursor must survive a URL round-trip unchanged"
         );
 
-        // The server's answer reaches the loop. `null`/absent/empty all mean "last page" — an
-        // echoed `""` would otherwise re-request page 1 forever, because the server's own
-        // retain is `uuid > cursor` and every uuid sorts after the empty string.
         assert_eq!(
             next_cursor(&json!({ "records": [], "next": "zz" })),
             Some("zz".to_string()),
@@ -2569,20 +2060,9 @@ mod tests {
         }
     }
 
-    /// The loop bound is a real bound, not decoration: it is what stops a server that always
-    /// answers with a cursor from spinning the client forever.
-    ///
-    /// `black_box` on both sides: clippy's `assertions_on_constants` is right that a comparison
-    /// of two literals is decided at compile time, which would make this a build-time check
-    /// dressed up as a test. The point being pinned here is that someone lowering
-    /// `MAX_PULL_PAGES` — to "stop the loop from being slow", say — re-creates the very dead-end
-    /// this wave removed, just at a higher record count.
     #[test]
     fn the_pull_page_bound_is_finite_and_bounded() {
         let pages = std::hint::black_box(MAX_PULL_PAGES);
-        // The server's own ceiling for one account (`MAX_RECORDS_PER_ACCOUNT` in
-        // sync-server/legacy-docker/src/main.rs): a bound below ceil(50_000 / 5_000) would make the largest
-        // account a legitimate server will hold unpullable.
         let per_page = std::hint::black_box(5_000usize);
         let account_ceiling = std::hint::black_box(50_000usize);
         assert!(pages > 0, "a zero bound would pull nothing at all");
@@ -2603,11 +2083,9 @@ mod tests {
             "hlc": { "wall_ms": 1234, "counter": 0, "node": "node-a" }
         });
         let wire = seal_wire(&key, "favorites", &rec).unwrap();
-        // Cleartext routing fields are present; the body is sealed.
         assert_eq!(wire.get("uuid").and_then(Value::as_str), Some("abc-123"));
         assert_eq!(wire.get("deleted").and_then(Value::as_bool), Some(false));
         assert!(wire.get("ct").and_then(Value::as_str).is_some());
-        // Round-trip back to the original record.
         let opened = open_wire(&key, "favorites", &wire).unwrap();
         assert_eq!(opened, rec);
     }
@@ -2617,19 +2095,10 @@ mod tests {
         let key = crypto::data_key(&RootSecret([5u8; 32]), "favorites");
         let rec = json!({ "uuid": "u", "deleted": false, "hlc": { "wall_ms": 1, "counter": 0, "node": "n" } });
         let wire = seal_wire(&key, "favorites", &rec).unwrap();
-        // Opening as a different namespace (different data key + AAD) must fail.
         let saved_key = crypto::data_key(&RootSecret([5u8; 32]), "saved");
         assert!(open_wire(&saved_key, "saved", &wire).is_err());
     }
 
-    // ── push_is_redundant ───────────────────────────────────────────────────
-    //
-    // The policy has two failure directions and only one of them is loud. Getting it wrong
-    // toward `false` costs a redundant upload; getting it wrong toward `true` loses the user's
-    // data off the account with nothing anywhere reporting it. So every case below is stated as
-    // "must still push" unless the server demonstrably holds the record at that stamp or newer.
-
-    /// A local record as a store holds it: addressable, and dated.
     fn local_rec(uuid: &str, wall_ms: i64) -> Value {
         json!({
             "id": 1, "url": format!("https://{uuid}/"), "uuid": uuid, "deleted": false,
@@ -2637,9 +2106,6 @@ mod tests {
         })
     }
 
-    /// The wire form the server would have stored for `uuid` at `wall_ms`. `see` is the only
-    /// door into `Held`, and `sync_ns` opens it exclusively on a successful `open_wire`, so
-    /// building one here is exactly what an authenticated server response looks like.
     fn held_wire(uuid: &str, wall_ms: i64) -> Value {
         json!({
             "uuid": uuid, "deleted": false,
@@ -2657,24 +2123,17 @@ mod tests {
 
     #[test]
     fn an_empty_namespace_is_never_redundant_because_its_empty_post_is_the_liveness_probe() {
-        // `push_batches` keeps an empty namespace's single empty POST on purpose. Skipping it
-        // would trade the only "this device is still here" signal for a request that uploads
-        // nothing anyway.
         assert!(!push_is_redundant(&Held::default(), &[]));
     }
 
     #[test]
     fn a_record_the_server_never_served_is_pushed_again() {
-        // The fresh-account shape: this device holds data the server has never seen.
         let local = vec![local_rec("u1", 1000)];
         assert!(!push_is_redundant(&Held::default(), &local));
     }
 
     #[test]
     fn a_local_edit_the_server_has_not_seen_yet_is_pushed_again() {
-        // THE case that makes the stamp half load-bearing. The server holds the uuid, at an
-        // OLDER stamp — which is precisely what this device's own unsynced edit looks like.
-        // A uuid-only check calls this redundant and the edit never leaves the machine.
         let local = vec![local_rec("u1", 2000)];
         let held = held_of(&[held_wire("u1", 1000)]);
         assert!(!push_is_redundant(&held, &local));
@@ -2689,8 +2148,6 @@ mod tests {
 
     #[test]
     fn a_record_the_server_holds_at_a_newer_stamp_needs_no_push() {
-        // The steady state after this device pulled a peer's winning edit: the local record IS
-        // the peer's, so its stamp equals the server's.
         let local = vec![local_rec("u1", 1000)];
         let held = held_of(&[held_wire("u1", 5000)]);
         assert!(push_is_redundant(&held, &local));
@@ -2698,17 +2155,12 @@ mod tests {
 
     #[test]
     fn a_wiped_server_is_not_mistaken_for_an_idle_device() {
-        // What makes this check different from a persisted "last pushed" cursor: nothing local
-        // moved, so a cursor would still match here and the account would silently stay empty
-        // forever. The pull cannot be fooled, because it re-asks.
         let local = vec![local_rec("u1", 1000), local_rec("u2", 900)];
         assert!(!push_is_redundant(&Held::default(), &local));
     }
 
     #[test]
     fn one_record_the_server_lacks_forces_the_whole_namespace_to_push() {
-        // The `all`/`any` polarity. An array whose first record is fully covered and whose
-        // second is local-only must still push; an `any` here would drop the second forever.
         let local = vec![local_rec("u1", 1000), local_rec("u2", 900)];
         let held = held_of(&[held_wire("u1", 1000)]);
         assert!(!push_is_redundant(&held, &local));
@@ -2716,8 +2168,6 @@ mod tests {
 
     #[test]
     fn a_record_the_server_holds_that_this_device_does_not_is_not_a_reason_to_push() {
-        // The other direction: the server holding MORE than we do is the ordinary case after a
-        // tombstone GC, and it must not be read as work to do.
         let local = vec![local_rec("u1", 1000)];
         let held = held_of(&[held_wire("u1", 1000), held_wire("u9", 800)]);
         assert!(push_is_redundant(&held, &local));
@@ -2736,8 +2186,6 @@ mod tests {
 
     #[test]
     fn a_record_we_cannot_date_is_pushed_rather_than_assumed_present() {
-        // `from_value` fails on a missing field AND on a counter serde refuses to range-check,
-        // so this is reachable from a hand-edited store or a restored bundle — not a fiction.
         let undated = json!({ "uuid": "u1", "url": "https://u1/" });
         assert!(!push_is_redundant(
             &held_of(&[held_wire("u1", 1000)]),
@@ -2755,24 +2203,12 @@ mod tests {
 
     #[test]
     fn a_wire_record_naming_no_uuid_or_no_stamp_is_not_indexed_as_held() {
-        // The other end of the "only after open_wire" rule: a server answer with no routing
-        // fields cannot put anything in the index, so it cannot suppress an upload.
         let mut h = held_of(&[json!({ "ct": "00" }), json!({ "uuid": "u1" })]);
         assert!(!push_is_redundant(&h, &[local_rec("u1", 1)]));
-        // A server that breaks its own one-record-per-uuid contract keeps the HIGHER stamp,
-        // which is the direction that costs a redundant upload rather than losing one.
         h = held_of(&[held_wire("u1", 1000), held_wire("u1", 4000)]);
         assert!(!push_is_redundant(&h, &[local_rec("u1", 9000)]));
         assert!(push_is_redundant(&h, &[local_rec("u1", 4000)]));
     }
-
-    // ── the wiring: a real namespace pass against a real socket ─────────────
-    //
-    // The policy above is pure, so its tests cannot tell whether `sync_ns` ever asks it. These
-    // drive the real `sync_ns` — real pull, real merge, real AEAD, real HTTP — against a
-    // loopback server that behaves like the real one about the only property that matters
-    // here: it stores what it is POSTed and serves it back on the next GET. The assertion is
-    // on the NUMBER of POSTs the server saw, which is the expensive operation itself.
 
     struct EchoServer {
         base: String,
@@ -2887,14 +2323,11 @@ mod tests {
             EchoServer { base, held, pushes }
         }
 
-        /// How many times this device POSTed to the server at all.
         fn pushes(&self) -> usize {
             self.pushes.lock().unwrap_or_else(|e| e.into_inner()).len()
         }
     }
 
-    /// Put the engine in the unlocked, enabled state against `base`, as `enable_with_root` leaves
-    /// it, without needing an OS keychain.
     fn unlocked_against<R: Runtime>(app: &AppHandle<R>, base: &str, device_id: &str) {
         crate::settings::dispatch(
             app,
@@ -2913,8 +2346,6 @@ mod tests {
         g.status = Status::Idle;
     }
 
-    /// Audit 1.9: removing THIS device revokes it on the server permanently, so every later pass
-    /// can only be refused. Sync used to stay enabled and retry into 403s forever.
     #[test]
     fn removing_this_device_turns_sync_off() {
         use crate::test_support::with_tmp_app;
@@ -2952,9 +2383,6 @@ mod tests {
         });
     }
 
-    /// A loopback server that records every request (line, lower-cased headers, JSON body) and
-    /// answers each with the JSON registered for the longest matching path prefix.
-    /// One captured request: the request line, lower-cased headers, and the JSON body.
     type Captured = (String, HashMap<String, String>, Value);
 
     struct CaptureServer {
@@ -3042,9 +2470,6 @@ mod tests {
         }
     }
 
-    /// D1: a server configured with `AEGIS_SYNC_REGISTRATION_SECRET` refuses a NEW account
-    /// unless the registration carries the secret. The code is sent as that header, and only
-    /// when the user gave one.
     #[test]
     fn registration_sends_the_server_registration_code_only_when_given() {
         use crate::test_support::with_tmp_app;
@@ -3070,8 +2495,6 @@ mod tests {
         });
     }
 
-    /// D2: joining an existing account answers `pending: true`; the engine must say so instead
-    /// of syncing into refusals with nothing on screen explaining why.
     #[test]
     fn a_join_held_for_owner_approval_is_reported_as_pending() {
         use crate::test_support::with_tmp_app;
@@ -3095,9 +2518,6 @@ mod tests {
         });
     }
 
-    /// Final review #3: only a DEFINITIVE refusal (403, 507) or a held join may skip the first
-    /// pass. A transient failure — offline at startup, the server restarting — used to suppress
-    /// it too, so nothing synced until the periodic timer (or, with that off, a local edit).
     #[test]
     fn only_a_definitive_refusal_skips_the_first_sync_pass() {
         assert!(sync_after_registration(&Ok(false)));
@@ -3116,8 +2536,6 @@ mod tests {
         )));
     }
 
-    /// A registration the server REFUSED (wrong/missing code, account cap) used to be dropped on
-    /// the floor; the user only ever saw a later, unexplained 403.
     #[test]
     fn a_refused_registration_is_reported_in_last_error() {
         use crate::test_support::with_tmp_app;
@@ -3182,8 +2600,6 @@ mod tests {
         });
     }
 
-    /// One `favorites` pass, exactly as `sync_once` drives it: the real namespace, the real
-    /// store seams, the real transport.
     fn favorites_pass(app: &AppHandle<impl Runtime>, base: &str) -> Vec<String> {
         set_enabled_for_test(app, true, 1);
         let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
@@ -3213,7 +2629,6 @@ mod tests {
             )
             .expect("seed the store");
 
-            // Pass 1: the server holds nothing, so both records must go up.
             favorites_pass(app, &server.base);
             assert_eq!(
                 server.pushes(),
@@ -3231,8 +2646,6 @@ mod tests {
                 "both records really reached the server"
             );
 
-            // Pass 2: nothing local changed and the server holds both at the same stamps, so
-            // the push could not change a row and is not paid for.
             favorites_pass(app, &server.base);
             assert_eq!(
                 server.pushes(),
@@ -3240,8 +2653,6 @@ mod tests {
                 "an idle pass must not re-upload the namespace"
             );
 
-            // Pass 3: a local edit. The server still holds the OLD stamp for that uuid, which
-            // is the only evidence that separates "idle" from "changed and not yet uploaded".
             let mut items = crate::jsonstore::load(app, "favorites");
             crate::jsonstore::touch(&mut items[0], app);
             crate::jsonstore::save(app, "favorites", &items).expect("write the local edit");
@@ -3262,14 +2673,11 @@ mod tests {
             Some(loopback)
         );
         assert_eq!(mesh_localhost_addr("mesh.localhost"), Some(loopback));
-        // one trailing dot is a legal root label and still the mesh domain
         assert_eq!(
             mesh_localhost_addr("aegis-sync.mesh.localhost."),
             Some(loopback)
         );
-        // two trailing dots are not
         assert_eq!(mesh_localhost_addr("aegis-sync.mesh.localhost.."), None);
-        // the host comparison is case-insensitive, as DNS is
         assert_eq!(
             mesh_localhost_addr("Aegis-Sync.MESH.LocalHost"),
             Some(loopback)
@@ -3283,9 +2691,6 @@ mod tests {
             "notmesh.localhost",
             "127.0.0.1",
             "example.com",
-            // a mesh name with MORE after it is a different domain: the remote resolver
-            // must answer it, not loopback, or a host that merely ends with our suffix
-            // would send this device's traffic to itself.
             "aegis-sync.mesh.localhost.evil.test",
             "evil.mesh.localhost.test",
         ] {
@@ -3302,7 +2707,6 @@ mod tests {
             addrs,
             vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)]
         );
-        // a numeric host is delegated to the system resolver unchanged
         assert!(mesh_localhost_addrs("127.0.0.1").is_ok());
     }
 
@@ -3318,9 +2722,6 @@ mod tests {
         );
     }
 
-    /// The pin above counts TWO resolver calls, which is not the invariant: a THIRD
-    /// `Client::builder()` added without the resolver would leave both numbers at 2 and this
-    /// whole guard green. Assert the pair, so no builder can join the file unwired.
     #[test]
     fn every_sync_client_builder_sets_the_mesh_resolver() {
         let src = crate::test_support::rust_production_source(include_str!("sync.rs"));
@@ -3331,15 +2732,8 @@ mod tests {
         assert_eq!(builders, resolvers);
     }
 
-    /// Prove reqwest actually CALLS the resolver, not merely that the text is present: aim a
-    /// mesh hostname at a loopback port with nothing listening, and the request must fail at
-    /// CONNECT. `ConnectError("dns error", …)` is the only arm whose message carries that
-    /// string, so this discriminates on every host — including Linux CI, where libc maps
-    /// `*.localhost` itself and a plain 200 would have been vacuous.
     #[test]
     fn a_mesh_name_reaches_the_socket_instead_of_failing_at_dns() {
-        // Building the client needs a rustls provider installed; in a full-suite run another
-        // test has already done it, run alone nothing has (rule 37).
         crate::test_support::ensure_crypto_provider();
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();

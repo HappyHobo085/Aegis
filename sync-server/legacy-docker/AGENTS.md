@@ -1,5 +1,7 @@
 # sync-server/legacy-docker — project guide (DEPRECATED)
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 > **DEPRECATED / LEGACY — not maintained, not in CI, not tracked by Dependabot.** The active sync
 > server is the Meshnode WASM service in [`../wasm`](../wasm/AGENTS.md). This crate moved here from
 > `sync-server/` unchanged apart from paths (see [`../AGENTS.md`](../AGENTS.md)); it is kept so

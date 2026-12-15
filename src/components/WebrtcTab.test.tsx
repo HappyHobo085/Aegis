@@ -9,8 +9,6 @@ const baseSettings = {
   webrtcPolicy: 'public-only',
   antiFingerprint: 'off',
 } as Settings;
-// A SEPARATE store from the ad-block allowlist; the fixture is deliberately a
-// different host set so a test cannot pass by the two lists being confused.
 const baseWebrtcExemptState: WebrtcExemptState = { exemptHosts: ['exempt.example'] };
 
 function renderWebrtcTab(
@@ -53,18 +51,11 @@ describe('WebrtcTab', () => {
   });
 });
 
-/**
- * The WebRTC exemption list. The security property is what these assert: the list
- * the user edits here is the list the core reads, and it is a SEPARATE store from
- * the ad-block allowlist — so an ad-block allowlist entry must never appear here,
- * and a host exempted here must not be reported as ad-block-allowlisted.
- */
 describe('WebrtcTab exemptions', () => {
   it('lists the hosts the core reports, and only those', () => {
     renderWebrtcTab({ webrtcExempt: { exemptHosts: ['a.example', 'b.example'] } });
     expect(screen.getByText('a.example')).toBeInTheDocument();
     expect(screen.getByText('b.example')).toBeInTheDocument();
-    // The ad-block allowlist fixture is empty, so a host cannot leak in from it.
     expect(
       screen.queryByRole('button', { name: /ad-block allowlist.*Remove a\.example/ }),
     ).not.toBeInTheDocument();
@@ -80,8 +71,6 @@ describe('WebrtcTab exemptions', () => {
   });
 
   it('does not re-add a host that is already listed', async () => {
-    // The channel is a TOGGLE, so re-adding an already-listed host would REMOVE it. A user
-    // clicking Add twice must not silently un-exempt the host.
     const toggleWebrtcExempt = vi.fn();
     renderWebrtcTab({
       webrtcExempt: { exemptHosts: ['listed.example'] },

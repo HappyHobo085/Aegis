@@ -9,15 +9,6 @@ const emptyFindState = (viewId: ViewId): FindState => ({
   activeMatchIndex: 0,
 });
 
-/**
- * Owns find-in-page UI state for the active view.
- *
- * - Subscribes to `aegis.find.onState`, applying updates only for the given `activeViewId`.
- * - On tab switch (`activeViewId` changes) resets state to empty and calls
- *   `aegis.find.close` for the old view so highlights don't linger on background tabs.
- * - `setQuery` is debounced ~120 ms before calling `aegis.find.start` so rapid keystrokes
- *   don't restart the native search on every character.
- */
 export function useFind(activeViewId: ViewId): {
   open: boolean;
   state: FindState;

@@ -1,41 +1,8 @@
-//! The merge seam the sync engine (F2b) consumes. F2a freezes this contract:
-//!   - `SYNCABLE` — the array stores that sync (each a `load_synced` JSON array of records
-//!     carrying `uuid`/`hlc`/`deleted`). `downloads` is intentionally NOT here — its
-//!     `savePath` is device-specific (it gets the envelope for delete-hygiene only; §9.4)
-//!     The two special projections sync through their own modules: per-key settings
-//!     (`settings::sync_records` / `apply_synced`) and the single custom-filter record
-//!     (`customfilters`).
-//!   - `read_all(app, name)` — the FULL local array incl. tombstones.
-//!   - `merge_into(app, name, remote)` — per-uuid HLC last-writer-wins: insert new uuids,
-//!     replace when the remote HLC dominates (incl. flipping `deleted`), observe every
-//!     remote clock. Returns the changed uuids so the caller can emit a TARGETED
-//!     `sync.changed` (never a full reload). An allowlist merge also re-seeds the engine.
-
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
 
-/// Array stores that participate in sync. History is intentionally absent — it is NOT
-/// syncable (product decision): it stays device-local with plain hard-delete storage, so a
-/// "clear history" actually removes the URLs rather than leaving tombstones on disk.
-/// Downloads are absent too (device-specific savePath; envelope only for delete-hygiene).
 pub const SYNCABLE: &[&str] = &["favorites", "saved", "allowlist"];
 
-/// Every ARRAY store whose records carry an `hlc`, which the boot-time HLC-clock seed reads.
-///
-/// Deliberately a SUPERSET of [`SYNCABLE`]. Only the synced stores can lose data to a peer's
-/// stamp (they are the ones LWW-merged against remote records), but the HLC's own contract —
-/// "never goes backwards even if the wall clock does" — is about every record this device
-/// stamps, synced or not. Including `history`/`downloads`/`subs` costs three small JSON reads
-/// that boot already performs for other reasons, and it means a stamp written to a local-only
-/// store can never be undercut by a later local edit.
-///
-/// `permissions` is NOT here: it uses plain `jsonstore::load`/`save` rather than
-/// `load_synced`, so its records carry no `hlc` at all. `fp-allowlist` is host-keyed with no
-/// HLC either. Both were verified by reading their modules, not assumed.
-///
-/// The two NON-array projections (the per-key settings projection and the single
-/// custom-filter record) are read separately by [`seed_hlc_clock`], because their files do not
-/// live in the `jsonstore` array layout.
 pub const HLC_CARRIERS: &[&str] = &[
     "favorites",
     "history",
@@ -45,27 +12,6 @@ pub const HLC_CARRIERS: &[&str] = &[
     "allowlist",
 ];
 
-/// Seed the process-global HLC clock from what is already on disk. Call ONCE at boot, from
-/// `lib.rs`'s `setup()`, before any tab can be edited and before any sync pass runs.
-///
-/// ## Why
-/// The HLC clock is a process-global that starts at `(0, 0)` on every launch and was never
-/// persisted, so after a restart the first local stamp is `(now_ms, 0)` — which loses
-/// last-writer-wins to any record already on disk that was stamped above `now_ms`, and is then
-/// silently reverted by the next merge. See [`crate::sync_envelope::seed_clock`] for the full
-/// failure mode. This function supplies the missing lower bound.
-///
-/// ## Contract
-/// READ-ONLY. It must not write, and it must not touch the clock except through
-/// [`crate::sync_envelope::seed_clock`] (which only ever moves it forward). Two traps make that
-/// non-obvious and both are why the readers below are the `_readonly` variants:
-///   * `settings::sync_records` lazily PERSISTS `settings-sync.json`;
-///   * `customfilters::sync_record` calls `sync_envelope::tick` when the sidecar is missing,
-///     which would advance the very clock this function is seeding.
-///
-/// Plain `jsonstore::load` (not `load_synced`) is used for the array stores, which skips the
-/// `ensure_sync_meta` migration write. That migration is idempotent and runs on every read
-/// anyway, so skipping it here only means it happens on the first real read instead.
 pub fn seed_hlc_clock<R: Runtime>(app: &AppHandle<R>) {
     let mut max: Option<(i64, u32)> = None;
     let mut consider = |records: &[Value]| {
@@ -88,14 +34,10 @@ pub fn seed_hlc_clock<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// The full local array (incl. tombstones), lazily migrated to carry sync metadata.
 pub fn read_all<R: Runtime>(app: &AppHandle<R>, name: &str) -> Vec<Value> {
     crate::jsonstore::load_synced(app, name)
 }
 
-/// HLC-LWW merge: fold `remote` into `local`, returning the merged array + the
-/// uuids that changed. Advances the global HLC clock by observing each remote stamp
-/// (so a later local edit dominates a record we just received).
 fn merge_records(
     mut local: Vec<Value>,
     remote: &[Value],
@@ -146,8 +88,6 @@ fn merge_records(
     (local, changed)
 }
 
-/// Merge `remote` into the local `name` store (HLC-LWW), persist if anything changed, and
-/// return the changed uuids. An allowlist merge re-seeds the in-memory allowlist + engine.
 pub fn merge_into<R: Runtime>(
     app: &AppHandle<R>,
     name: &str,
@@ -156,7 +96,6 @@ pub fn merge_into<R: Runtime>(
     crate::jsonstore::with_store_lock(name, || merge_into_locked(app, name, remote))
 }
 
-/// The body of [`merge_into`]; runs with `name`'s store lock already held.
 fn merge_into_locked<R: Runtime>(
     app: &AppHandle<R>,
     name: &str,
@@ -209,29 +148,8 @@ fn merge_into_locked<R: Runtime>(
     Ok(changed)
 }
 
-/// Age at which a local tombstone is garbage-collected after a successful sync.
-///
-/// WHY A HORIZON AND NOT "DELETE IT ONCE PUSHED": a tombstone exists so that a delete made
-/// on one device reaches every OTHER device. A client cannot know when the last other device
-/// has seen it, so the only sound local rule is time-based: keep the tombstone at least as
-/// long as any peer could plausibly have been offline, then drop it. Thirty days is far beyond
-/// any realistic offline window — a device gone longer than that is re-syncing from scratch
-/// anyway, and the server's own `TOMBSTONE_RETENTION_PER_NS` bound applies in parallel.
-///
-/// This is deliberately a *bound*, not a proof: it makes the effective tombstone lifetime
-/// shorter than "until every peer has seen it". The alternative — never GC'ing — is what let
-/// today's incident leave 104 dead rows in `saved` indefinitely. Callers MUST only invoke this
-/// after a pass that PUSHED as well as pulled; dropping a tombstone that never reached the
-/// server loses the delete permanently and lets the record reappear from a peer.
 pub const TOMBSTONE_GC_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
-/// Reap tombstones in `name` whose HLC is older than `TOMBSTONE_GC_AGE_MS`, returning the count.
-///
-/// Split out from [`merge_into_locked`] and deliberately NOT called from it: `merge_into`
-/// runs on the PULL path, and a pull can succeed while the push that should have carried a
-/// fresh local tombstone to the server failed. Collecting there would silently discard a delete
-/// the server never heard about. The caller is responsible for invoking this only once the
-/// namespace's push AND pull have both succeeded.
 pub fn gc_tombstones<R: Runtime>(app: &AppHandle<R>, name: &str, now_ms: i64) -> usize {
     let cutoff = now_ms.saturating_sub(TOMBSTONE_GC_AGE_MS);
     crate::jsonstore::with_store_lock(name, || {
@@ -257,20 +175,11 @@ pub fn gc_tombstones<R: Runtime>(app: &AppHandle<R>, name: &str, now_ms: i64) ->
     })
 }
 
-/// Normalize a favorites/saved URL for dup detection: drop the #fragment and trailing
-/// slashes, trim whitespace. Path + query preserved, no case-folding (so `?id=1` ≠ `?id=2`).
-///
-/// `pub(crate)` because it is the dedup identity itself, not an implementation detail of the
-/// merge: `places.rs`'s `favorites.add` must ask the SAME question when deciding whether an add
-/// is a near-duplicate, or it would refuse exact duplicates while happily creating the
-/// fragment/slash variants that this function is what collapses.
 pub(crate) fn normalize_url(u: &str) -> String {
     let no_frag = u.split('#').next().unwrap_or("");
     no_frag.trim().trim_end_matches('/').to_string()
 }
 
-/// The dedup key for a record, by namespace field: `"host"` (allowlist) is lowercased; any
-/// other field (`"url"`) is URL-normalized.
 fn dedup_key(rec: &Value, key_field: &str) -> Option<String> {
     let raw = rec.get(key_field).and_then(Value::as_str)?;
     let key = if key_field == "host" {
@@ -285,7 +194,6 @@ fn dedup_key(rec: &Value, key_field: &str) -> Option<String> {
     }
 }
 
-/// Which record field identifies a duplicate, per namespace.
 fn key_field_for(name: &str) -> &'static str {
     if name == "allowlist" {
         "host"
@@ -294,11 +202,6 @@ fn key_field_for(name: &str) -> &'static str {
     }
 }
 
-/// Among LIVE records, group by normalized key; for each group of >1, keep the deterministic
-/// survivor: the highest HLC (`wall_ms`, `counter`, `node` — and `node` is a per-device id, so
-/// it almost always decides a cross-device tie); only on a FULL HLC tie does the smaller uuid
-/// win. Returns the loser uuids. Pure + convergent: every device computes the same survivor
-/// from replicated fields, independent of record order.
 fn duplicate_losers(records: &[Value], key_field: &str) -> Vec<String> {
     use std::collections::HashMap;
     let mut groups: HashMap<String, Vec<(String, Option<crate::sync_envelope::Hlc>)>> =
@@ -344,10 +247,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Audit 2.1: HLC-LWW compares stamps, so a peer record stamped a YEAR ahead (a peer with a
-    /// broken clock, or a hostile one) beat every local edit until real time caught up — "wins
-    /// forever" in practice. `observe` already clamps what such a stamp does to this device's
-    /// CLOCK; the merge must refuse to let it decide the RECORD too.
     #[test]
     fn a_remote_record_stamped_far_in_the_future_does_not_replace_or_insert() {
         let now = 1_700_000_000_000i64;
@@ -368,7 +267,6 @@ mod tests {
         assert_eq!(merged[0]["url"], json!("https://local.example/"));
     }
 
-    /// The control: ordinary skew between two devices (inside `MAX_REMOTE_SKEW_MS`) still wins.
     #[test]
     fn a_remote_record_within_the_skew_window_still_wins() {
         let now = 1_700_000_000_000i64;
@@ -392,21 +290,6 @@ mod tests {
         })
     }
 
-    /// The doc on [`duplicate_losers`] claims it is "Pure + convergent: every device computes
-    /// the same survivor from replicated fields, **independent of record order**." An audit
-    /// finding said that claim is FALSE, on the theory that `Iterator::max_by` returns the LAST
-    /// maximum — which is true, but only decides which element wins on an `Equal` verdict.
-    ///
-    /// This settles it by exhaustive enumeration rather than by argument: every one of the 24
-    /// permutations of a 4-record group, plus a 3-way full-HLC tie, must produce the SAME loser
-    /// set. `Vec` order is the only thing the `groups` `HashMap` can affect, and if the claim
-    /// holds, none of these 24+6 orderings can change the answer.
-    ///
-    /// The audit's premise also cannot arise: `duplicate_losers` is called on `merged`, the
-    /// output of `merge_records`, which is keyed BY uuid — so a group cannot contain two records
-    /// sharing a uuid, and with distinct uuids the `ub.cmp(ua)` tiebreak can only return `Equal`
-    /// when the HLCs are equal AND the uuids are equal, which makes the maximum unique. If
-    /// someone ever removes that uniqueness, this test's sibling below is what notices.
     #[test]
     fn duplicate_losers_is_independent_of_input_order() {
         let base = [
@@ -443,7 +326,6 @@ mod tests {
         );
     }
 
-    /// All permutations of a small slice, iteratively (no `itertools` dependency).
     fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
         fn go<T: Clone>(cur: &mut Vec<T>, rest: &mut Vec<T>, out: &mut Vec<Vec<T>>) {
             if rest.is_empty() {
@@ -463,12 +345,6 @@ mod tests {
         out
     }
 
-    /// The duplicate-uuid case the production path cannot produce, pinned so the uniqueness
-    /// invariant is guarded rather than merely assumed. If it DID happen, `max_by` picks the last
-    /// of the tied pair and BOTH uuids land in the loser list — so the caller would tombstone the
-    /// record it meant to keep. Documented rather than defended: fixing it would mean deciding
-    /// which of two records with one identity survives, which is not a decision this function
-    /// can make. The correct defence is the invariant, asserted above.
     #[test]
     fn two_records_sharing_a_uuid_and_hlc_lose_both_and_are_unreachable_in_production() {
         let recs = vec![
@@ -583,19 +459,6 @@ mod tests {
         assert_eq!(merged.len(), 2);
     }
 
-    /// THE probe for the never-persisted HLC clock.
-    ///
-    /// `sync_envelope`'s `CLOCK` starts at `(0, 0)` on every launch. With nothing seeding it,
-    /// the first local stamp after a restart is `(now_ms, 0)` — and if any record already on
-    /// disk was stamped ABOVE `now_ms`, the new edit loses last-writer-wins to it, is silently
-    /// reverted by the next merge, and (because the losing stamp is itself persisted) can never
-    /// be won back. The realistic way a record ends up above `now_ms` is a peer within the
-    /// accepted 60 s `MAX_REMOTE_SKEW_MS` window: observing it pushes this device's clock into
-    /// the future, and every record stamped afterwards inherits that wall.
-    ///
-    /// The assertion is on the OBSERVABLE consequence (does a fresh local tick dominate the
-    /// persisted record?) rather than on the clock's internals, so it would still hold if the
-    /// seeding mechanism changed.
     #[test]
     fn a_local_edit_after_a_restart_dominates_a_record_already_stamped_ahead() {
         crate::test_support::with_tmp_app(|app| {
@@ -632,18 +495,6 @@ mod tests {
         });
     }
 
-    /// The seed must be READ-ONLY and must never move the clock BACKWARDS.
-    ///
-    /// The "adopts a floor" half is deliberately NOT asserted here. `CLOCK` is process-global
-    /// and already sitting at real time (~1.7e12), so asserting a floor of 5,000 against it
-    /// passes whether or not the seed ran — a vacuous test. That half is covered instead by
-    /// `a_local_edit_after_a_restart_dominates_a_record_already_stamped_ahead` (a floor above
-    /// real time, which the clock cannot already be past) and by the pure `merge_clock` unit
-    /// test in `sync_envelope`.
-    ///
-    /// What is worth asserting HERE is the read-only contract, because both obvious readers are
-    /// in fact writers: a clock seeded through a reader that persists, or that ticks, is seeded
-    /// from a state it just changed.
     #[test]
     fn seeding_writes_nothing_to_disk() {
         use tauri::Manager;
@@ -696,11 +547,6 @@ mod tests {
         });
     }
 
-    /// A record whose `counter` does not fit the client's `u32` must be skipped, not treated as
-    /// the maximum and not allowed to abort the scan. The pure half of this lives in
-    /// `sync_envelope::tests::max_hlc_skips_unreadable_stamps_without_aborting`; this is the
-    /// integration half — a boot scan that hit such a record must still adopt the other stores'
-    /// stamps rather than leaving the clock unseeded.
     #[test]
     fn a_record_with_an_unreadable_hlc_does_not_stop_the_boot_scan() {
         crate::test_support::with_tmp_app(|app| {
@@ -792,18 +638,6 @@ mod tests {
         );
     }
 
-    /// The single-insert test above cannot see the bug this one exists for: `next_id_optimized`
-    /// answers from a process-global cache keyed by store name and ignores its `items`
-    /// argument, and inside `merge_records` the local array never round-trips through
-    /// `load`/`save` — so the cache stayed pinned at the value computed before the loop and the
-    /// SECOND insert in the same batch was handed the id the first one had just taken. Two
-    /// favorites sharing an id means `remove {id}` tombstones both and `update {id}` rewrites
-    /// both.
-    ///
-    /// Driven through the real `merge_into` seam, NOT `merge_records` directly: the bug only
-    /// reproduces when `NEXT_ID_CACHE` is warm, and it is `read_all` → `load` that warms it, in
-    /// production and here alike. A test that called `merge_records` with a hand-built array
-    /// would leave the cache cold, take the O(n) fallback, and pass against the broken code.
     #[test]
     fn two_remote_inserts_in_one_batch_get_distinct_ids() {
         use crate::test_support::with_tmp_app;
@@ -837,16 +671,6 @@ mod tests {
         });
     }
 
-    /// The regression guard for the 2026-09-26 data-loss incident: a remotely-inserted record
-    /// MUST be given a device-local `id`, even when the wire record carries none.
-    ///
-    /// Wire records only ever carry `uuid / hlc / deleted / ord? / nonce / ct` — no `id` — so
-    /// the old `if incoming.get("id").is_some()` guard was false for essentially every pulled
-    /// record and it was stored with **no id at all**. Two things then went wrong at once: the
-    /// renderer got rows whose `row.id` was `undefined` (so tapping delete sent
-    /// `{ id: undefined }`), and `places.rs`'s `id_of(it) == id` predicate compared
-    /// `None == None` — true for every id-less row — so ONE `saved.remove` tombstoned the entire
-    /// store. That is exactly what happened: 104 `saved` tombstones sharing one `wall_ms`.
     #[test]
     fn a_pulled_record_with_no_id_is_given_a_fresh_local_id() {
         use crate::test_support::with_tmp_app;
@@ -900,14 +724,6 @@ mod tests {
         assert_eq!(merged.len(), 1);
     }
 
-    /// Deliberately in the PAST relative to the real clock.
-    ///
-    /// `gc_tombstones` reads through `load_synced`, which calls `ensure_sync_meta` and so
-    /// STAMPS A FRESH HLC (from the real clock, i.e. "now") onto any record that lacks one.
-    /// If this constant were set in the future, that fresh stamp would fall *before* the
-    /// cutoff and the record would be reaped — which is exactly how the
-    /// "no parseable HLC is kept" test first failed (`left: 1, right: 0`). A past constant
-    /// keeps a freshly-stamped row comfortably on the young side of the horizon.
     const NOW: i64 = 1_700_000_000_000i64;
 
     #[test]
@@ -1009,14 +825,6 @@ mod tests {
         crate::jsonstore::live(crate::jsonstore::load_synced(app, "favorites"))
     }
 
-    /// A pass where the server returned NOTHING must not touch a pair this device created.
-    ///
-    /// This is the reported data loss verbatim: the periodic pass (300 s by default) ran
-    /// `duplicate_losers` over the full local array every time, so the very first pass after
-    /// favoriting a page and then a fragment of that page tombstoned one of the two, dropped
-    /// it from `favorites.list`, and — because the loser's uuid was appended to `changed` —
-    /// PUSHED that tombstone, deleting the bookmark on every paired device too. Nothing was
-    /// ever sent by a peer here.
     #[test]
     fn a_pass_that_learned_nothing_from_a_peer_leaves_a_local_near_duplicate_pair_alone() {
         crate::test_support::with_tmp_app(|app| {
@@ -1049,13 +857,6 @@ mod tests {
         });
     }
 
-    /// The gate must not disable the feature it exists for: a peer-sent record that
-    /// normalizes onto a local one is still collapsed, and the loser's uuid is still returned
-    /// so the tombstone is pushed and the delete converges.
-    ///
-    /// Without this the gate would be "never collapse", which passes the case above.
-    /// A merge whose write fails must FAIL, not report success: `sync_ns` would otherwise
-    /// push, GC tombstones and emit `sync.changed` for rows that never reached disk.
     #[test]
     fn a_merge_that_cannot_persist_reports_the_failure() {
         crate::test_support::with_tmp_app(|app| {

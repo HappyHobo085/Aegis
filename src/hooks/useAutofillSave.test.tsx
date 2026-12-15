@@ -1,13 +1,3 @@
-// src/hooks/useAutofillSave.test.tsx
-//
-// The "Save password?" prompt driver. Note this hook is currently UNMOUNTED in the
-// renderer (the chrome-side autofill chain was deleted as dead code; see
-// src/AGENTS.md) — it is tested because `form.willSubmit`/`vault_inject.js` are real
-// and this is the natural seam to finish the feature against.
-//
-// The security-relevant contracts:
-//   - plaintext credentials live only in transient state, never in storage, and
-//   - pending state is cleared on BOTH save and dismiss, including when the save fails.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { FormWillSubmit } from '../../shared/types';
@@ -45,7 +35,6 @@ const record = (over: Partial<{ username: string; password: string }> = {}) => (
   ...over,
 });
 
-/** The registered `form.willSubmit` listener. */
 const emit = (c: FormWillSubmit) =>
   act(async () => {
     (onWillSubmit.mock.calls[0][0] as (c: FormWillSubmit) => void)(c);
@@ -85,7 +74,6 @@ describe('useAutofillSave', () => {
     await waitFor(() => expect(result.current.pending?.username).toBe('alice@example.com'));
   });
 
-  // A locked vault cannot save, so prompting would be a dead end.
   it('drops the credential when the vault is locked', async () => {
     getState.mockResolvedValue({ unlocked: false });
     const { result } = renderHook(() => useAutofillSave());
@@ -132,8 +120,6 @@ describe('useAutofillSave', () => {
       expect(result.current.alreadySaved).toBe(false);
     });
 
-    // A locked/erroring vault must not suppress the prompt: the user can unlock and
-    // then save, which is strictly better than silently dropping the credential.
     it('falls back to "not saved" when the suggestion query fails', async () => {
       autofillSuggestions.mockRejectedValue(new Error('vault is locked'));
       const { result } = renderHook(() => useAutofillSave());
@@ -171,8 +157,6 @@ describe('useAutofillSave', () => {
       expect(result.current.alreadySaved).toBe(false);
     });
 
-    // The dialog must close even when the write fails — a stuck modal over a failed
-    // save is worse than a lost save the user can retry from the vault.
     it('clears pending even when vault.add rejects', async () => {
       vaultAdd.mockRejectedValue(new Error('disk full'));
       const { result } = renderHook(() => useAutofillSave());
@@ -238,7 +222,6 @@ describe('useAutofillSave', () => {
     });
   });
 
-  // SECURITY: a password must not be recoverable from anything the renderer persists.
   it('never writes the credential to any web storage', async () => {
     const { result } = renderHook(() => useAutofillSave());
     await emit(cred());

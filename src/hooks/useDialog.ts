@@ -11,19 +11,12 @@ const FOCUSABLE_SELECTOR = [
 ].join(',');
 
 interface DialogOpts {
-  /** Focus this element on open instead of the first focusable. Use it to land focus
-      on the SAFE choice (Cancel/Block/Go-back) so a stray Enter can't fire a
-      destructive/affirmative default. */
   initialFocus?: RefObject<HTMLElement | null>;
 }
 
 export function useDialog<T extends HTMLElement>(
   onClose: () => void,
   opts: DialogOpts = {},
-  /** Whether the dialog is currently rendered. Pass this for a dialog that stays MOUNTED but
-      renders `null` while closed — otherwise the effect below runs once against a missing node
-      and never re-runs, silently leaving the dialog with no focus trap, no Escape and no focus
-      restore. Omit it for a dialog that unmounts entirely when closed. */
   open: boolean = true,
 ): RefObject<T | null> {
   const ref = useRef<T | null>(null);
@@ -37,7 +30,6 @@ export function useDialog<T extends HTMLElement>(
     const node = ref.current;
     if (!node) return;
 
-    // BUG(F3): this used to be a `useRef(document.activeElement)` initialised once during
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
     const getFocusable = (): HTMLElement[] =>

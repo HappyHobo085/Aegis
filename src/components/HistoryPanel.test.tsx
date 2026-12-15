@@ -1,4 +1,3 @@
-// src/components/HistoryPanel.test.tsx
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,15 +14,6 @@ import { formatRelativeTime } from '../lib/format';
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
-// A FIXED instant, not `Date.now()`.
-//
-// Relative-to-now was the original intent — a hard-coded epoch lands every fixture in one
-// bucket and makes the grouping assertions meaningless — but it was still time-of-day flaky:
-// `now - 2 * HOUR` expects the "Today" bucket, so any run between local midnight and 02:00 put
-// that row in "Yesterday" and the test failed. It did exactly that on a 01:20 run.
-//
-// 2026-01-15 is a local Thursday noon: minus 2 h is still Thursday (Today), and minus 3 days
-// is the preceding Monday, comfortably inside "Earlier this week" with no boundary nearby.
 const FIXED_NOW = new Date(2026, 0, 15, 12, 0, 0).getTime();
 const now = FIXED_NOW;
 const entries: HistoryEntry[] = [
@@ -64,16 +54,12 @@ describe('HistoryPanel', () => {
 
   it('shows the host and a relative time for each entry', () => {
     render(<HistoryPanel {...props()} />);
-    // The full URL and the locale timestamp are gone: the host identifies the
-    // site and the age is what people scan for.
     expect(screen.getByText('b.example')).toBeInTheDocument();
     expect(screen.getByText(formatRelativeTime(entries[0].visitedAt))).toBeInTheDocument();
     expect(screen.queryByText('https://b.example/')).not.toBeInTheDocument();
   });
 
   it('groups entries under day-bucket headers, newest group first', () => {
-    // The panel buckets by the LOCAL calendar day, so the system clock has to agree with the
-    // fixtures above. Without this the test only passes when it runs outside 00:00–02:00.
     vi.setSystemTime(FIXED_NOW);
     try {
       render(<HistoryPanel {...props()} />);
@@ -90,8 +76,6 @@ describe('HistoryPanel', () => {
   });
 
   it('searches as you type after the debounce', async () => {
-    // Fake timers: with real ones, a loaded full-suite run let the debounce elapse before the
-    // "not yet" assertion ran, and the test flaked. The clock now moves only when told to.
     vi.useFakeTimers();
     try {
       const p = props();

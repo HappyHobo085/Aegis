@@ -1,16 +1,3 @@
-// src/hooks/usePopoverSurface.test.tsx
-//
-// The chrome half of the surface contract. The behaviours that matter, and why each is
-// pinned:
-//
-//   - an open popover sends its rect, payload, item count AND action allowlist, because Rust
-//     validates every pick against exactly those three declarations;
-//   - a closed popover sends `payload: null` (the close signal) rather than a second hide
-//     channel, so a popover cannot get stuck open over the page;
-//   - an open-but-UNMEASURED popover sends NOTHING, because a 0x0 rect is not a no-op on
-//     every toolkit and would park a sizeless webview in the middle of the window;
-//   - a fresh `actions` ARRAY identity does not re-send, because every component in this
-//     codebase writes `actions={['a']}` inline and identity churn would re-send every render.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 
@@ -46,8 +33,6 @@ describe('usePopoverSurface', () => {
     expect(setPopover).toHaveBeenCalledWith({
       id: 'address-omnibox',
       rect: RECT,
-      // `kind` is derived from the id, so a panel is selected by identity and a payload
-      // cannot claim to be a different popover than the one that owns the rect.
       payload: { kind: 'address-omnibox', items: PAYLOAD.items },
       itemCount: 2,
       actions: ['pick', 'remove'],
@@ -73,8 +58,6 @@ describe('usePopoverSurface', () => {
   });
 
   it('sends nothing while open but not yet measured', () => {
-    // The element has mounted but `getBoundingClientRect` has not been read yet, or reports
-    // zero. A 0x0 surface is a webview of no size parked in the middle of the window.
     renderHook(() =>
       usePopoverSurface({
         id: 'address-omnibox',
@@ -89,7 +72,6 @@ describe('usePopoverSurface', () => {
   });
 
   it('treats a null payload as closed even when active is true', () => {
-    // "Open with nothing to show" must not paint an empty box over the page.
     renderHook(() =>
       usePopoverSurface({
         id: 'zoom-indicator',
@@ -105,8 +87,6 @@ describe('usePopoverSurface', () => {
   });
 
   it('re-sends when the rect MOVES, with the same size', () => {
-    // The omnibox dropdown follows the selected row, so the popover moves without resizing.
-    // A guard on identity or on size alone would leave the surface a row behind.
     const { rerender } = renderHook(
       (props: { rect: typeof RECT }) =>
         usePopoverSurface({
@@ -131,9 +111,6 @@ describe('usePopoverSurface', () => {
   });
 
   it('re-sends when the payload CONTENT changes, not just when its identity does', () => {
-    // The omnibox payload is a fresh array on every keystroke. If the guard were on identity
-    // this would still pass; the point is that a content change must produce a send, because
-    // the surface has no incremental patching and renders only from what it last received.
     const { rerender } = renderHook(
       (props: { payload: Record<string, unknown> }) =>
         usePopoverSurface({
@@ -153,8 +130,6 @@ describe('usePopoverSurface', () => {
   });
 
   it('does NOT re-send when only the actions ARRAY identity changes', () => {
-    // Every component writes `actions={['pick']}` inline, so identity churns on every render.
-    // Identity churn here would mean one `popover.set` per render, per popover.
     const { rerender } = renderHook(
       (props: { actions: string[] }) =>
         usePopoverSurface({

@@ -7,7 +7,6 @@ export interface SearchTabProps {
   update(partial: Partial<Settings>): Promise<void>;
 }
 
-/** Lowercase the name and collapse non-alphanumeric runs to single dashes, trimming edges. */
 function slugify(name: string): string {
   return name
     .toLowerCase()
@@ -15,7 +14,6 @@ function slugify(name: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-/** Slugify `name`, then disambiguate against `existing` ids by appending -2, -3, …. */
 export function uniqueEngineId(name: string, existing: readonly string[]): string {
   const base = slugify(name) || 'engine';
   if (!existing.includes(base)) return base;

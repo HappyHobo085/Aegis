@@ -1,36 +1,6 @@
-//! Convert adblock filter-list syntax (EasyList etc.) into WebKit/Safari
-//! content-blocker JSON, for the WebKit ad-block tier (Linux/macOS/iOS). Uses the
-//! `adblock` crate's built-in `content_blocking` converter (Brave's engine), so we
-//! ship one filter-list source and target both the Chromium engine and WebKit.
-//! The converted rules include cosmetic `css-display-none` actions, so a single
-//! content filter handles network blocking AND element hiding.
-//!
-//! ## The per-host allowlist
-//!
-//! Every ad-block tier except this one could honour the allowlist by simply not asking
-//! the engine, but a declarative filter list has no such seam: the rules are already
-//! compiled into WebKit. The content-blocker format's own escape hatch is an
-//! `ignore-previous-rules` action scoped by `if-domain`, so `to_content_blocker_chunks`
-//! takes the allowlist and appends one exemption per host (see `allowlist_exemptions`).
-//!
-//! There is no `#![allow(dead_code)]` here either. This module IS reachable on every
-//! platform, but only through `install_adblock`, which is `#[cfg(target_os = "linux")]`,
-//! so on Windows/macOS/Android nothing in the file has a caller. The honest way to say
-//! that is a cfg gate on the `mod` declaration in lib.rs, not an allow that would also
-//! hide a real dead item on Linux. The gate keeps a `test` arm so these conversion tests
-//! still run on every platform.
 use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions};
 
-/// Convert filter-list text into WebKit content-blocker JSON, split into chunks of
-/// at most `max_per_chunk` rules each (WebKit caps a single filter near ~50k rules;
-/// each chunk is loaded as its own content filter). Returns one JSON array string
-/// per chunk. Rules the content-blocker format can't express are dropped.
-///
-/// `allowlist` are hosts the user has exempted from ad-blocking; one
-/// `ignore-previous-rules` rule per usable host is appended (see [`allowlist_exemptions`]).
-/// It MUST be part of the cache key the caller derives, or a stale filter is reused
-/// across an allowlist change.
 pub fn to_content_blocker_chunks(
     filter_lists: &[&str],
     max_per_chunk: usize,
@@ -53,20 +23,6 @@ pub fn to_content_blocker_chunks(
     Ok(chunks)
 }
 
-/// One `ignore-previous-rules` exemption per allowlisted host, in content-blocker form.
-///
-/// `if-domain` is the right key, and it means the TOP-LEVEL PAGE's domain — not the
-/// resource's. That is the conversion Brave itself performs: an ABP `domain=` option is a
-/// page-domain condition, and `CbRuleEquivalent` maps it straight onto `if_domain`
-/// (`adblock-0.12.5/src/content_blocking.rs:430-476`). `ignore-previous-rules` ignores
-/// every earlier rule in the same filter, so this restores both the network requests AND
-/// the cosmetic `css-display-none` rules for that page — which is what "allowlist this
-/// site" has to mean on a tier with no other seam.
-///
-/// A single `*host` entry covers the host and its subdomains (the format: "Add * in front
-/// to match domain and subdomains"), which is exactly the subdomain semantics of
-/// `adblock::host_allowlisted` — so allowlisting `example.com` also exempts
-/// `www.example.com`, as the UI promises. Brave emits the same lone `*host` form.
 fn allowlist_exemptions(allowlist: &[String]) -> Vec<CbRule> {
     let mut out = Vec::new();
     for host in allowlist {
@@ -88,21 +44,6 @@ fn allowlist_exemptions(allowlist: &[String]) -> Vec<CbRule> {
     out
 }
 
-/// Normalize `host` into a value the content-blocker format will accept, or `None` to
-/// skip it.
-///
-/// The format requires `if-domain` values to be "lowercase ASCII, or punycode for
-/// non-ASCII", and the failure mode is severe rather than cosmetic: a filter whose JSON
-/// WebKit cannot compile is dropped wholesale, which would turn off ad-blocking for
-/// EVERY site. The allowlist is a SYNCABLE store, so a remote device (or a hand-edited
-/// store) can put an arbitrary string in it — a bad host must be dropped here, not
-/// handed to WebKit.
-///
-/// In practice the UI seeds this from `location.hostname`, which every current engine
-/// already serves as punycode, so a non-ASCII entry is not expected. Punycoding it
-/// properly would mean taking a direct dependency on `idna` for a path that should never
-/// be reached; dropping the exemption degrades to "this one host stays filtered", which
-/// is the right way to fail.
 fn usable_if_domain(host: &str) -> Option<String> {
     let h = host.trim().trim_start_matches('.').to_ascii_lowercase();
     if h.is_empty() {
@@ -121,7 +62,6 @@ fn usable_if_domain(host: &str) -> Option<String> {
 mod tests {
     use super::to_content_blocker_chunks;
 
-    /// Convert one filter list and return the first (single) chunk's JSON, or `"[]"`.
     fn convert_one(list: &str) -> String {
         to_content_blocker_chunks(&[list], usize::MAX, &[])
             .unwrap()
@@ -210,15 +150,6 @@ mod tests {
         );
     }
 
-    /// THE decisive test for this tier. WebKit's `ignore-previous-rules` reaches only rules
-    /// in the SAME content filter, and `adblock_webkit::install_on` loads each chunk as its
-    /// own filter — so an exemption that appears in only one chunk cancels only that
-    /// chunk's rules. With the real bundle that is 4 filters, i.e. ~3/4 of the block rules
-    /// still firing on an allowlisted site while the output looks perfectly correct.
-    ///
-    /// This is the test that caught the "append once at the end of the rule list"
-    /// implementation, which passed the single-chunk assertion above and still exempted
-    /// nothing in production.
     #[test]
     fn every_chunk_carries_the_exemption_not_just_the_last() {
         let rules = (0..50)
@@ -260,11 +191,6 @@ mod tests {
         );
     }
 
-    /// The exemptions must not change how the rules are chunked in a way that could push a
-    /// chunk past WebKit's ~50k per-filter cap. Adding a few rules to each 25k chunk is
-    /// fine; the invariant worth pinning is that the count of chunks is unchanged by the
-    /// allowlist, i.e. the exemptions ride along with existing chunks instead of creating
-    /// new ones.
     #[test]
     fn exemptions_do_not_create_extra_chunks() {
         let rules = (0..50)
@@ -286,10 +212,6 @@ mod tests {
         );
     }
 
-    /// A host the content-blocker format would reject must be DROPPED, not passed through.
-    /// WebKit discards a whole filter it cannot compile, so one malformed `if-domain` from
-    /// the (syncable, hence remotely-writable) allowlist would disable ad-blocking for
-    /// every site — a far worse outcome than one host staying filtered.
     #[test]
     fn unusable_allowlist_hosts_are_dropped_not_emitted() {
         for bad in [

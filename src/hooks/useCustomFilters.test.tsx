@@ -1,4 +1,3 @@
-// src/hooks/useCustomFilters.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
@@ -63,16 +62,11 @@ describe('useCustomFilters', () => {
     expect(result.current.text).toBe('');
   });
 
-  // The element picker appends a rule to the SAME store this hook reads, and
-  // `customfilters.rs` emits nothing of its own — `picker.picked` is the only signal
-  // the core sends. Without this, a Settings > My Filters panel left open across a pick
-  // kept showing the pre-pick text until the modal was reopened.
   it('refetches when the element picker appends a rule (picker.picked)', async () => {
     const { result } = renderHook(() => useCustomFilters());
     await waitFor(() => expect(result.current.text).toBe('||ads.example.com^'));
     expect(get).toHaveBeenCalledTimes(1);
 
-    // The picker added a rule; the core now has a longer blob.
     get.mockResolvedValue('||ads.example.com^\nexample.com##.ad');
     await act(async () => {
       pickedCb?.({ rule: 'example.com##.ad' });

@@ -13,7 +13,6 @@ export function useUpdate(): {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch, or a download that finishes while
     const unsubscribe = aegis.update.onState((s) => {
       setState(s);
     });

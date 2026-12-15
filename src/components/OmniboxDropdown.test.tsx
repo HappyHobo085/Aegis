@@ -1,11 +1,3 @@
-// src/components/OmniboxDropdown.test.tsx
-//
-// The ARIA 1.2 combobox popup. The two behaviours that are easy to regress:
-//   1. Picking uses `onMouseDown` + `preventDefault`, NOT `click` — the input must
-//      never lose focus before the pick is handled, or the list closes first and the
-//      navigation is lost.
-//   2. Highlighted runs are keyed by their OFFSET in the source string, and the marked
-//      characters must reassemble into the original label exactly.
 import { describe, it, expect, vi, type Mock } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { OmniboxDropdown } from './OmniboxDropdown';
@@ -83,8 +75,6 @@ describe('OmniboxDropdown', () => {
   });
 
   describe('picking', () => {
-    // THE regression this guards: switching to `onClick` lets the input blur first,
-    // which closes the list before the pick is handled.
     it('picks on MOUSEDOWN, before any click', () => {
       const onPick = vi.fn();
       renderDropdown([suggestion()], -1, { onPick });
@@ -103,9 +93,6 @@ describe('OmniboxDropdown', () => {
       const onPick = vi.fn();
       renderDropdown([suggestion({ id: 'a' }), suggestion({ id: 'b' })], -1, { onPick });
       fireEvent.mouseDown(screen.getAllByRole('option')[1]);
-      // The index is the SECOND argument, and it is what the popover surface reports to Rust
-      // (which bounds-checks it). The suggestion stays first so the chrome, which owns the
-      // array, keeps its existing one-argument signature.
       expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }), 1);
     });
 
@@ -211,7 +198,6 @@ describe('OmniboxDropdown', () => {
   });
 });
 
-/** Dispatch a cancelable event and report whether anything prevented the default. */
 function createMouseEvent(el: Element, type: string): Event {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true });
   el.dispatchEvent(event);

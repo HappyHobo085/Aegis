@@ -2,11 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { ProxyConfig, ProxyState } from '../../shared/types';
 import { saveErrorText } from '../lib/saveError';
 
-/**
- * The connection form's two fields that only make sense as a pair: a host with no
- * port, or a port with no host, is not a proxy address. They share one row so the
- * pair reads as one address.
- */
 function ConnectionRow({ children }: { children: React.ReactNode }) {
   return <div className="settings-row settings-row--split">{children}</div>;
 }

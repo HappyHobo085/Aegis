@@ -1,8 +1,3 @@
-// src/components/NavControls.test.tsx
-//
-// Presentational, but the assertions that matter are behavioural: Back/Forward must be
-// DISABLED when there is nowhere to go (a live button that silently does nothing is a
-// bug report), and the reload control must become Stop while a load is in flight.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -118,7 +113,6 @@ describe('NavControls', () => {
 
     it('does not add a focusable element of its own', () => {
       renderControls({ isLoading: true });
-      // The indicator is a decorative span; only the four controls are tabbable.
       expect(screen.getAllByRole('button')).toHaveLength(4);
     });
   });

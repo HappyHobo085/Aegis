@@ -1,30 +1,3 @@
-// src/lib/ipcClient.contract.test.ts
-//
-// THE LAST HOP, which nothing else in this repo asserts.
-//
-// Every other test file swaps the whole `aegis` object out for
-// `src/testFixtures/aegisMock.ts`, so 100% of the component suite exercises the
-// REACT half of the seam and none of it exercises the half that decides what the Rust
-// core actually receives: `aegis.<ns>.<method>(…)` -> `invoke('ipc', { channel, payload })`.
-// A component test can therefore assert "the Back button called `nav.back`" while the
-// module sends `nav.forward` (a copy-paste slip), wraps the id under the wrong key, or
-// drops an argument — and the whole suite stays green, because the mock is the thing
-// under assertion.
-//
-// `shared/ipcCatalog.drift.test.ts` guards the OUTER two hops (catalog <-> Rust, and
-// that every `evt*` is subscribed somewhere in `src/`). This file guards the INNER one,
-// and it does so by driving the real module: `@tauri-apps/api/core` and
-// `@tauri-apps/api/event` are the only things mocked, so the real `aegis` object, the
-// real `call()`/`dedupedCall()` dedup, the real `on()` dot->colon translation and the
-// real Android bridge switch all run.
-//
-// Assertions use `toStrictEqual` on the captured invoke arguments, NOT
-// `toHaveBeenCalledWith`. The latter has `toEqual` semantics, under which
-// `{ opts: undefined }` and `{}` compare EQUAL — and `history.list()` genuinely sends
-// `{ opts: undefined }` and `aegis.zoom.set` genuinely sends a 5-key object. Those exact
-// wire shapes are the contract; a loose comparison would let them drift silently.
-// (A BARE ARRAY payload used to be the third case, `split.enter`; that channel is gone, so
-// no request channel sends a non-object payload any more.)
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -50,19 +23,14 @@ const mockListen = listen as ReturnType<typeof vi.fn>;
 
 type BulkHandler = (e: { payload: unknown }) => void;
 
-/** Handlers captured from `listen`, so the bulk transport below can deliver an event to
- *  the ONE subscriber `awaitBulkData` registered without second-guessing call order. */
 const bulkHandlers = new Map<string, BulkHandler>();
 
 const win = window as unknown as Record<string, unknown>;
-/** The Kotlin-push globals are installed by ipcClient at runtime, so they are not on
- *  Window's type; the pins that raise them cast through this alias. */
 const push = (name: string, arg: unknown): void => {
   const f = win[name] as ((a: unknown) => void) | undefined;
   f?.(arg);
 };
 
-/** Representative non-empty values, so a dropped argument cannot hide behind a default. */
 const INSET: ContentInset = { top: 12, left: 4 };
 const CFG: ProxyConfig = {
   mode: 'proxy',
@@ -76,19 +44,11 @@ const POPOVER_SET: PopoverSetArgs = {
   id: 'address-omnibox',
   rect: { x: 120, y: 44, width: 640, height: 312 },
   payload: { kind: 'address-omnibox', items: [{ title: 'a' }, { title: 'b' }] },
-  // Both are load-bearing on the Rust side and neither is derivable from `payload`: Rust
-  // bounds-checks a pick's `index` against `itemCount` and its `action` against `actions`,
-  // and it cannot count rows or read an allowlist inside a payload it does not interpret.
   itemCount: 2,
   actions: ['pick'],
 };
 
-// ---------------------------------------------------------------------------
-// 1. Requests: aegis method -> invoke('ipc', { channel, payload })
-// ---------------------------------------------------------------------------
-
 interface ContractRow {
-  /** `namespace.method`, for the test name. */
   name: string;
   run: () => Promise<unknown>;
   channel: string;
@@ -96,17 +56,12 @@ interface ContractRow {
 }
 
 const REQUESTS: ContractRow[] = [
-  // ---- popover surface ----
   {
     name: 'popover.set',
     run: () => aegis.popover.set(POPOVER_SET),
     channel: IPC.popoverSet,
-    // `payload: null` is the CLOSE signal, and it is a first-class part of the contract
-    // rather than a sentinel: it travels in the same object as the rect, so a popover cannot
-    // be left open by forgetting a second hide channel. See `popover.rs::parse_set`.
     payload: POPOVER_SET,
   },
-  // ---- nav (5 requests + getState) ----
   {
     name: 'nav.navigate',
     run: () => aegis.nav.navigate(1, 'https://a.test/'),
@@ -134,9 +89,7 @@ const REQUESTS: ContractRow[] = [
     payload: { viewId: 1 },
   },
 
-  // ---- tabs (9) ----
   { name: 'tabs.list', run: () => aegis.tabs.list(), channel: IPC.tabsList, payload: {} },
-  // `private` is the RENAMED key: the method arg is `isPrivate`. Pin it.
   {
     name: 'tabs.create',
     run: () => aegis.tabs.create('https://b.test/', true, true),
@@ -192,7 +145,6 @@ const REQUESTS: ContractRow[] = [
     payload: { id: 2, url: 'https://b.test/', title: 'T' },
   },
 
-  // ---- view (6) ----
   {
     name: 'view.setContentVisible',
     run: () => aegis.view.setContentVisible(1, true),
@@ -225,7 +177,6 @@ const REQUESTS: ContractRow[] = [
     payload: { viewId: 1, on: true },
   },
 
-  // ---- favorites (5) ----
   {
     name: 'favorites.list',
     run: () => aegis.favorites.list(),
@@ -257,9 +208,6 @@ const REQUESTS: ContractRow[] = [
     payload: { ids: [3, 1] },
   },
 
-  // ---- history (4) ----
-  // `history.list()` with no args really does put an explicit `opts: undefined` in the
-  // payload object; only a strict comparison pins that.
   {
     name: 'history.list (bare)',
     run: () => aegis.history.list(),
@@ -279,9 +227,6 @@ const REQUESTS: ContractRow[] = [
     payload: { q: 'needle' },
   },
   {
-    // Pinned rather than excused: this is the channel the "clear this site" menu
-    // depends on, and its payload is the whole contract (an origin string, not an
-    // entry id) — a renderer loop over `history.list` was the bug it replaced.
     name: 'history.removeForOrigin',
     run: () => aegis.history.removeForOrigin('https://example.com'),
     channel: IPC.historyRemoveForOrigin,
@@ -300,7 +245,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- saved (8) ----
   { name: 'saved.list', run: () => aegis.saved.list(), channel: IPC.savedList, payload: {} },
   {
     name: 'saved.add',
@@ -345,7 +289,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- settings (2) ----
   { name: 'settings.get', run: () => aegis.settings.get(), channel: IPC.settingsGet, payload: {} },
   {
     name: 'settings.set',
@@ -354,7 +297,6 @@ const REQUESTS: ContractRow[] = [
     payload: { partial: { homeUrl: 'https://home.test/' } },
   },
 
-  // ---- adblock (5) ----
   {
     name: 'adblock.setEnabled',
     run: () => aegis.adblock.setEnabled(false),
@@ -386,7 +328,6 @@ const REQUESTS: ContractRow[] = [
     payload: { viewId: 1 },
   },
 
-  // ---- lists (1) ----
   {
     name: 'lists.updateNow',
     run: () => aegis.lists.updateNow(),
@@ -394,7 +335,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- subs (4) ----
   { name: 'subs.list', run: () => aegis.subs.list(), channel: IPC.subsList, payload: {} },
   {
     name: 'subs.setEnabled',
@@ -415,7 +355,6 @@ const REQUESTS: ContractRow[] = [
     payload: { listId: 'easylist' },
   },
 
-  // ---- customFilters (2) ----
   {
     name: 'customFilters.get',
     run: () => aegis.customFilters.get(),
@@ -429,7 +368,6 @@ const REQUESTS: ContractRow[] = [
     payload: { text: '||ads.test^' },
   },
 
-  // ---- downloads (6) ----
   {
     name: 'downloads.list',
     run: () => aegis.downloads.list(),
@@ -467,7 +405,6 @@ const REQUESTS: ContractRow[] = [
     payload: { id: 3 },
   },
 
-  // ---- permissions (4) ----
   {
     name: 'permissions.list',
     run: () => aegis.permissions.list(),
@@ -493,9 +430,7 @@ const REQUESTS: ContractRow[] = [
     payload: { requestId: 11, decision: 'allow-once' },
   },
 
-  // ---- data (2) ----
   { name: 'data.export', run: () => aegis.data.export(), channel: IPC.dataExport, payload: {} },
-  // The no-text branch and the text branch genuinely differ on the wire.
   {
     name: 'data.import (pasted text)',
     run: () => aegis.data.import('merge', { text: '{"saved":[]}' }),
@@ -509,11 +444,9 @@ const REQUESTS: ContractRow[] = [
     payload: { mode: 'replace' },
   },
 
-  // ---- picker (2) ----
   { name: 'picker.start', run: () => aegis.picker.start(), channel: IPC.pickerStart, payload: {} },
   { name: 'picker.stop', run: () => aegis.picker.stop(), channel: IPC.pickerStop, payload: {} },
 
-  // ---- update (3) ----
   {
     name: 'update.getState',
     run: () => aegis.update.getState(),
@@ -533,7 +466,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- safety (4) ----
   {
     name: 'safety.getState',
     run: () => aegis.safety.getState(),
@@ -559,7 +491,6 @@ const REQUESTS: ContractRow[] = [
     payload: { host: 's.test' },
   },
 
-  // ---- sync (10) ----
   {
     name: 'sync.getState',
     run: () => aegis.sync.getState(),
@@ -633,8 +564,6 @@ const REQUESTS: ContractRow[] = [
     channel: IPC.syncApproveDevice,
     payload: { deviceId: 'dev-2' },
   },
-  // The server registration code rides the setup call as `registrationCode` (the Rust arm's
-  // `registration_code` reads exactly that key).
   {
     name: 'sync.enableNew (registration code)',
     run: () => aegis.sync.enableNew({ registrationCode: 'c0de' }),
@@ -642,14 +571,12 @@ const REQUESTS: ContractRow[] = [
     payload: { registrationCode: 'c0de' },
   },
 
-  // ---- find (4) ----
   {
     name: 'find.start',
     run: () => aegis.find.start(1, 'needle', true),
     channel: IPC.findStart,
     payload: { viewId: 1, query: 'needle', caseSensitive: true },
   },
-  // `caseSensitive` defaults to false and is ALWAYS sent, so pin the default too.
   {
     name: 'find.start (default caseSensitive)',
     run: () => aegis.find.start(1, 'needle2'),
@@ -675,7 +602,6 @@ const REQUESTS: ContractRow[] = [
     payload: { viewId: 1 },
   },
 
-  // ---- zoom (2) ----
   { name: 'zoom.get', run: () => aegis.zoom.get(1), channel: IPC.zoomGet, payload: { viewId: 1 } },
   {
     name: 'zoom.set',
@@ -683,9 +609,6 @@ const REQUESTS: ContractRow[] = [
     channel: IPC.zoomSet,
     payload: { viewId: 1, factor: 1.75 },
   },
-  // `reset` deliberately has NO channel of its own on the renderer side: it delegates to
-  // `set` so the clamp lives in exactly one place, which is also why there is no
-  // `zoom.reset` channel to pin. It used to be declared and dispatched with no emitter.
   {
     name: 'zoom.reset (delegates to zoom.set)',
     run: () => aegis.zoom.reset(1),
@@ -693,7 +616,6 @@ const REQUESTS: ContractRow[] = [
     payload: { viewId: 1, factor: 1.0 },
   },
 
-  // ---- vault (11) ----
   {
     name: 'vault.getState',
     run: () => aegis.vault.getState(),
@@ -738,8 +660,6 @@ const REQUESTS: ContractRow[] = [
     channel: IPC.vaultSearch,
     payload: { q: 'site' },
   },
-  // `autofill` passes its options object as the payload DIRECTLY — no `input`/`options`
-  // wrapper, unlike every other vault method. That asymmetry is the contract.
   {
     name: 'vault.autofill',
     run: () => aegis.vault.autofill({ domain: 'site.test', username: 'u' }),
@@ -753,7 +673,6 @@ const REQUESTS: ContractRow[] = [
     payload: { domain: 'site.test' },
   },
 
-  // ---- fingerprint (4) ----
   {
     name: 'fingerprint.getState',
     run: () => aegis.fingerprint.getState(),
@@ -779,7 +698,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- webrtc exemption (4) ----
   {
     name: 'webrtc.getExemptHosts',
     run: () => aegis.webrtc.getExemptHosts(),
@@ -805,7 +723,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- proxy (4) ----
   {
     name: 'proxy.getState',
     run: () => aegis.proxy.getState(),
@@ -826,7 +743,6 @@ const REQUESTS: ContractRow[] = [
     payload: { config: CFG },
   },
 
-  // ---- form (1) ----
   {
     name: 'form.detectLoginForm',
     run: () => aegis.form.detectLoginForm(),
@@ -834,7 +750,6 @@ const REQUESTS: ContractRow[] = [
     payload: {},
   },
 
-  // ---- workspace (7) ----
   {
     name: 'workspace.list',
     run: () => aegis.workspace.list(),
@@ -885,24 +800,13 @@ const REQUESTS: ContractRow[] = [
   },
 ];
 
-/**
- * Request channels the catalog declares that this file deliberately does NOT pin, each
- * with the reason. A channel landing here needs a human decision, not a silent gap.
- */
 const UNPINNED_REQUEST: Record<string, string> = {};
 
 describe('the renderer→core channel contract (desktop path)', () => {
   beforeEach(() => {
     mockInvoke.mockClear();
     mockListen.mockClear();
-    // The Android bridge must be absent for these rows: half of it would short-circuit.
     delete win.AegisAndroid;
-    // `data.export` / `data.import` are the only pair in this table answered by a
-    // FOLLOW-UP EVENT rather than by the invoke's own return value: the core runs them on a
-    // background thread and sends an acknowledgement, and `awaitBulkData` turns the pair
-    // back into one promise. These two rows therefore need a transport that actually
-    // delivers `data.bulkDone` — without one they would sit on the bridge's five-minute
-    // timeout and take the whole file down.
     bulkHandlers.clear();
     mockListen.mockImplementation((event: string, handler: BulkHandler) => {
       bulkHandlers.set(event, handler);
@@ -918,8 +822,6 @@ describe('the renderer→core channel contract (desktop path)', () => {
       }
       const channel = payload.channel as string;
       return Promise.resolve({ ok: true, pending: true, channel }).then((ack) => {
-        // The core emits AFTER the acknowledgement lands, and the bridge subscribes
-        // BEFORE it kicks, so a microtask reproduces the real ordering without a timer.
         queueMicrotask(() =>
           bulkHandlers.get('data:bulkDone')?.({
             payload: { channel, ms: 1, result: { ok: true } },
@@ -930,8 +832,6 @@ describe('the renderer→core channel contract (desktop path)', () => {
     });
   });
   afterEach(() => {
-    // Both implementations would otherwise outlive this describe and answer the event-name
-    // contract below with the bulk transport.
     mockInvoke.mockReset();
     mockInvoke.mockResolvedValue({ ok: false });
     mockListen.mockReset();
@@ -953,11 +853,8 @@ describe('the renderer→core channel contract (desktop path)', () => {
     const requests: string[] = Object.entries(IPC)
       .filter(([key]) => !key.startsWith('evt'))
       .map(([, value]) => value);
-    // `data.import` is pinned by two rows (the text and no-text branches) and several
-    // methods share a channel, so this is a set comparison, not a count comparison.
     const unpinned = requests.filter((c) => !pinned.has(c) && !(c in UNPINNED_REQUEST));
     expect(unpinned).toEqual([]);
-    // A stale excuse is worse than a missing one: it silently stops documenting anything.
     const stale = Object.keys(UNPINNED_REQUEST).filter(
       (c) => pinned.has(c) || !requests.includes(c),
     );
@@ -965,32 +862,16 @@ describe('the renderer→core channel contract (desktop path)', () => {
   });
 
   it('the table is big enough to be the contract, not a sample', () => {
-    // Guards against someone "simplifying" the table down to the handful of channels
-    // named in the plan and quietly un-guarding the rest. Lowered 115 -> 110 when the
-    // five `split.*` request channels were removed from the catalog.
     expect(REQUESTS.length).toBeGreaterThanOrEqual(110);
     expect(new Set(REQUESTS.map((r) => r.name)).size).toBe(REQUESTS.length);
   });
 });
 
-// ---------------------------------------------------------------------------
-// 2. The dedup allowlist — a mutation must never be answered from cache
-// ---------------------------------------------------------------------------
-//
-// This is a regression guard, not a coverage filler: the previous design DENYLISTED
-// mutations, which fails open. `tabs.create()` hashed to `{}` because the payload hash
-// ignores absent keys, so holding Ctrl+T (the webview emits `tabs.shortcut="new"` on every
-// key-repeat) opened one tab per ~300ms; and `fingerprint.toggleAllowlist` — a toggle —
-// lost off-then-on inside the window while the UI showed the wrong state.
 describe('the dedup allowlist only ever collapses reads', () => {
   beforeEach(() => {
     mockInvoke.mockClear();
     delete win.AegisAndroid;
   });
-
-  // NOTE: dedup is IN-FLIGHT ONLY (audit 5.1) — an entry is evicted as soon as its call
-  // settles — so "collapsed" below means two identical reads issued while the first is still
-  // pending. Payloads stay unique per test anyway, so no count can depend on test order.
 
   it('collapses two identical reads issued while the first is in flight', async () => {
     mockInvoke.mockResolvedValue([]);
@@ -1014,7 +895,6 @@ describe('the dedup allowlist only ever collapses reads', () => {
   });
 
   it('re-issues a read once the first has SETTLED, even inside its window', async () => {
-    // Audit 5.1: a settled result is never replayed — a read after a mutation must see it.
     mockInvoke.mockResolvedValue(true);
     await aegis.saved.has('https://dedup.test/probe-2');
     await aegis.saved.has('https://dedup.test/probe-2');
@@ -1028,7 +908,6 @@ describe('the dedup allowlist only ever collapses reads', () => {
       mockInvoke.mockImplementationOnce(() => new Promise<boolean>((r) => (release = r)));
       mockInvoke.mockResolvedValue(true);
       const slow = aegis.saved.has('https://dedup.test/probe-3');
-      // 200ms window for `saved.has`; a call stuck longer than that is not shared.
       vi.advanceTimersByTime(201);
       await aegis.saved.has('https://dedup.test/probe-3');
       expect(mockInvoke).toHaveBeenCalledTimes(2);
@@ -1040,13 +919,6 @@ describe('the dedup allowlist only ever collapses reads', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 3. Subscriptions: aegis.on* -> listen('<ns>:<name>')
-// ---------------------------------------------------------------------------
-//
-// Tauri 2 forbids '.' in event names, so `on()` rewrites the catalogued dotted name
-// (`tabs.state` -> `tabs:state`) to match what `emit_event` sends from Rust. A mismatch
-// here is a subscription that silently never fires, and no other test can see it.
 const NOOP = (): void => {};
 
 const EVENTS: { name: string; run: () => () => void; event: string }[] = [
@@ -1116,21 +988,12 @@ const EVENTS: { name: string; run: () => () => void; event: string }[] = [
     run: () => aegis.form.onWillSubmit(NOOP),
     event: IPC.evtFormWillSubmit,
   },
-  // Both of these were UNSUBSCRIBED until 2026-09-27. `picker.picked` in particular
-  // had a UI that wanted it (`PickerButton`'s confirmation toast) wired to the RETURN
-  // value of `picker.start`, which no platform arm of `start` ever populates with a
-  // `rule` — so the toast was unreachable everywhere. It cannot be a return value at
-  // all: `start` injects the picking overlay and returns, and the pick happens later
-  // when the user clicks an element.
   {
     name: 'picker.onPicked',
     run: () => aegis.picker.onPicked(NOOP),
     event: IPC.evtPickerPicked,
   },
   {
-    // The toggle's state channel. `PickerButton`'s pressed state is a claim about the
-    // core, so it is driven by this event rather than by the button's own clicks — a
-    // session also ends inside the page (a pick, or Escape).
     name: 'picker.onState',
     run: () => aegis.picker.onState(NOOP),
     event: IPC.evtPickerState,
@@ -1138,24 +1001,11 @@ const EVENTS: { name: string; run: () => () => void; event: string }[] = [
   { name: 'subs.onChanged', run: () => aegis.subs.onChanged(NOOP), event: IPC.evtSubsChanged },
 ];
 
-/** Events with no `aegis` subscriber, each with the reason. Mirrors the inventory in
- * `shared/ipcCatalog.drift.test.ts` — this file proves the ABSENCE at runtime, that one
- * proves it in the source. */
 const UNSUBSCRIBED: Record<string, string> = {
-  // `picker.picked` used to be here. It is not a bridge-only event and not a real
-  // excuse — it is an event with a UI that needed it and had no way to get it, and is
-  // now pinned in EVENTS above as `picker.onPicked`. The rest are bridge-only.
-  // Bridge-only events: on Android these are delivered through the `window.__aegis*`
-  // callbacks instead of `listen`, so they appear in the Android describe below, not here.
   [IPC.evtNavState]: 'Android: __aegisNavState. Desktop: nav.onState (pinned below).',
   [IPC.evtAdblockBlockedCount]: 'Android: __aegisBlockedCount. Desktop: adblock.onBlockedCount.',
   [IPC.evtFindState]: 'Android: __aegisFindState. Desktop: find.onState.',
   [IPC.evtZoomChanged]: 'Android: __aegisZoomChanged. Desktop: zoom.onChanged.',
-  // Subscribed by the POPOVER SURFACE's own entry point, not by the chrome: it is a
-  // targeted `emit_to` aimed at the surface's label, and the surface deliberately has no
-  // `ipc` permission, so this transport cannot be the one that carries it (that is
-  // `src/lib/surfaceApi.ts`). Pinned in `surfaceApi.test.ts`, which asserts the wire name
-  // `popover:payload`.
   [IPC.evtPopoverPayload]: 'Surface webview: src/lib/surfaceApi.ts onPayload.',
 };
 
@@ -1173,25 +1023,14 @@ describe('the event-name contract', () => {
       IPC.evtAdblockBlockedCount,
       IPC.evtFindState,
       IPC.evtZoomChanged,
-      // Subscribed by `awaitBulkData` itself rather than by an `on…` a component can call:
-      // it is the reply half of `data.export`/`data.import`, not something a caller listens
-      // to. It is still subscribed, which is all this set claims.
       IPC.evtDataBulkDone,
-      // Subscribed by the POPOVER SURFACE (src/lib/surfaceApi.ts), which is a real
-      // subscriber reached through `on()` — just not through this transport. It is listed
-      // here rather than only in `UNSUBSCRIBED` because "not accounted for" and "has no
-      // subscriber" are different claims, and only the first is true.
       IPC.evtPopoverPayload,
     ]);
     const catalogEvents = Object.entries(IPC)
       .filter(([key]) => key.startsWith('evt'))
       .map(([, value]) => value);
     const unaccounted = catalogEvents.filter((e) => !tauriSubscribed.has(e));
-    // Empty, and that is the goal: every catalogued event now has a real subscriber.
-    // It was `[IPC.evtPickerPicked]` until 2026-09-27, and a non-empty list here is a
-    // build failure, not a warning — an event nobody listens to is a silent defect.
     expect(unaccounted).toEqual([]);
-    // And every excuse must name an event that really exists and really is unclaimed.
     for (const [event, reason] of Object.entries(UNSUBSCRIBED)) {
       expect(catalogEvents).toContain(event);
       expect(reason.length).toBeGreaterThan(20);
@@ -1219,27 +1058,14 @@ describe('the event-name contract', () => {
     mockListen.mockResolvedValueOnce(unlisten);
     const off = aegis.tabs.onShortcut(NOOP);
     off();
-    // The unlisten handle only exists after `listen`'s promise settles; `cancelled`
-    // releases it as soon as it does.
     await Promise.resolve();
     await Promise.resolve();
     expect(unlisten).toHaveBeenCalledTimes(1);
-    // A double cleanup (React StrictMode / a remounting effect) must not release twice.
     off();
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });
 
-// ---------------------------------------------------------------------------
-// 4. The Android bridge short-circuits the Tauri channels
-// ---------------------------------------------------------------------------
-//
-// On Android the content side is a native Kotlin WebView, so there is no Tauri event bus
-// and no content webview for Rust to address: nav, find, zoom, chrome-overlay and
-// update-restart all go through `window.AegisAndroid` instead. Every one of those is a
-// *desktop* branch that jsdom can never take by accident, and a mistake here (issuing the
-// Tauri channel as well, or calling the wrong bridge method) is invisible on desktop and
-// broken on the phone.
 interface Bridge {
   [k: string]: ReturnType<typeof vi.fn>;
 }
@@ -1300,8 +1126,6 @@ describe('the Android bridge path', () => {
         method: 'reload',
         args: [],
       },
-      // `home` navigates the NATIVE webview to about:blank, not to the user's `homeUrl`:
-      // the core cannot reach the content view on Android, so the bridge is the only path.
       { name: 'nav.home', run: () => aegis.nav.home(1), method: 'navigate', args: ['about:blank'] },
       {
         name: 'view.setChromeOverlay',
@@ -1325,10 +1149,6 @@ describe('the Android bridge path', () => {
       { name: 'find.prev', run: () => aegis.find.prev(1), method: 'findPrev', args: [] },
       { name: 'find.close', run: () => aegis.find.close(1), method: 'findClose', args: [] },
       {
-        // The live request is held by the platform WebView, and Rust cannot up-call into
-        // Kotlin, so the decision has to travel BACK over the bridge. Issuing
-        // `permissions.resolve` as well would be a second, no-op resolve that looks like
-        // it worked — the non-Linux arm of that channel cannot reach the request.
         name: 'permissions.resolve',
         run: () => aegis.permissions.resolve(7, 'allow'),
         method: 'resolvePermission',
@@ -1346,14 +1166,9 @@ describe('the Android bridge path', () => {
   });
 
   it('zoom.get is answered from the native side, with no channel', async () => {
-    // The native side owns the value, and a 1.0 answer for a tab it has never reported
-    // is the documented default. It used to be answered from a module-local cache, which
-    // `data.import` wipes when it reloads the chrome document on success.
     await expect(aegis.zoom.get(1)).resolves.toStrictEqual({ viewId: 1, factor: 1.0 });
     expect(bridge.getZoom).toHaveBeenCalledWith(1);
 
-    // A value the native side reports is returned verbatim, so this cannot pass just
-    // because the default is 1.0 and nothing is being read.
     (bridge.getZoom as ReturnType<typeof vi.fn>).mockReturnValue(200);
     await expect(aegis.zoom.get(1)).resolves.toStrictEqual({ viewId: 1, factor: 2.0 });
     expect(mockInvoke).not.toHaveBeenCalled();
@@ -1362,7 +1177,6 @@ describe('the Android bridge path', () => {
   it('zoom.set clamps the factor, tells native, and pushes the change to subscribers', async () => {
     const cb = vi.fn();
     aegis.zoom.onChanged(cb);
-    // `clampZoom` caps at 3.0; 9.0 must not reach native as 900%.
     await expect(aegis.zoom.set(1, 9.0)).resolves.toStrictEqual({ viewId: 1, factor: 3.0 });
     expect(bridge.setZoom).toHaveBeenCalledWith(1, 300);
     expect(cb).toHaveBeenCalledWith({ viewId: 1, factor: 3.0 });
@@ -1370,8 +1184,6 @@ describe('the Android bridge path', () => {
   });
 
   it('proxy.setConfig drives the PROCESS-GLOBAL native override AND persists via IPC', async () => {
-    // Documented parity difference: ProxyController.setProxyOverride is process-global, so
-    // the IPC call is still issued (persistence + `proxy.state`) alongside the bridge.
     await aegis.proxy.setConfig(CFG);
     expect(bridge.setProxy).toHaveBeenCalledWith(
       'http',
@@ -1417,9 +1229,6 @@ describe('the Android bridge path', () => {
     const second = vi.fn();
     const offFirst = aegis.permissions.onPrompt(first);
     const offSecond = aegis.permissions.onPrompt(second);
-    // Kotlin raises the prompt with `window.__aegisPermissionPrompt` (the same push the
-    // find/zoom/nav counters use); every subscriber must see it, or only the first
-    // component mounted would ever learn there is a prompt.
     const prompt = { requestId: 3, viewId: 1, origin: 'https://a.test', permission: 'camera' };
     push('__aegisPermissionPrompt', prompt);
     expect(first).toHaveBeenCalledWith(prompt);
@@ -1429,8 +1238,6 @@ describe('the Android bridge path', () => {
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(2);
     offSecond();
-    // The list is still the Rust store on Android: the remembered decision lives there,
-    // so the permissions the user sees is the same one desktop writes.
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 

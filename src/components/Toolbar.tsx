@@ -16,7 +16,6 @@ export interface ToolbarAdblockProps {
   setEnabled(enabled: boolean): void;
   toggleAllowlist(): void;
   onOpenChange?(open: boolean): void;
-  /** Reload the active tab (the ad-block on/off + allowlist toggles apply on reload). */
   onReload?(): void;
   protection?: ProtectionSummary;
 }
@@ -29,31 +28,19 @@ export interface ToolbarProps {
   reloadOrStop(): void;
   home(): void;
   adblock: ToolbarAdblockProps;
-  /** Optional toolbar slot for the saved-list bookmark button (Phase 3). */
   bookmark?: ReactNode;
-  /** Optional toolbar slot for the Settings gear button (Phase 4). */
   gear?: ReactNode;
-  /** Optional toolbar slot for the enter-fullscreen button. */
   fullscreen?: ReactNode;
-  /** Optional toolbar slot for the downloads indicator (Phase 5). */
   downloads?: ReactNode;
-  /** Optional toolbar slot for the zoom indicator (between gear and menu). */
   zoom?: ReactNode;
-  /** Optional right-side toolbar slot for the sidebar toggle (restyle). */
   menu?: ReactNode;
-  /** When true (narrow window), the secondary slots fold into an overflow menu so
-   *  the address bar keeps a usable width. */
   isNarrow?: boolean;
   isPrivate?: boolean;
   siteInfo?: SiteInfo;
-  /** Stores for the address-bar suggestion list. Omit to keep the field plain. */
   omnibox?: OmniboxStores;
-  /** See `AddressBar.onDropdownOpenChange` — the mobile shell's inset signal. */
   onDropdownOpenChange?(open: boolean): void;
 }
 
-/** The "More" overflow popover that holds the secondary toolbar actions when the
- *  window is too narrow to show them all inline. */
 function ToolbarOverflow({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);

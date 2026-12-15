@@ -1,26 +1,3 @@
-// src/hooks/subscribeBeforeFetch.test.tsx
-//
-// BUG(F2): every seeding hook used to dispatch its INITIAL FETCH first and subscribe
-// afterwards. `aegis.X.onState(cb)` reaches the core through an async `listen()`, but the
-// backend listener is only registered when the `listen` IPC is PROCESSED — and both
-// requests ride the same transport, so the core handled the seed fetch strictly before the
-// subscription existed. Any state event emitted in that window was LOST PERMANENTLY: no
-// subscriber, and nothing that refetches behind it.
-//
-// This class of bug is invisible to the rest of the suite because `vitest.setup.ts` mocks
-// `listen` as `vi.fn().mockResolvedValue(...)` — a microtask, i.e. a ZERO-width window. The
-// harness below models the transport honestly instead:
-//
-//   * requests are DISPATCHED synchronously and PROCESSED strictly in dispatch order;
-//   * a `listen` request registers its backend listener at PROCESS time;
-//   * the transition is emitted after the FIRST queued request is processed and before the
-//     rest — i.e. exactly "between the fetch being sent and the subscribe resolving";
-//   * the seed fetch's own answer flips to the post-transition value the moment the event is
-//     emitted, so it can never MASK a lost update (and, conversely, the pre-transition answer
-//     is what a late subscription is stuck with).
-//
-// So each case passes iff the hook dispatched its subscription first. Swap the two
-// statements in any hook listed below and its case fails.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import * as fs from 'node:fs';
@@ -44,18 +21,10 @@ import { useVault } from './useVault';
 import { useWorkspaces } from './useWorkspaces';
 import { useZoom } from './useZoom';
 
-// ── The queued transport ──────────────────────────────────────────────────────
-
 type BackendListener = (payload: unknown) => void;
 
-/**
- * A queued request, tagged with what it is. The tag is what lets the DERIVED guard assert a
- * single uniform property — "the first thing a mounting hook dispatches is a subscribe" —
- * without every case needing its own observable.
- */
 type Queued = { kind: 'sub'; run(): void } | { kind: 'fetch'; run(): void };
 
-/** Per-test transport, installed by `installTransport` and read by the mocked `aegis`. */
 const t = vi.hoisted(() => ({
   seed: (): Promise<unknown> => Promise.resolve({}),
   subscribe:
@@ -63,20 +32,11 @@ const t = vi.hoisted(() => ({
     () => {},
 }));
 
-/** Requests waiting to be processed, in dispatch order. */
 let queue: Queued[] = [];
-/** Backend listeners, by event name, registered at PROCESS time. */
 const backend = new Map<string, Set<BackendListener>>();
 
-/** The hook directory the derived guard reads to rebuild its own list. */
-// fileURLToPath, not `.pathname`: on Windows `.pathname` is `/D:/…`, which resolves to `D:\D:\…`.
 const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-/**
- * The mocked `aegis`. Event names are the logical (dotted) names from `shared/types.ts`;
- * `tauriInvoke.on` is what translates them to Tauri's `:` form, and that translation happens
- * on the way OUT of the real `ipcClient`, which these cases bypass on purpose.
- */
 vi.mock('../lib/ipcClient', () => ({
   aegis: {
     tabs: {
@@ -87,10 +47,6 @@ vi.mock('../lib/ipcClient', () => ({
       getState: () => t.seed(),
       onState: (cb: BackendListener) => t.subscribe('sync.state', cb),
       onChanged: (cb: BackendListener) => t.subscribe('sync.changed', cb),
-      // The rejected-vault-write report. It must be modelled here even though this file
-      // asserts nothing about it: `useSync` now subscribes on mount, so a partial mock that
-      // omits it makes the hook's own cleanup throw `offQuarantine is not a function` and
-      // every case in this file fails for a reason that has nothing to do with what it tests.
       onVaultQuarantined: (cb: BackendListener) => t.subscribe('sync.vaultQuarantined', cb),
     },
     proxy: {
@@ -161,7 +117,6 @@ vi.mock('../lib/ipcClient', () => ({
   },
 }));
 
-/** Point the mocked `aegis` at a fresh backend snapshot for one test. */
 function installTransport(before: unknown, after: unknown): () => void {
   let answer = before;
   t.seed = () =>
@@ -187,13 +142,11 @@ function installTransport(before: unknown, after: unknown): () => void {
       backend.get(name)?.delete(cb);
     };
   };
-  // The core has now transitioned, so subsequent seed answers carry the new value.
   return () => {
     answer = after;
   };
 }
 
-/** Process exactly `n` queued requests, flushing the microtask queue after each. */
 async function process(n: number): Promise<void> {
   for (let i = 0; i < n; i++) {
     const work = queue.shift();
@@ -205,52 +158,28 @@ async function process(n: number): Promise<void> {
   }
 }
 
-/** Process everything queued, including requests enqueued while processing. */
 async function drain(): Promise<void> {
-  // Bounded so a hook that refetches in a loop cannot hang the suite.
   for (let guard = 0; queue.length > 0 && guard < 50; guard++) {
     await process(1);
   }
 }
 
-/**
- * The backend emits `name` — delivered ONLY to the listeners registered so far.
- *
- * The payload is passed unwrapped, exactly as `tauriInvoke.on` does it
- * (`listen(name, (e) => cb(e.payload))`), so the hook sees the same value it would in the app.
- */
 function emit(name: string, payload: unknown): void {
   act(() => {
     backend.get(name)?.forEach((cb) => cb(payload));
   });
 }
 
-// ── Cases ─────────────────────────────────────────────────────────────────────
-
 interface Case {
-  /**
-   * The hook's source stem (`useTabs`), which is how the DERIVED guard below matches a case
-   * against a file in `src/hooks/`. It is not decoration: a case whose `hook` does not name a
-   * real file is a case that can never be reached by a regression, and a file with no case is
-   * a hook nothing holds to this rule.
-   */
   hook: string;
   name: string;
-  /** The core's answer before the transition. */
   before: unknown;
-  /** The core's answer after the transition. */
   after: unknown;
-  /** The event the hook must be subscribed to before its seed is processed. */
   event: string;
-  /** The payload the backend emits mid-flight. */
   eventPayload: unknown;
-  /** Mount the hook — its effect dispatches the seed + the subscription. */
   mount(): { unmount(): void; latest(): unknown };
-  /** Read the observable the event drives. */
   read(result: unknown): unknown;
-  /** What `read` must return after the event was live. */
   expected: unknown;
-  /** What `read` returns if the event was LOST — must differ from `expected`. */
   lost: unknown;
 }
 
@@ -322,18 +251,6 @@ const CASES: Case[] = [
     lost: false,
   },
   {
-    // A pick the surface reports IMMEDIATELY after mount is not lost. The scenario is real:
-    // the dropdown opens on focus with a "Search for …" row before any history has arrived,
-    // so a user CAN click a row inside the first 90 ms — and a click that reaches nobody is
-    // a click that silently does nothing.
-    //
-    // Honest limit of this case, established by MUTATION rather than assumed: it does NOT
-    // discriminate effect ORDER here. This hook's seed sits behind a 90 ms debounce, so it is
-    // never dispatched during a mount at all — the subscribe is the only request on the
-    // transport whether it is armed first or last. Moving the subscription effect below the
-    // seed effect leaves this case AND the uniform "first request is a subscribe" assertion
-    // green. So what this case actually pins is that the handler is armed synchronously on
-    // mount, which is the property a debounced seed cannot break.
     hook: 'useOmnibox',
     name: 'useOmnibox — a popover.picked emitted mid-seed is not lost (a click in the first 90 ms)',
     before: [],
@@ -436,7 +353,6 @@ const CASES: Case[] = [
     expected: 'new.bin',
     lost: 'old.bin',
   },
-  // ── The second wave: these seven had NO case, and six of the seven seed FIRST ──
   {
     hook: 'useNav',
     name: 'useNav — a nav.state emitted mid-seed is not lost (the address bar goes stale)',
@@ -499,9 +415,6 @@ const CASES: Case[] = [
   },
   {
     hook: 'useCustomFilters',
-    // NOT the `onSyncChange` subscription — that is a local synchronous bus, so it has no
-    // window. It is `picker.onPicked`, an async `listen()`, and the hook's own comment already
-    // names the resulting bug: an open "My Filters" panel keeps showing pre-pick text.
     name: 'useCustomFilters — a picker.picked emitted mid-seed is not lost',
     before: '||old.test^',
     after: '||old.test^\n||picked.test^',
@@ -561,10 +474,6 @@ const CASES: Case[] = [
     lost: 'default',
   },
   {
-    // Already correctly ordered (its `vault.getState` lives INSIDE the subscription callback,
-    // not on the mount path), so this case passes as shipped. It is a REGRESSION guard, NOT a
-    // defect witness — kept because the derived guard below requires a case for the file, and a
-    // case that is allowed to be trivially true is still better than an unheld hook.
     hook: 'useAutofillSave',
     name: 'useAutofillSave — subscribes before it reads (regression guard, already ordered)',
     before: { exists: true, unlocked: true, count: 1, undecryptable: 0, syncEnabled: false },
@@ -580,8 +489,6 @@ const CASES: Case[] = [
     lost: undefined,
   },
 ];
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('seeding hooks subscribe BEFORE they fetch (F2)', () => {
   beforeEach(() => {
@@ -600,8 +507,6 @@ describe('seeding hooks subscribe BEFORE they fetch (F2)', () => {
       const hook = c.mount();
       expect(queue.length).toBeGreaterThan(0);
 
-      // Process the FIRST dispatched request only, then let the core emit the transition:
-      // an event arriving between the fetch being sent and the subscribe landing.
       await process(1);
       expect(c.read(hook.latest())).not.toEqual(c.expected);
 
@@ -610,15 +515,11 @@ describe('seeding hooks subscribe BEFORE they fetch (F2)', () => {
       await drain();
 
       expect(c.read(hook.latest())).toEqual(c.expected);
-      // Sanity: the "lost" value is genuinely different, so the assertion above has teeth.
       expect(c.lost).not.toEqual(c.expected);
       hook.unmount();
     });
   }
 
-  // The UNIFORM property, stated once for every hook in the table: whatever else a hook does on
-  // mount, the FIRST request it puts on the transport must be a subscription. It needs no
-  // per-hook observable, so it covers hooks whose seed feeds a shape this file never reads.
   for (const c of CASES) {
     it(`${c.hook} — its first request on mount is a subscribe, not a fetch`, () => {
       installTransport(c.before, c.after);
@@ -630,38 +531,18 @@ describe('seeding hooks subscribe BEFORE they fetch (F2)', () => {
   }
 });
 
-// ── The DERIVED guard: this list must not be hand-maintained ──────────────────
-//
-// The seven original cases were a hand-written list, which is exactly the shape that goes stale:
-// a new seeding hook is added, it is correct today, and nothing holds it to the rule tomorrow.
-// So the SET is re-derived from the source tree and compared.
-//
-// The scan is deliberately a SUPERSET, never the ordering assertion. Textual position cannot
-// decide ordering — `useDownloads` has a `// BUG(F2): … the `downloads.list` round-trip …`
-// comment above its subscribe, and a naive scan reads that comment as a seed that precedes it.
-// Comments are stripped for that reason. Even after stripping, the scan is allowed to over- or
-// under-report a POSITION, so it is only ever used to demand a case; a false positive costs an
-// extra case, a false negative is the one thing that would matter, and a hook that both reads a
-// seed and registers an `aegis.*.on*` cannot hide from it.
 describe('the seeding-hook list is derived, not hand-maintained', () => {
-  /** Remove comments so prose about a bug is not mistaken for the bug. */
   function stripComments(src: string): string {
-    return (
-      src
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        // A line comment only where `//` cannot be part of a URL scheme (`https://`).
-        .split('\n')
-        .map((line) => (/[^:]\/\//.test(line) ? line.replace(/[^:]\/\/.*$/, '') : line))
-        .join('\n')
-    );
+    return src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split('\n')
+      .map((line) => (/[^:]\/\//.test(line) ? line.replace(/[^:]\/\/.*$/, '') : line))
+      .join('\n');
   }
 
-  // `\s*` before each `.`: a call chained over lines (`aegis.workspace\n  .list()`) is still a
-  // seed. Without it `useWorkspaces` was invisible to this scan and had no case at all.
   const SEED = /aegis\s*\.\s*[A-Za-z0-9_]+\s*\.\s*(getState|get|list)\s*\(/;
   const ASYNC_SUB = /aegis\s*\.\s*[A-Za-z0-9_]+\s*\.\s*on[A-Z][A-Za-z0-9_]*\s*\(/;
 
-  /** Every hook file that seeds from the core AND subscribes to a core event. */
   function seedingHookFiles(): string[] {
     return fs
       .readdirSync(HOOKS_DIR)
@@ -692,8 +573,6 @@ describe('the seeding-hook list is derived, not hand-maintained', () => {
   });
 
   it('the derived set is non-empty, so the guard above cannot pass by scanning nothing', () => {
-    // The anti-vacuity proof for the completeness test: a filter typo turns the scan into an
-    // empty list, and an empty list satisfies "every hook has a case" for ever.
     expect(seedingHookFiles().length).toBeGreaterThanOrEqual(CASES.length);
   });
 });

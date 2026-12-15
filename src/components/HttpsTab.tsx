@@ -1,11 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../shared/types';
 
-/** True on the Android shell. `.aegis-mobile` is the repo's ONE Android marker: it is
- *  written in exactly one place (`ipcClient.ts`, from the UA at module load) and read
- *  by `App.tsx` to pick the mobile shell and by `useNarrowViewport` to skip its
- *  desktop branch. Reading the class rather than re-testing the UA is deliberate — a
- *  second platform test is how the crate got two scheme lists in the first place. */
 function isAndroid(): boolean {
   return (
     typeof document !== 'undefined' && document.documentElement.classList.contains('aegis-mobile')

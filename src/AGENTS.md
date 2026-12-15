@@ -1,5 +1,7 @@
 # src/ — React renderer (the browser "chrome")
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 The React 19 + TypeScript UI that Tauri renders in the **chrome webview**: toolbar,
 address bar, favorites bar, right-side sidebar, settings, modals, overlays. Built by
 Vite into `../dist`, which Tauri serves. This folder reaches the Rust core through
@@ -234,8 +236,8 @@ width })` so the page insets from the right and stays visible. There is no
   files that read a seed (`aegis.*.getState|get|list`) _and_ register an async
   `aegis.*.on*` subscription, and fails if any of them has no case in its own table — so a
   new seeding hook cannot join the class silently. Two details make that scan sound: it
-  **strips comments first** (otherwise `useDownloads`' own `// BUG(F2): subscribe BEFORE…`
-  note reads as a seed preceding a correctly-ordered subscribe, and the guard
+  **strips comments first** (otherwise a comment such as the `// BUG(F2): subscribe BEFORE…`
+  note `useDownloads` once carried would read as a seed preceding a correctly-ordered subscribe, and the guard
   false-positives), and the scan is a **superset trigger only** — the ordering assertion is
   behavioural, never textual. The second, uniform assertion per case
   (`` `useFoo — its first request on mount is a subscribe, not a fetch` ``) needs no
@@ -474,7 +476,7 @@ canceled`) passed because of the defect and named a "canceled" state the flow
   cannot `emit` a detection result back, and there is no injected content→core callback to
   replace it — so the old implementation could only ever burn a 5 s main-thread timeout and
   return `hasLoginForm: false`, a value indistinguishable from a real negative. It now fails
-  fast and names the missing transport; see the `form.rs` module header for what a real fix
+  fast and names the missing transport; see the `form.rs` entry in `src-tauri/DESIGN-NOTES.md` for what a real fix
   needs. The mock rejects to match and a test asserts the refusal — do **not** "fix" that
   assertion back to `expect(typeof result.hasLoginForm).toBe('boolean')`, which is exactly
   what let the broken version pass. `VaultSettingsTab`'s notice therefore says Aegis
@@ -1152,7 +1154,7 @@ not the same problem:
   The `active` flag therefore has **no observable from outside the process**, and the only
   thing that could witness it is a white-box refactor of a two-line guard. The test was
   renamed to what it does and given the one observable that does exist — `expect(off)` proves
-  the cleanup tore the subscription down — and its comment now says explicitly that it is
+  the cleanup tore the subscription down — and it is explicitly
   **not** a witness for the flag. **A `console.error` spy is a legitimate post-unmount
   assertion in this repo (see `hooks/useWebrtcExempt.test.ts`) and it is the right tool here
   — but only because that hook's `setState` also reaches a `console.error` path. Never carry

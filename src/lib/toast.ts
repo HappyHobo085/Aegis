@@ -10,7 +10,6 @@ export interface ToastItem {
   kind: ToastKind;
   message: string;
   action?: ToastAction;
-  /** Auto-dismiss delay; retained so a hover-pause can reschedule the same duration. */
   durationMs: number;
 }
 
@@ -62,7 +61,6 @@ function push(kind: ToastKind, message: string, opts: PushOpts = {}): void {
   scheduleDismiss(item.id, item.durationMs);
 }
 
-/** Remove a toast immediately (the per-toast close button). */
 export function dismissToast(id: number): void {
   const handle = dismissTimers.get(id);
   if (handle) {
@@ -73,7 +71,6 @@ export function dismissToast(id: number): void {
   emit();
 }
 
-/** Pause auto-dismiss while the pointer is over a toast. */
 export function pauseToast(id: number): void {
   const handle = dismissTimers.get(id);
   if (handle) {
@@ -82,7 +79,6 @@ export function pauseToast(id: number): void {
   }
 }
 
-/** Resume auto-dismiss when the pointer leaves (reschedules the full duration). */
 export function resumeToast(id: number): void {
   if (dismissTimers.has(id)) return;
   const item = toasts.find((t) => t.id === id);
@@ -101,7 +97,6 @@ export const toast = {
   },
 };
 
-/** Test-only: clear all toasts and listeners state. */
 export function __resetToasts(): void {
   for (const handle of dismissTimers.values()) {
     clearTimeout(handle);
@@ -114,15 +109,12 @@ export function __resetToasts(): void {
 
 let confirmHandler: ((message: string, destructive?: boolean) => Promise<boolean>) | null = null;
 
-/** Registered by the Toaster/confirm host so confirm() can drive a dialog. */
 export function registerConfirmHandler(
   handler: ((message: string, destructive?: boolean) => Promise<boolean>) | null,
 ): void {
   confirmHandler = handler;
 }
 
-/** Ask the user to confirm. Pass `{ destructive: true }` for irreversible actions
- *  (delete/clear/forget) so the affirmative button is styled as dangerous. */
 export function confirm(message: string, opts: { destructive?: boolean } = {}): Promise<boolean> {
   if (confirmHandler) {
     return opts.destructive !== undefined

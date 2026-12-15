@@ -1,4 +1,3 @@
-// src/hooks/useDialog.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -75,11 +74,6 @@ describe('useDialog', () => {
     expect(trigger).toHaveFocus();
   });
 
-  // BUG(F3): the `open` third argument exists precisely for dialogs that stay MOUNTED and
-  // render `null` while closed. Those were capturing `document.activeElement` ONCE, at the
-  // component's first render, so every open AFTER the first restored focus to a stale (or
-  // already-removed) element — for a removed one, `<body>`, which makes the next Tab start
-  // from the document top.
   describe('always-mounted dialogs (the `open` prop)', () => {
     function PersistentDialog({ open }: { open: boolean }) {
       const ref = useDialog<HTMLDivElement>(() => {}, {}, open);
@@ -102,17 +96,13 @@ describe('useDialog', () => {
       try {
         const { rerender } = render(<PersistentDialog open={false} />);
 
-        // Open #1 — focused element is outsideA.
         outsideA.focus();
         expect(outsideA).toHaveFocus();
         rerender(<PersistentDialog open />);
         expect(screen.getByRole('button', { name: 'first' })).toHaveFocus();
-        // Close #1 — focus goes back to where it came from.
         rerender(<PersistentDialog open={false} />);
         expect(outsideA).toHaveFocus();
 
-        // Open #2 from a DIFFERENT element. A mount-time capture would still hold
-        // outsideA here and restore to the wrong place.
         outsideB.focus();
         expect(outsideB).toHaveFocus();
         rerender(<PersistentDialog open />);
@@ -130,13 +120,10 @@ describe('useDialog', () => {
       document.body.appendChild(trigger);
       try {
         const { rerender } = render(<PersistentDialog open={false} />);
-        // Mount while nothing is focused at all (body) — that is what the old mount-time
-        // capture stored, forever.
         rerender(<PersistentDialog open />);
         expect(screen.getByRole('button', { name: 'first' })).toHaveFocus();
         rerender(<PersistentDialog open={false} />);
 
-        // Now the user focuses the omnibox-ish trigger and reopens.
         trigger.focus();
         rerender(<PersistentDialog open />);
         expect(screen.getByRole('button', { name: 'first' })).toHaveFocus();

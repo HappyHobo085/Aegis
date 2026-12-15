@@ -1,18 +1,12 @@
 use std::sync::LazyLock;
 
-/// The composed autofill injection script (loaded once from vault_inject.js).
 pub static AUTOFILL_SCRIPT: LazyLock<String> =
     LazyLock::new(|| include_str!("vault_inject.js").to_string());
 
-/// Return the full autofill injection script to append to document-start JS.
 pub fn script() -> String {
     AUTOFILL_SCRIPT.clone()
 }
 
-/// JNI bridge for Android's `NativeFormDetect.formDetectionScript()`. Returns the vault
-/// autofill / form-detection JS for injection at document-start. Registered as a per-tab
-/// document-start script in `MainActivity.createTabWebView`. Null jstring on failure
-/// (Kotlin skips registration).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]

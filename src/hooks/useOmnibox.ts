@@ -4,38 +4,24 @@ import { aegis } from '../lib/ipcClient';
 import { buildOmniboxSuggestions } from '../lib/omnibox';
 import type { OmniboxSuggestion } from '../lib/omnibox';
 
-/** How long to wait after the last keystroke before querying history. */
 const DEBOUNCE_MS = 90;
 
-/** The popover id the omnibox owns. Part of `PopoverId`, and Rust drops a pick whose id is not
- *  the one it currently has placed — so this is a filter, not a lookup. */
 const POPOVER_ID = 'address-omnibox';
 
 export interface UseOmniboxArgs {
-  /** The current text of the address-bar input (controlled by the caller). */
   query: string;
-  /** The input has focus — the list is only eligible to open while focused. */
   active: boolean;
   favorites: Favorite[];
   saved: SavedItem[];
   searchTemplate: string;
-  /** Escape/blur closed the list for the current text. */
   dismissed: boolean;
-  /** Called with the chrome's OWN suggestion object when the popover surface reports that row
-   *  as picked. The surface only ever sends an INDEX — Rust bounds-checks it against the
-   *  `itemCount` this hook's caller declared, and this hook then resolves it against the array
-   *  it built. Passing the object rather than letting the caller re-index is what makes "the
-   *  chrome acts on its own data" structural instead of a convention. */
   onPickSuggestion(suggestion: OmniboxSuggestion): void;
 }
 
 export interface UseOmnibox {
   suggestions: OmniboxSuggestion[];
-  /** The dropdown should be visible. */
   open: boolean;
-  /** Index into `suggestions`, or -1 for "nothing highlighted". */
   activeIndex: number;
-  /** Move the highlight by `delta`, wrapping at both ends. */
   moveActive(delta: number): void;
   setActiveIndex(index: number): void;
 }

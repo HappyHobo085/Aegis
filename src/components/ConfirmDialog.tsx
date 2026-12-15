@@ -7,7 +7,6 @@ interface PendingConfirm {
   message: string;
   resolve: (value: boolean) => void;
   resolved: boolean;
-  /** When true, the affirmative (OK) action is styled as destructive. */
   destructive?: boolean;
 }
 

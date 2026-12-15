@@ -7,8 +7,6 @@ import { useMeasuredRect } from '../hooks/useMeasuredRect';
 import { usePopoverSurface } from '../hooks/usePopoverSurface';
 import { aegis } from '../lib/ipcClient';
 
-/** The only actions the zoom surface may report. Module-level so `usePopoverSurface` does not
- *  re-send on every render (it keys its effect on the serialised list). */
 const ZOOM_ACTIONS: readonly string[] = ['zoom-out', 'zoom-in', 'reset'];
 
 export interface ZoomIndicatorProps {
@@ -16,9 +14,6 @@ export interface ZoomIndicatorProps {
   zoomIn(): void;
   zoomOut(): void;
   reset(): void;
-  /** Called when the popover opens or closes. The desktop compositor never needed this; the
-   *  mobile shell still uses it to lower its native content view — and on mobile there is no
-   *  surface, so the chrome's own copy is the visible popover. */
   onOpenChange?(open: boolean): void;
 }
 

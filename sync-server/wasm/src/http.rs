@@ -1,6 +1,3 @@
-//! Routing, request parsing and response helpers.
-//!
-//! Errors are a bare status with an empty body, as the native axum server sends them.
 use aegis_sync_core::auth::RequestBinding;
 use aegis_sync_core::wire::MAX_BODY_BYTES;
 use serde_json::Value;
@@ -15,7 +12,6 @@ pub async fn serve(mut req: Request<Body>) -> Resp {
     warn_open_registration();
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
-    // A header that is not visible ASCII is as good as absent (native: `to_str().ok()`).
     let authz = req
         .headers()
         .get("authorization")
@@ -23,7 +19,6 @@ pub async fn serve(mut req: Request<Body>) -> Resp {
         .map(str::to_string);
     let method = req.method().as_str().to_string();
     match (path.as_str(), method.as_str()) {
-        // Unauthenticated liveness probe; returns no account data.
         ("/healthz", "GET") => json(&serde_json::json!({ "ok": true })),
         ("/v1/records", "GET") => records::get(&query, &bind(&authz, &method, &path, &query, &[])),
         ("/v1/records", "POST") => match read_body(&mut req).await {
@@ -55,8 +50,6 @@ pub async fn serve(mut req: Request<Body>) -> Resp {
     }
 }
 
-/// The credentials a request presents: its `Authorization` header, bound to the request itself
-/// (method, route path, raw query, exact body bytes) as a v2 token must have signed it.
 fn bind<'a>(
     authz: &'a Option<String>,
     method: &'a str,
@@ -75,14 +68,8 @@ fn bind<'a>(
     }
 }
 
-/// How often a node repeats the open-registration warning.
 const WARN_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The native server warns once, at startup, when no registration secret is set. The mesh
-/// service has none at all (spec §5.1: open registration in v1), and it has no startup: every
-/// request runs in a fresh instance. Logging on every request would flood the node log, so
-/// the first request on a node logs it and records that in `kv/local`, and the node logs it
-/// again once a day. An instance logs it at most once.
 fn warn_open_registration() {
     if local::get(keys::WARNED_OPEN_REGISTRATION).is_some() {
         return;
@@ -92,13 +79,9 @@ fn warn_open_registration() {
          create an account on it (bounded only by the per-node caps). The mesh service has no \
          registration secret."
     );
-    // A refused write (the store's cap) only means the warning repeats.
     let _ = local::set(keys::WARNED_OPEN_REGISTRATION, b"1", WARN_EVERY_MS);
 }
 
-/// The request body, refused with `413` past `MAX_BODY_BYTES` (the native body-limit layer).
-/// The runtime caps bodies at the service's `max_body_bytes` before the guest runs; this
-/// keeps the native bound when that limit is set higher (see `records::get` on why it may be).
 async fn read_body(req: &mut Request<Body>) -> Result<Vec<u8>, u16> {
     let declared = req
         .headers()
@@ -131,9 +114,6 @@ pub fn json(v: &Value) -> Resp {
     resp
 }
 
-/// `application/x-www-form-urlencoded` pairs, decoded as `serde_urlencoded` (axum's `Query`)
-/// decodes them: `+` is a space, `%XX` a byte, a malformed escape stays literal, and invalid
-/// UTF-8 is replaced.
 pub fn query_pairs(q: &str) -> Vec<(String, String)> {
     q.split('&')
         .filter(|kv| !kv.is_empty())

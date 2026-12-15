@@ -29,7 +29,6 @@ export function useAdblock(
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch. `onBlockedCount` registers its backend
     let sawCount = false;
     const unsubscribe = aegis.adblock.onBlockedCount((c: BlockedCount) => {
       if (c.viewId !== viewId) return;

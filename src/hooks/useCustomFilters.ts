@@ -14,7 +14,6 @@ export function useCustomFilters(): {
       void aegis.customFilters.get().then((stored) => {
         if (active) setText(stored);
       });
-    // BUG(F2): `picker.onPicked` is an async `listen()` — its backend listener exists only
     const offPicked = aegis.picker.onPicked(load);
     load();
     const off = onSyncChange('customFilters', load);

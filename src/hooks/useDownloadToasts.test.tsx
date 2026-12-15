@@ -1,15 +1,3 @@
-// src/hooks/useDownloadToasts.test.tsx
-//
-// The download toast stream. Two contracts carry real weight:
-//   1. The FIRST render must be silent. On mount the list is whatever the core already
-//      knows, so toasting it would fire "Downloaded x." for every completed file the
-//      user did not start in this session.
-//   2. A state TRANSITION toasts, and the completed toast's "Open" action must reach
-//      the core with the right id.
-//
-// Asserted against the REAL toast store (subscribeToasts) rather than a spy, so this
-// also covers the message text, the kind, the duration and the action wiring as the
-// Toaster would actually receive them.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { DownloadEntry } from '../../shared/types';
@@ -29,7 +17,6 @@ const actions = () => ({
   showInFolder: vi.fn(),
 });
 
-/** Collect the real toasts the hook pushes. */
 function watchToasts() {
   const seen: ToastItem[] = [];
   const off = subscribeToasts((list) => {

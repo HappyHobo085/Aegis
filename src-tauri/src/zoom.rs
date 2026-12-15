@@ -1,8 +1,3 @@
-//! Page zoom (zoom.* IPC). v1 is SESSION-ONLY: the factor is held in an in-memory
-//! per-tab map (NOT persisted, NOT per-origin — see the design doc §"persistence
-//! decision"). The core owns the canonical value so a discarded→reloaded tab keeps
-//! its zoom (replayed at spawn via `apply_to_tab`). v2 (per-origin) can layer a disk
-//! store + a main-frame-origin re-apply hook WITHOUT changing this IPC surface.
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -15,25 +10,12 @@ pub const ZOOM_MAX: f64 = 3.0;
 #[derive(Default)]
 pub struct ZoomStore(pub Mutex<HashMap<u32, f64>>);
 
-/// Drop tab `id`'s stored zoom factor. Called from `tabs::forget_closed_tab`, the one
-/// cleanup that runs on every platform, so this per-tab table cannot hand a REUSED id
-/// another tab's zoom.
-///
-/// `ZoomStore` is the SEVENTH table keyed by tab id (after `nav::TABS_WITH_CONTENT`,
-/// `nav::TABS_LOADING`, `redirect_guard::NavActions`, `redirect_guard::Chains`,
-/// `adblock::PAGE_BLOCKED` and `find::FIND_QUERIES`), and the last one nothing ever
-/// removed an entry from. Its cost is visible rather than a slow leak: `apply_to_tab`
-/// REPLAYS the stored factor at `nav::spawn_tab`, and `alloc_tab_id` only skips ids
-/// still in the registry, so a hand-edited `tabs.json` or a restored backup can hand back
-/// a reused id and the reusing tab would open zoomed to the dead tab's factor — with no
-/// way for the user to see why.
 pub(crate) fn forget_zoom_on_close<R: Runtime>(app: &AppHandle<R>, id: u32) {
     if let Some(s) = app.try_state::<ZoomStore>() {
         s.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
 }
 
-/// Clamp to [ZOOM_MIN, ZOOM_MAX]; non-finite → 1.0. Pure (testable without Tauri).
 pub fn clamp(f: f64) -> f64 {
     if !f.is_finite() {
         return 1.0;
@@ -44,7 +26,6 @@ pub fn clamp(f: f64) -> f64 {
     }
 }
 
-/// The stored factor for tab `id`, or 1.0 if unset.
 pub fn factor_of<R: Runtime>(app: &AppHandle<R>, id: u32) -> f64 {
     app.try_state::<ZoomStore>()
         .map(|s| {
@@ -56,7 +37,6 @@ pub fn factor_of<R: Runtime>(app: &AppHandle<R>, id: u32) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// Store + apply a factor to a tab, then emit zoom.changed. Shared by set/reset.
 fn put<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) -> Value {
     let f = clamp(factor);
     if let Some(s) = app.try_state::<ZoomStore>() {
@@ -68,8 +48,6 @@ fn put<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) -> Value {
     state
 }
 
-/// Re-apply a tab's stored factor to its (re)spawned webview. Called at the end of
-/// `nav::spawn_tab` so a discard→reload keeps the user's zoom. No-op at 1.0.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let f = factor_of(app, id);
@@ -78,8 +56,6 @@ pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     }
 }
 
-/// Per-platform fan-out to the live webview. Each engine's setter is gated; the
-/// non-matching arms are no-ops so the lib compiles for every target.
 #[allow(unused_variables)]
 fn apply_native<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) {
     let _ = (app, id, factor);
@@ -99,21 +75,6 @@ fn apply_native<R: Runtime>(app: &AppHandle<R>, id: u32, factor: f64) {
     }
 }
 
-/// Handle `zoom.*` channels. Returns `None` if not a zoom channel.
-///
-/// PLACE 2 of the three-place rule: the channel names live in `shared/types.ts`
-/// and the renderer calls them through `ipcClient`. The target tab is the
-/// payload's `viewId`, defaulting to the ACTIVE tab, so `zoom.get`/`set` are per-tab and
-/// a `view.setFullscreen`-style tab switch keeps each tab's own level. Resetting is not a
-/// third channel: the renderer sends `zoom.set` with a factor of 1.0.
-///
-/// Generic over `R: Runtime` so all three arms — the `viewId` defaulting, the
-/// `factor` default, and the clamp the chrome relies on — are reachable from a
-/// `MockRuntime` test. The only production caller is `lib.rs`'s `ipc()`, which
-/// infers `Wry`. The native half (`apply_native`) is honestly unreachable from a
-/// test: every platform's setter needs a real content webview, which a mock app
-/// does not have, so the observables asserted here are the STORE and the
-/// `zoom.changed` event the chrome re-renders from.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -143,10 +104,6 @@ pub fn dispatch<R: Runtime>(
 mod tests {
     use super::*;
 
-    /// Android's `getZoom` reads `tabZoom` synchronously on the JS-bridge thread, so
-    /// `setZoom` must record the value BEFORE hopping to the UI thread. Writing it inside
-    /// `runOnUiThread` let a read issued right after a set return the previous zoom.
-    /// There is no Kotlin test source set, so this pins the Kotlin text.
     #[test]
     fn android_set_zoom_records_the_value_before_the_ui_thread_hop() {
         let src = crate::test_support::kotlin_source("MainActivity.kt");
@@ -176,17 +133,12 @@ mod tests {
     use serde_json::json;
     use tauri::{Listener, Manager};
 
-    /// Route a channel through the dispatcher. Panics naming the channel if the
-    /// module DECLINES it, so a test can never quietly pass by getting `None`
-    /// for a channel `zoom` owns.
     fn zoom_call<R: Runtime>(app: &AppHandle<R>, channel: &str, payload: &Value) -> Value {
         dispatch(app, channel, payload)
             .unwrap_or_else(|| panic!("zoom::dispatch declined the channel it owns: {channel}"))
             .expect("the arm answers Ok")
     }
 
-    /// The value actually sitting in the per-tab store — read past `factor_of`,
-    /// so a test can tell "stored" from "fell back to the 1.0 default".
     fn stored<R: Runtime>(app: &AppHandle<R>, id: u32) -> Option<f64> {
         app.try_state::<ZoomStore>()
             .expect("ZoomStore is managed")
@@ -197,7 +149,6 @@ mod tests {
             .copied()
     }
 
-    /// The id the chrome would be talking about: the ACTIVE tab.
     fn active_id<R: Runtime>(app: &AppHandle<R>) -> u32 {
         app.try_state::<crate::tabs::Tabs>()
             .expect("tabs::Tabs is managed")
@@ -260,9 +211,6 @@ mod tests {
         });
     }
 
-    /// Collect the `zoom.changed` events. The wire name carries no dots, and the
-    /// `Listener` callback runs synchronously inside `emit`, so a collector
-    /// registered before the call is already filled when it returns.
     fn watch_changed<R: Runtime>(app: &AppHandle<R>) -> std::sync::mpsc::Receiver<Value> {
         let (tx, rx) = std::sync::mpsc::channel();
         let _id = app.listen("zoom:changed", move |e| {
@@ -324,12 +272,6 @@ mod tests {
         });
     }
 
-    /// Resetting zoom is `zoom.set` with a factor of 1.0, and it is the path the product
-    /// actually takes: `aegis.zoom.reset` in `ipcClient.ts` delegates to `set`. This used to
-    /// be asserted through a `zoom.reset` channel that no renderer could emit, so the test
-    /// passed while proving nothing about the app; it now drives the channel that is sent,
-    /// and still checks what the old one checked — the chrome's indicator has to come back
-    /// to 100% without a page reload.
     #[test]
     fn a_zoom_set_to_100_percent_is_told_to_the_chrome_like_any_other_change() {
         with_tmp_app(|app| {
@@ -349,10 +291,6 @@ mod tests {
         });
     }
 
-    /// What the old `a_zoom_reset_returns_the_tab_to_100_percent` test checked, re-pointed
-    /// at the channel the chrome really sends. Kept as its own test because the store write
-    /// is the part that matters: the reply is easy, the tab's own level is what the toolbar
-    /// re-renders from, and only one of the two is guaranteed by the answer.
     #[test]
     fn setting_a_tab_to_100_percent_writes_the_store_not_just_the_answer() {
         with_tmp_app(|app| {
@@ -375,11 +313,6 @@ mod tests {
         });
     }
 
-    /// The hook removes exactly ONE tab's factor, leaves another alone, is idempotent,
-    /// and tolerates an unknown id. The OTHER half — that `tabs::forget_closed_tab`, the
-    /// one definition both close paths share, actually calls it — is `tabs::tests`'
-    /// business, and the split is deliberate: deleting the call in `forget_closed_tab`
-    /// must leave THIS test green and turn that one red.
     #[test]
     fn the_tab_close_hook_removes_the_recorded_zoom() {
         with_tmp_app(|app| {

@@ -1,4 +1,3 @@
-// src/lib/fuzzySearch.test.ts
 import { describe, it, expect } from 'vitest';
 import { fuzzyMatch, rankResults } from './fuzzySearch';
 
@@ -45,7 +44,6 @@ describe('fuzzyMatch', () => {
     expect(r).not.toBeNull();
     expect(r!.score).toBeGreaterThan(0);
     expect(r!.score).toBeLessThanOrEqual(40);
-    // Matches: H(0), l(2), o(4) — first l is at index 2
     expect(r!.matches).toEqual([0, 2, 4]);
   });
 
@@ -71,7 +69,6 @@ describe('fuzzyMatch', () => {
   });
 
   it('single char fuzzy match scores proportional to target length', () => {
-    // 'o' is a contains match (found at index 4 in "Hello"), so score is 60
     const r = fuzzyMatch('o', 'Hello');
     expect(r).not.toBeNull();
     expect(r!.score).toBe(60);
@@ -79,14 +76,9 @@ describe('fuzzyMatch', () => {
   });
 
   it('single char fuzzy match scores proportionally when not a substring', () => {
-    // 'o' in 'Hxllo' — 'o' is a contains match at index 3/4 (score 60), not fuzzy.
-    // Use a char that can't form a contiguous substring: 'x' in 'abc'
-    // 'x' is not in 'abc' → null. Need a char that IS present but not contiguous with itself.
-    // Single char is always a contains match if found → always 60.
-    // So test with two chars for fuzzy: 'xz' in 'abcxdefz' — x(3), z(7), 2/8 = 10
     const r = fuzzyMatch('xz', 'abcxdefz');
     expect(r).not.toBeNull();
-    expect(r!.score).toBe(Math.round((40 * 2) / 8)); // 10
+    expect(r!.score).toBe(Math.round((40 * 2) / 8));
     expect(r!.matches).toEqual([3, 7]);
   });
 });
@@ -114,7 +106,6 @@ describe('rankResults', () => {
 
   it('starts-with match ranks before contains match', () => {
     const results = rankResults('Hel', items, (i) => i);
-    // 'Help' and 'Hero' both start with 'Hel' (score 80); 'Hello' contains 'hel' at 0 (also starts-with)
     const scores = results.map((r) => r.score);
     expect(scores[0]).toBeGreaterThanOrEqual(scores[scores.length - 1]);
   });

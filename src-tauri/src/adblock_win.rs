@@ -1,23 +1,3 @@
-//! Windows full network ad-blocking. wry's WebView2 backend only intercepts
-//! custom-protocol requests, so Aegis registers its OWN `WebResourceRequested`
-//! handler (all-URLs filter) directly on the content webview's `ICoreWebView2`,
-//! reached via Tauri's `Webview::with_webview` -> `PlatformWebview`. The handler asks
-//! the same `adblock` engine the rest of the app uses and substitutes an empty 204
-//! response for ad/tracker requests — true network blocking, including the HTML
-//! parser's `<img>`/`<script>`/`<iframe>` loads that the injected JS tier can't catch.
-//!
-//! Intricate unsafe COM, mirroring wry's webview2 handler patterns. Compile-verified
-//! (`cargo check --target x86_64-pc-windows-gnu` + the CI msvc build); the runtime
-//! behavior needs a Windows desktop to confirm. The COM plumbing itself can only be
-//! exercised on a Windows machine, because `mod adblock_win` is
-//! `#[cfg(target_os = "windows")]` — so the `tests` module at the bottom of this file
-//! runs on the Windows CI leg, and the `x86_64-pc-windows-gnu` cross-check compile-verifies
-//! it everywhere else. What IS covered on every platform is the policy both this tier and
-//! Android's share, in `adblock_engine::should_block`, and the WebView2-resource-type ->
-//! filter-type mapping, which is pure data and is therefore unit-tested in `adblock.rs` on
-//! every host. The Windows-specific part is the plumbing that supplies that page URL and
-//! that request type.
-
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -25,14 +5,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::WebResourceRequestedEventHandler;
 use windows::core::{Result, HSTRING, PWSTR};
 
-/// Install the ad-block request interceptor on the content webview. Call inside
-/// `content_webview.with_webview(|pw| adblock_win::install(&pw, app, id))`. `app`+`id`
-/// let the block branch bump the shield badge (`adblock::note_blocked`). Fails silently
-/// if the WebView2 isn't ready — ad-block just won't be active, browsing is unaffected.
 pub fn install(pw: &tauri::webview::PlatformWebview, app: tauri::AppHandle, id: u32) {
     let controller = pw.controller();
     let environment = pw.environment();
-    // SAFETY: COM objects are single-threaded apartment; this runs inside a
     unsafe {
         let core = match controller.CoreWebView2() {
             Ok(c) => c,
@@ -61,19 +36,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: tauri::AppHandle, id: 
     }
 }
 
-/// The page URL the WebView is currently showing, or `""` if it can't be read.
-///
-/// Needed because the ad-block allowlist is a PER-PAGE trust list, and
-/// `ICoreWebView2WebResourceRequestedEventArgs` exposes no source-document property —
-/// the event args carry only the request. `ICoreWebView2::Source` (handed to the handler
-/// as its first argument) is the page the request belongs to.
-///
-/// Reading it per request is a COM call on the UI thread's hot path, so it is only done
-/// when the engine would otherwise block: `should_block` short-circuits on its toggle
-/// first, and the URL is parsed only on the blocking path.
-///
-/// # Safety
-/// Caller must ensure COM pointers are valid and this runs on the UI thread.
 unsafe fn page_url(core: Option<&ICoreWebView2>) -> String {
     let Some(core) = core else {
         return String::new();
@@ -85,12 +47,6 @@ unsafe fn page_url(core: Option<&ICoreWebView2>) -> String {
     webview2_com::take_pwstr(src)
 }
 
-/// Block a single request if the adblock engine matches it. Returns `Ok(true)` when the
-/// request was blocked (so the caller can count it on the shield badge), `Ok(false)`
-/// when it was allowed.
-///
-/// # Safety
-/// Caller must ensure COM pointers are valid and this runs on the UI thread.
 unsafe fn handle(
     env: &ICoreWebView2Environment,
     core: Option<&ICoreWebView2>,
@@ -128,20 +84,6 @@ unsafe fn handle(
 
 #[cfg(test)]
 mod tests {
-    //! The one thing that can be checked about this module WITHOUT a Windows machine is
-    //! whether the type table it feeds is keyed on the REAL WebView2 values.
-    //!
-    //! `adblock::win_resource_type` is written as a `match` on plain integers so it can
-    //! live in a module every host compiles. That makes the integers load-bearing in a way
-    //! a Linux test cannot see: if WebView2 ever renumbered `COREWEBVIEW2_WEB_RESOURCE_CONTEXT`,
-    //! every request would be silently retyped and every `$script` / `$image` / `$stylesheet`
-    //! rule would stop matching on Windows again — with nothing failing. These tests read the
-    //! constants the `webview2-com` bindings actually declare, so that drift fails here.
-    //!
-    //! `mod adblock_win` is `#[cfg(target_os = "windows")]`, so this test RUNS only on the
-    //! Windows CI leg (which exists); the `cargo check --target x86_64-pc-windows-gnu
-    //! --all-targets` cross-check is what keeps it compiling everywhere else. That is the same
-    //! trade `find_win.rs`'s `handler_query` test already makes.
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
@@ -198,8 +140,6 @@ mod tests {
         }
     }
 
-    /// The defect in one assertion: before the mapping existed every request was typed
-    /// `"other"`, so a context a filter CAN target was indistinguishable from one it cannot.
     #[test]
     fn no_context_a_filter_can_target_is_typed_other() {
         for context in [

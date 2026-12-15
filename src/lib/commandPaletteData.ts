@@ -13,14 +13,6 @@ export interface PaletteResult {
   icon?: string;
 }
 
-/**
- * The view the palette should act on: the currently active tab.
- *
- * Every navigation command used to hardcode `PRIMARY_VIEW_ID` (1), which meant on a multi-tab
- * session "Go back" / "Reload" / "Home" / a bookmark silently drove tab 1 while the tab the user
- * was looking at appeared to ignore the command. Resolve the real active id at invoke time —
- * NOT at palette-build time — so the command always targets whatever is focused when it runs.
- */
 async function activeViewId(): Promise<number> {
   const tabs = await aegis.tabs.list();
   return tabs.activeId;
@@ -91,12 +83,6 @@ export async function getHistoryResults(query: string): Promise<PaletteResult[]>
   return results;
 }
 
-/// `viewId` is the ACTIVE tab, passed in rather than read from a module global because this
-/// file is deliberately pure (see the comment in App.tsx). The palette's ad-block action
-/// reads only the global `enabled` flag, but `adblock.getState` also reports the view's
-/// `pageBlocked` and is deduped by payload — so it must be told which view it is asking
-/// about rather than send a payload-less call that shares one cache key with every other
-/// caller.
 export function getActionResults(query: string, viewId: ViewId): PaletteResult[] {
   const actions: PaletteResult[] = [
     {

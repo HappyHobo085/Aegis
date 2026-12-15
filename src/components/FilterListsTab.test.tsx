@@ -1,12 +1,8 @@
-// src/components/FilterListsTab.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Subscription, ListUpdateResult } from '../../shared/types';
 
-// The toast is a global store rendered by <Toaster/>, which this tree does not mount, so
-// the module is mocked and the CALL is the observable — the same pattern HomeTab and
-// MyFiltersTab use for their save failures.
 vi.mock('../lib/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
@@ -84,13 +80,6 @@ describe('FilterListsTab', () => {
     expect(p.add).toHaveBeenCalledWith('https://lists.example/custom.txt');
   });
 
-  // The core can still REFUSE a URL that passed the form's own validation: `subs.rs`
-  // derives the cache file id from the URL's last segment and `safe_list_id` rejects one
-  // that is `.` or `..`. The old handler floated that promise and wiped the field on
-  // dispatch, so the user lost what they typed AND got nothing on screen.
-  //
-  // The rejection value is a BARE STRING: the core's `Err(String)` crosses the IPC bridge
-  // that way, and `saveErrorText` is what strips the channel prefix off it.
   it('reports a REFUSED add with the core reason and KEEPS the typed URL', async () => {
     const p = props({
       add: vi.fn(async () => {
@@ -107,7 +96,6 @@ describe('FilterListsTab', () => {
         'the subscription list id is not usable',
       ),
     );
-    // The draft is the user's work and it was never stored.
     expect(field).toHaveValue('lists.example/..');
   });
 
@@ -118,8 +106,6 @@ describe('FilterListsTab', () => {
     const field = within(form).getByRole('textbox', { name: /list url/i });
     await userEvent.type(field, 'lists.example/accepted.txt');
     await userEvent.click(within(form).getByRole('button', { name: /^add list$/i }));
-    // The other half of the same contract: a fix that always kept the field would pass the
-    // refusal test above, so the accept path has to be pinned too.
     await waitFor(() => expect(p.add).toHaveBeenCalled());
     await waitFor(() => expect(field).toHaveValue(''));
   });
@@ -210,10 +196,6 @@ describe('FilterListsTab', () => {
     expect(await screen.findByText(/easyprivacy.*timeout/i)).toBeInTheDocument();
   });
 
-  // `updateNow` is a promise that can now REJECT (it used to be able only to resolve or
-  // hang). The tab had no `.catch`, so a rejection became an unhandled promise
-  // rejection while `finally` quietly re-enabled the button — the control recovered with
-  // no explanation of why the refresh produced nothing.
   it('explains a FAILED force-update and re-enables the button', async () => {
     const updateNow = vi.fn<() => Promise<ListUpdateResult>>(async () => {
       throw new Error('The filter-list refresh never reported back.');
@@ -224,7 +206,6 @@ describe('FilterListsTab', () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/never reported back/i)),
     );
-    // `finally` still has to run, or the button stays disabled with no way to retry.
     await waitFor(() => expect(button).not.toBeDisabled());
   });
 });

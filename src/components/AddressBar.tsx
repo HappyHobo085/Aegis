@@ -19,11 +19,9 @@ import { useMeasuredRect } from '../hooks/useMeasuredRect';
 import { usePopoverSurface } from '../hooks/usePopoverSurface';
 import { OmniboxDropdown } from './OmniboxDropdown';
 
-/** The stores the suggestion list ranks against. */
 export interface OmniboxStores {
   favorites: Favorite[];
   saved: SavedItem[];
-  /** The active search template (`…?q=%s`) for the "Search for …" row. */
   searchTemplate: string;
 }
 
@@ -32,20 +30,8 @@ export interface AddressBarProps {
   isLoading?: boolean;
   isPrivate?: boolean;
   siteInfo?: SiteInfo;
-  /** Optional element rendered inside the address bar pill, right-aligned
-   *  (e.g. the ad-block shield icon on mobile). */
   inlineRight?: ReactNode;
-  /** Enables the suggestion list. Omit to render a plain address field (the
-   *  hook still runs, with empty stores, so behavior is identical either way). */
   omnibox?: OmniboxStores;
-  /** Notified whenever a chrome overlay anchored to the address bar opens or
-   *  closes — the suggestion list or the site-information popover.
-   *
-   *  Desktop needs nothing for either popover: BOTH render on the popover surface,
-   *  which floats over the page, so neither insets the content at all — the inset
-   *  path is deleted and `App` derives `contentTop` from `chrome.topInset` alone.
-   *  The mobile shell IS the callback consumer: it is a single webview with no
-   *  surface, so its native content view is lowered with `view.setChromeOverlay`. */
   onDropdownOpenChange?(open: boolean): void;
   onSubmit(raw: string): void;
 }
@@ -62,13 +48,8 @@ export interface SiteInfo {
 
 const display = (u: string) => (u === 'about:blank' ? '' : u);
 
-/** The only actions the omnibox's surface may report. A module-level constant because
- *  `usePopoverSurface` keys its effect on the serialised list, and an inline `['pick','hover']`
- *  would be a fresh array every render. */
 const OMNIBOX_ACTIONS: readonly string[] = ['pick', 'hover'];
 
-/** …and the site-information popover's three. `privacy-settings` is here because the popover has
- *  a THIRD action button that is easy to overlook — it is the one with no `disabled` state. */
 const SITE_ACTIONS: readonly string[] = ['clear-data', 'forget-permissions', 'privacy-settings'];
 
 const NO_FAVORITES: Favorite[] = [];
@@ -94,9 +75,7 @@ function SiteIdentityPopover({
 }: {
   info: SiteInfo;
   onClose(): void;
-  /** The parent's height probe — the popover's own element is the thing to measure. */
   heightRef: RefObject<HTMLDivElement | null>;
-  /** The status (padlock) button that toggles this popover — treated as "inside". */
   anchorRef: RefObject<HTMLElement | null>;
 }) {
   const dialogRef = useDialog<HTMLDivElement>(onClose);

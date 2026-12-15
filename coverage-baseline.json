@@ -3,24 +3,24 @@
   "vitestVersion": "4.1.11",
   "total": {
     "lines": {
-      "total": 5605,
-      "covered": 5016,
-      "pct": 89.49
+      "total": 5624,
+      "covered": 5043,
+      "pct": 89.66
     },
     "statements": {
-      "total": 7586,
-      "covered": 6635,
-      "pct": 87.46
+      "total": 7608,
+      "covered": 6667,
+      "pct": 87.63
     },
     "functions": {
-      "total": 1525,
-      "covered": 1341,
-      "pct": 87.93
+      "total": 1527,
+      "covered": 1347,
+      "pct": 88.21
     },
     "branches": {
-      "total": 5126,
-      "covered": 4186,
-      "pct": 81.66
+      "total": 5148,
+      "covered": 4209,
+      "pct": 81.75
     }
   },
   "files": {
@@ -179,12 +179,12 @@
     },
     "scripts/rust-coverage-baseline.mjs": {
       "lines": {
-        "total": 41,
+        "total": 39,
         "covered": 0,
         "pct": 0
       },
       "statements": {
-        "total": 43,
+        "total": 41,
         "covered": 0,
         "pct": 0
       },
@@ -194,7 +194,7 @@
         "pct": 0
       },
       "branches": {
-        "total": 12,
+        "total": 14,
         "covered": 0,
         "pct": 0
       }
@@ -287,24 +287,24 @@
     },
     "src/App.tsx": {
       "lines": {
-        "total": 303,
-        "covered": 207,
-        "pct": 68.31
+        "total": 306,
+        "covered": 211,
+        "pct": 68.95
       },
       "statements": {
-        "total": 351,
-        "covered": 233,
-        "pct": 66.38
+        "total": 354,
+        "covered": 237,
+        "pct": 66.94
       },
       "functions": {
-        "total": 127,
-        "covered": 68,
-        "pct": 53.54
+        "total": 129,
+        "covered": 71,
+        "pct": 55.03
       },
       "branches": {
-        "total": 153,
-        "covered": 98,
-        "pct": 64.05
+        "total": 155,
+        "covered": 100,
+        "pct": 64.51
       }
     },
     "src/popover.tsx": {
@@ -485,14 +485,14 @@
     },
     "src/components/DataTab.tsx": {
       "lines": {
-        "total": 45,
-        "covered": 44,
-        "pct": 97.77
+        "total": 46,
+        "covered": 45,
+        "pct": 97.82
       },
       "statements": {
-        "total": 47,
-        "covered": 45,
-        "pct": 95.74
+        "total": 48,
+        "covered": 46,
+        "pct": 95.83
       },
       "functions": {
         "total": 11,
@@ -947,24 +947,24 @@
     },
     "src/components/ProxySettingsTab.tsx": {
       "lines": {
-        "total": 54,
-        "covered": 52,
-        "pct": 96.29
+        "total": 61,
+        "covered": 59,
+        "pct": 96.72
       },
       "statements": {
-        "total": 59,
-        "covered": 56,
-        "pct": 94.91
+        "total": 67,
+        "covered": 64,
+        "pct": 95.52
       },
       "functions": {
-        "total": 18,
-        "covered": 16,
-        "pct": 88.88
+        "total": 19,
+        "covered": 17,
+        "pct": 89.47
       },
       "branches": {
-        "total": 46,
-        "covered": 41,
-        "pct": 89.13
+        "total": 50,
+        "covered": 45,
+        "pct": 90
       }
     },
     "src/components/SafetyInterstitial.tsx": {
@@ -1387,14 +1387,14 @@
     },
     "src/components/WorkspaceSwitcher.tsx": {
       "lines": {
-        "total": 127,
-        "covered": 127,
+        "total": 137,
+        "covered": 137,
         "pct": 100
       },
       "statements": {
-        "total": 175,
-        "covered": 173,
-        "pct": 98.85
+        "total": 190,
+        "covered": 188,
+        "pct": 98.94
       },
       "functions": {
         "total": 35,
@@ -1402,9 +1402,9 @@
         "pct": 100
       },
       "branches": {
-        "total": 130,
-        "covered": 124,
-        "pct": 95.38
+        "total": 144,
+        "covered": 137,
+        "pct": 95.13
       }
     },
     "src/components/ZoomIndicator.tsx": {
@@ -1431,24 +1431,24 @@
     },
     "src/components/mobile/MobileApp.tsx": {
       "lines": {
-        "total": 201,
-        "covered": 152,
-        "pct": 75.62
+        "total": 198,
+        "covered": 154,
+        "pct": 77.77
       },
       "statements": {
-        "total": 293,
-        "covered": 220,
-        "pct": 75.08
+        "total": 290,
+        "covered": 224,
+        "pct": 77.24
       },
       "functions": {
         "total": 71,
-        "covered": 28,
-        "pct": 39.43
+        "covered": 31,
+        "pct": 43.66
       },
       "branches": {
-        "total": 272,
-        "covered": 191,
-        "pct": 70.22
+        "total": 270,
+        "covered": 192,
+        "pct": 71.11
       }
     },
     "src/components/mobile/MobileBottomBar.tsx": {
@@ -2069,13 +2069,13 @@
     },
     "src/hooks/useSafety.ts": {
       "lines": {
-        "total": 13,
-        "covered": 13,
+        "total": 16,
+        "covered": 16,
         "pct": 100
       },
       "statements": {
-        "total": 22,
-        "covered": 22,
+        "total": 24,
+        "covered": 24,
         "pct": 100
       },
       "functions": {
@@ -2084,8 +2084,8 @@
         "pct": 100
       },
       "branches": {
-        "total": 6,
-        "covered": 6,
+        "total": 8,
+        "covered": 8,
         "pct": 100
       }
     },
@@ -2294,19 +2294,19 @@
         "pct": 100
       },
       "statements": {
-        "total": 39,
-        "covered": 38,
-        "pct": 97.43
+        "total": 37,
+        "covered": 36,
+        "pct": 97.29
       },
       "functions": {
-        "total": 6,
-        "covered": 6,
+        "total": 5,
+        "covered": 5,
         "pct": 100
       },
       "branches": {
         "total": 14,
-        "covered": 13,
-        "pct": 92.85
+        "covered": 14,
+        "pct": 100
       }
     },
     "src/hooks/useZoom.ts": {

@@ -1,17 +1,7 @@
-//! What the core needs from its host and cannot get purely: the time and randomness.
-//!
-//! The core never reads the OS clock or OS entropy itself. A host implements these traits — the
-//! native server with `SystemClock` / `OsEntropy` in `sync-server/src/main.rs`, a WASM host with
-//! whatever its runtime provides — and tests inject fixed values, which is what makes a contract
-//! vector with a signed token reproducible.
-
-/// Wall-clock time in milliseconds since the UNIX epoch.
 pub trait Clock {
     fn now_ms(&self) -> i64;
 }
 
-/// A source of unpredictable bytes. `fill` must overwrite all of `buf`; a host with no working
-/// entropy source should panic rather than return predictable bytes.
 pub trait Entropy {
     fn fill(&mut self, buf: &mut [u8]);
 }

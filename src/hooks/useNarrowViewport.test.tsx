@@ -1,15 +1,9 @@
-// src/hooks/useNarrowViewport.test.tsx
-//
-// Two contracts: the reactive matchMedia result, and the mirror onto
-// `<html class="aegis-narrow">` that CSS adapts to. The mirror must NEVER apply in the
-// Android shell — that shell has its own layout and the class would fight it.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useNarrowViewport, NARROW_BREAKPOINT_PX } from './useNarrowViewport';
 
 type Listener = (e: MediaQueryListEvent | MediaQueryList) => void;
 
-/** A controllable matchMedia that records its listeners and can be flipped. */
 function installMatchMedia(initial: boolean) {
   const listeners = new Set<Listener>();
   let matches = initial;
@@ -104,15 +98,11 @@ describe('useNarrowViewport', () => {
     expect(document.documentElement.classList.contains('aegis-narrow')).toBe(false);
   });
 
-  // The Android shell renders its own layout; the desktop-compact class must not be
-  // applied there or CSS would compact a layout that is already a touch layout.
   it('does NOT apply the class while the mobile shell is active', () => {
     document.documentElement.classList.add('aegis-mobile');
     const mm = installMatchMedia(true);
     const { result } = renderHook(() => useNarrowViewport());
-    // The hook still REPORTS the media result…
     expect(result.current).toBe(true);
-    // …but it must not touch the root class.
     expect(document.documentElement.classList.contains('aegis-narrow')).toBe(false);
     act(() => mm.flip(false));
     expect(document.documentElement.classList.contains('aegis-narrow')).toBe(false);
@@ -126,7 +116,6 @@ describe('useNarrowViewport', () => {
     expect(mm.listenerCount).toBe(0);
   });
 
-  // A non-browser/test environment with no matchMedia must not crash the shell.
   it('defaults to wide and does not throw when matchMedia is unavailable', () => {
     delete (window as { matchMedia?: unknown }).matchMedia;
     const { result } = renderHook(() => useNarrowViewport());

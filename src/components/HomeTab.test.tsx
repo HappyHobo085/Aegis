@@ -1,4 +1,3 @@
-// src/components/HomeTab.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -105,13 +104,6 @@ describe('HomeTab', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Saved'));
   });
 
-  // The core REFUSES a bad home URL (`settings.rs` validates it as http(s)); that
-  // rejection used to vanish, leaving a Save button that appeared to do nothing. The
-  // string below is VERBATIM the message `settings.rs::validate_setting`'s `http_url`
-  // produces for a non-http scheme (`format!("{what} must be http(s), got {other:?}")`),
-  // so this fixture exercises the real contract rather than an invented one.
-  // The rejection value is a bare STRING, not an Error — `tauriInvoke.call` is a bare
-  // `invoke` and a Rust `Err(String)` rejects with that string.
   it('reports a REFUSED save instead of looking like nothing happened', async () => {
     const update = vi.fn(async () => {
       throw 'homeUrl must be http(s), got "file"';
@@ -121,9 +113,7 @@ describe('HomeTab', () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('homeUrl must be http(s), got "file"'),
     );
-    // "Saved" must NOT also fire — the write was refused.
     expect(toast.success).not.toHaveBeenCalled();
-    // The draft is the user's work; a refusal must not wipe it.
     expect(screen.getByRole('textbox', { name: /home url/i })).toHaveValue(
       'https://duckduckgo.com/',
     );

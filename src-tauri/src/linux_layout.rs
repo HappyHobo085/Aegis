@@ -7,8 +7,6 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 use webkit2gtk::{LoadEvent, WebViewExt};
 
-/// Remove a webview from the GTK container by its label.
-/// This is called when a webview is closed to avoid dangling pointers in the layout function.
 pub fn remove_webview_label(app: &AppHandle, label: &str) {
     let Some(webview) = app.get_webview(label) else {
         return;
@@ -38,22 +36,6 @@ pub fn remove_webview_label(app: &AppHandle, label: &str) {
     });
 }
 
-/// Surface main-frame load failures and renderer-process crashes to the chrome as
-/// `nav.failed` / `nav.crashed`, so the renderer can draw its own error/retry UI instead of
-/// leaving the user on WebKit's bare error page.
-///
-/// `load-failed` fires for SUBFRAMES as well and the signal arguments carry no frame flag, so
-/// emitting unconditionally would replace the page with a full-screen error every time an image
-/// or an ad request fails. `load-changed`, by contrast, is main-frame only, so we track "a
-/// main-frame load is in progress" there and gate the failure/crash emission on it.
-/// Map a WebKitGTK `load-failed` `glib::Error` to the integer code the chrome reports as
-/// `nav.failed.errorCode`.
-///
-/// `glib::Error` has NO generic `code()` — the integer only exists on the concrete error-domain
-/// ENUM (each implements `glib::error::ErrorDomain`). WebKitGTK raises `WEBKIT_NETWORK_ERROR` for
-/// DNS/TLS/connection failures and `WEBKIT_POLICY_ERROR` when a policy decision refused the load,
-/// so those are the two domains worth decoding. Anything else yields 0; the human-readable
-/// `errorDescription` carries the detail either way.
 fn webkit_error_code(err: &glib::Error) -> i32 {
     use webkit2gtk::{NetworkError, PolicyError};
     if let Some(e) = err.kind::<NetworkError>() {
@@ -65,28 +47,8 @@ fn webkit_error_code(err: &glib::Error) -> i32 {
     0
 }
 
-/// `WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE`, the only value in the
-/// 100-199 `WEBKIT_POLICY_ERROR` band that does not mean "this resource is refused".
-///
-/// The other four in that band are refusals of the resource itself
-/// (`CANNOT_SHOW_MIME_TYPE` 100, `CANNOT_SHOW_URI` 101, `CANNOT_USE_RESTRICTED_PORT` 103,
-/// `FAILED` 199); 300-399 is the whole `WEBKIT_NETWORK_ERROR` family. So 102 cannot be a
-/// network fault, and its description says exactly what it is: OUR `decide-policy` handler
-/// interrupted a frame load that was already under way.
 pub(crate) const POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE: i32 = 102;
 
-/// Whether a reported `load-failed` code is Aegis interrupting its own load rather than the
-/// page failing.
-///
-/// `decide_navigation` (`nav::decide_navigation`) cancels navigation on purpose for a
-/// non-navigable scheme, an open full-window overlay, a malware host (which raises its own
-/// interstitial), an ad or tracker document, and the HTTPS-Only upgrade. A cancel that lands
-/// after the provisional load has begun surfaces as code 102, and the chrome then told the
-/// user "Check the address and your network connection" about a page whose address and
-/// network were both fine -- the app had stopped the load itself.
-///
-/// Note the code space is disjoint from every genuine failure, so this cannot swallow one:
-/// see the constant's docs for the full band.
 pub(crate) fn is_self_inflicted_load_interruption(code: i32) -> bool {
     code == POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE
 }
@@ -156,9 +118,6 @@ pub fn connect_nav_failure_label(app: &AppHandle, label: &str) {
     });
 }
 
-/// Record page titles into history as WebKit makes them available. The visit is
-/// recorded URL-only at page-load (nav.rs); the title arrives slightly later via
-/// the WebView's "title" property, so we fill it in on the title-changed signal.
 pub fn connect_title_label(app: &AppHandle, label: &str, private: bool) {
     let Some(content) = app.get_webview(label) else {
         return;
@@ -183,13 +142,6 @@ pub fn connect_title_label(app: &AppHandle, label: &str, private: bool) {
     });
 }
 
-/// Keep the address bar on the **main-frame** URL across ALL top-frame navigations,
-/// including same-document History API (`pushState`/`replaceState`) and hash changes —
-/// which `load-changed` (the signal behind `on_page_load`) does NOT fire for, so without
-/// this the bar goes stale on SPA in-site navigation (common on streaming sites). The
-/// WebView's `uri` property is the top document's URL and is main-frame only (a subframe
-/// load does not change it), so `notify::uri` is the correct, flicker-free source.
-/// (`on_navigation` can't be used for the bar — it fires for subframes too; see `nav.rs`.)
 pub fn connect_url_tracker(app: &AppHandle, label: &str) {
     let Some(content) = app.get_webview(label) else {
         return;
@@ -213,20 +165,6 @@ pub fn connect_url_tracker(app: &AppHandle, label: &str) {
     });
 }
 
-/// Count ad/tracker subresources for the shield badge. The WebKit content filter blocks
-/// declaratively with no per-block callback, and — contrary to an earlier assumption —
-/// `resource-load-started` does NOT fire for a request the content filter blocks: the load
-/// is cancelled before the signal (verified via the autopilot's A/B trace — ad subresources
-/// fire the signal with ad-block OFF and vanish entirely with it ON). So this counter only
-/// sees requests the *capped* content filter ALLOWED, and counts the ones the *full* engine
-/// flags via `should_block` (which honors the on/off toggle + per-site allowlist) — i.e. ads
-/// that slip past the ~50k-rule filter cap but the engine still catches. Well-known hosts
-/// (top of EasyList) are always within the cap, so they're filter-blocked pre-signal and
-/// never counted here; their blocking is real but invisible to the badge. `note_blocked`
-/// pushes the totals to the chrome. The engine round-trip + `note_blocked` run on a
-/// dedicated background thread (`block_counter_tx`), NOT the GTK main thread, so the
-/// signal handler — which fires for every allowed subresource — never blocks the UI on
-/// the engine reply.
 struct CountMsg {
     app: AppHandle,
     id: u32,
@@ -234,10 +172,6 @@ struct CountMsg {
     page: String,
 }
 
-/// Lazily-started background thread for the block-counter pipeline. The signal handler
-/// hands it each subresource via a non-blocking `send`; it does the blocking `should_block`
-/// engine query, the badge update, and the autopilot A/B-trace line here — off the main
-/// thread. The trace verdict is identical to the old inline computation, just async.
 fn block_counter_tx() -> &'static std::sync::mpsc::Sender<CountMsg> {
     static TX: std::sync::OnceLock<std::sync::mpsc::Sender<CountMsg>> = std::sync::OnceLock::new();
     TX.get_or_init(|| {
@@ -288,22 +222,6 @@ pub fn connect_block_counter(app: &AppHandle, label: &str) {
     });
 }
 
-/// LINUX REDIRECT GUARD: own the content webview's `decide-policy` signal. wry connects its
-/// own decide-policy handler (powering Tauri's `on_navigation`) and claims the signal with
-/// `return true`, so a second handler never runs — we DISCONNECT it and install ours, which
-/// has full `NavigationAction` (gesture/type/redirect) + `ResponsePolicyDecision` (reliable
-/// main-frame via `is_main_frame_main_resource`) access. It runs the shared `decide_navigation`
-/// (the ad-block/malware/HTTPS/overlay policy that used to flow through `on_navigation`) for
-/// NavigationAction, and — at Response time, where the main-frame flag is reliable — cancels a
-/// scripted cross-origin top-frame redirect. Each NavigationAction records the chain it belongs to
-/// by uri (`redirect_guard::note_nav` — begin on a non-redirect hop, inherit the origin on a
-/// redirect hop), WITHOUT consuming the app-initiated PendingNavs match (WebKit fires
-/// NavigationAction repeatedly, so that one-shot match is deferred). The Response phase
-/// (`decide_at_response`) looks the chain up and decides — consuming the PendingNavs match once,
-/// against the chain's ORIGIN target — so a scripted cross-origin nav is cancelled however many
-/// redirect hops it took (e.g. google.com → www.google.com) while user/app-initiated redirect
-/// chains pass. Set AEGIS_NAV_DEBUG to trace the fields. Other policy types fall through (`false`)
-/// so WebKit's default handling (downloads/display, new windows) is unchanged.
 pub fn install_nav_policy(app: &AppHandle, label: &str) {
     let Some(content) = app.get_webview(label) else {
         return;
@@ -411,8 +329,6 @@ pub fn install_nav_policy(app: &AppHandle, label: &str) {
     });
 }
 
-/// Leave fullscreen: clear the flag, re-inset the content, and notify the chrome.
-/// Shared by the Esc key handler and the native floating exit button.
 fn exit_fullscreen<R: Runtime>(app: &AppHandle<R>) {
     if let Some(s) = app.try_state::<crate::view::ContentInset>() {
         let mut g = s.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -428,10 +344,6 @@ fn exit_fullscreen<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Exit fullscreen on Esc pressed in the content webview. In fullscreen the content
-/// fills the whole window; Esc (which the focused content webview receives) exits,
-/// alongside the floating exit button. Only acts while fullscreen; otherwise the key
-/// passes through to the page.
 pub fn connect_fullscreen_exit_label(app: &AppHandle, label: &str) {
     let Some(content) = app.get_webview(label) else {
         return;
@@ -454,9 +366,6 @@ pub fn connect_fullscreen_exit_label(app: &AppHandle, label: &str) {
     });
 }
 
-/// Capture tab keyboard shortcuts (Ctrl+T/W/Shift+T/Tab/Shift+Tab) in the content
-/// webview and emit `tabs.shortcut` so the chrome can handle them. Mirrors
-/// `connect_fullscreen_exit_label`; called from `nav::spawn_tab` for each tab.
 pub fn connect_tab_keys_label(app: &AppHandle, label: &str) {
     let Some(content) = app.get_webview(label) else {
         return;
@@ -493,9 +402,6 @@ pub fn connect_tab_keys_label(app: &AppHandle, label: &str) {
     });
 }
 
-/// Show/hide a specific content webview by label at the GTK level (Tauri's hide()
-/// doesn't act on the reparented widget). Used per-tab from nav.rs's on_page_load so
-/// each tab hides/shows its OWN webview.
 pub fn set_content_visible_label<R: Runtime>(app: &AppHandle<R>, label: &str, visible: bool) {
     let Some(w) = app.get_webview(label) else {
         return;
@@ -505,17 +411,11 @@ pub fn set_content_visible_label<R: Runtime>(app: &AppHandle<R>, label: &str, vi
     });
 }
 
-/// Show/hide the active content webview at the GTK level. Used by
-/// view.setChromeOverlay to reveal chrome overlays.
 pub fn set_content_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
     let label = crate::nav::active_content_label(app);
     set_content_visible_label(app, &label, visible);
 }
 
-/// WebRTC native backstop for a content webview via WebKitGTK settings.
-/// `set_enable_webrtc` is all-or-nothing, so this only ENFORCES "disable" — it turns
-/// WebRTC off engine-wide (incl. Web Worker scopes the injected shim can't reach).
-/// "public-only"/"default" leave WebRTC enabled and rely on the injected shim.
 pub fn apply_webrtc_policy_label(app: &AppHandle, label: &str, policy: &str) {
     let Some(w) = app.get_webview(label) else {
         return;
@@ -529,7 +429,6 @@ pub fn apply_webrtc_policy_label(app: &AppHandle, label: &str, policy: &str) {
     });
 }
 
-/// Set a content webview's WebKitGTK page-zoom level (1.0 == 100%). Per-tab.
 pub fn set_zoom_level_label<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, factor: f64) {
     let Some(w) = app.get_webview(label) else {
         return;
@@ -539,15 +438,6 @@ pub fn set_zoom_level_label<R: tauri::Runtime>(app: &AppHandle<R>, label: &str, 
     });
 }
 
-/// Apply a proxy config to one content webview's WebKit network session via
-/// `WebsiteDataManager::set_network_proxy_settings`. When the config is active,
-/// a CUSTOM proxy (with the config's default URI and bypass-host list) is set;
-/// when it is off/invalid, the mode is reset to DEFAULT (direct connection).
-/// Live-switchable — may be called any time after the webview exists.
-///
-/// FAIL-SAFE: any error (webview not found, `with_webview` failure, missing
-/// WebsiteDataManager) is swallowed with an eprintln so a proxy-apply failure
-/// never crashes the app.
 pub fn apply_proxy_label<R: tauri::Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -580,8 +470,6 @@ pub fn apply_proxy_label<R: tauri::Runtime>(
     });
 }
 
-/// Stamp a content webview's GTK widget with CONTENT_WIDGET_NAME so layout() can
-/// classify it. Called once per tab from nav::spawn_tab.
 pub fn mark_content_label(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview(label) {
         let _ = w.with_webview(|pw| {
@@ -590,28 +478,12 @@ pub fn mark_content_label(app: &AppHandle, label: &str) {
     }
 }
 
-/// Widget name of the native floating fullscreen-exit button, so we can find it
-/// among the GtkFixed's children on later layout calls.
 const FS_EXIT_NAME: &str = "aegis-fs-exit";
-/// GTK widget name stamped on every content (tab) webview so `layout()` can tell
-/// content webviews apart from the chrome webview without per-frame `with_webview`.
 const CONTENT_WIDGET_NAME: &str = "aegis-content";
-/// …and on the popover surface, whose GEOMETRY `popover.rs` owns. Naming it is what stops
-/// `assign_roles`' fall-through from classifying it as the chrome and sizing it to the whole
-/// window — which would paint a blank white surface over the page.
 pub const POPOVER_WIDGET_NAME: &str = "aegis-popover-surface";
-/// Floating exit button box size (px).
 const FS_EXIT_SIZE: i32 = 34;
-/// Its margin from the top-right corner (px).
 const FS_EXIT_MARGIN: i32 = 8;
 
-/// Size the chrome (fill) + content (inset) webviews to the canonical container's CURRENT
-/// allocation by telling each child its ROLE. `AegisFixed::size_allocate` resolves the role
-/// against the live allocation, so there is no compensator, no `after=true`
-/// `size-allocate` connection, and no window in which a child sits at its 1×1 request.
-///
-/// The fullscreen-exit button is `Role::Passthrough`: the container never resizes it, so it
-/// keeps its natural size instead of being collapsed like everything else.
 fn assign_roles(
     fixed: &AegisFixed,
     insets: (i32, i32, i32),
@@ -638,11 +510,6 @@ fn assign_roles(
     }
 }
 
-/// Find (or create once) the native GTK floating fullscreen-exit button in the
-/// GtkFixed. It's a real GTK widget — not the WebKit chrome — so it paints reliably
-/// over the opaque, edge-to-edge content (a shrunk WebKit chrome wouldn't repaint on
-/// the NVIDIA/X11 path) and needs no transparency/compositing (the GPU path that
-/// crashes the NVIDIA WebKit web process). Styled via the CSS provider in lib.rs.
 fn fs_exit_button<R: Runtime>(fixed: &AegisFixed, app: &AppHandle<R>) -> gtk::Widget {
     if let Some(w) = fixed
         .children()
@@ -667,27 +534,6 @@ fn fs_exit_button<R: Runtime>(fixed: &AegisFixed, app: &AppHandle<R>) -> gtk::Wi
     ebox.upcast()
 }
 
-/// Reparent (once, idempotent) into an `AegisFixed` and lay out the chrome (full window,
-/// behind) and the N content webviews. Called for the initial layout and on every
-/// window resize; all coordinates in logical px (scale handled by the caller).
-///
-/// Drives off the ACTIVE tab's webview to find the container parent (reparenting from
-/// the GtkBox on the first call). The active content webview is shown in the inset area;
-/// every OTHER content webview is hidden and parked offscreen; the chrome webview is
-/// stretched full-window behind it.
-///
-/// Normal: chrome fills the window behind the active content, which is inset so the
-/// toolbar shows in the gap above it. Fullscreen: the active content fills the whole
-/// window edge-to-edge and a native floating exit button (`fs_exit_button`) is raised
-/// on top in the top-right corner — no top strip, and no WebKit compositing for it.
-///
-/// SIZING: each child is given a ROLE (`aegis_layout::Role`) and the container resolves it
-/// against its own current allocation. That is the whole point of the subclass: a
-/// `GtkFixed` allocates every child to that child's size REQUEST, and a WebKit webview's
-/// request is 1×1, so a plain Fixed collapsed both webviews on every pass and re-expanded
-/// them — the measured ~57 Hz feedback loop. The webviews therefore still carry a (0,0)
-/// size request (it costs nothing and keeps them from pinning anything), but that request
-/// is now never what sizes them.
 #[allow(clippy::too_many_arguments)]
 pub fn layout<R: Runtime>(
     app: &AppHandle<R>,
@@ -826,8 +672,6 @@ mod tests {
 
     #[test]
     fn removing_a_webview_forgets_its_role_in_the_container() {
-        // AegisFixed holds a strong (widget, role) list. Without `forget`, a closed tab's
-        // widget stayed alive in it and was sized on every later pass.
         let prod = crate::test_support::rust_production_source(include_str!("linux_layout.rs"));
         let body = prod
             .split("pub fn remove_webview_label(")
@@ -848,21 +692,6 @@ mod tests {
         );
     }
 
-    /// The COMPENSATOR is gone, and this must fail LOUDLY if it ever comes back.
-    ///
-    /// `size_fixed_children` re-sized the webviews from a GtkFixed "size-allocate" handler
-    /// connected `after=true`. It existed only to undo GtkFixed's collapse of every child to
-    /// its size request, and undoing it there still cost two full-page re-layouts per pass —
-    /// which is what closed the feedback loop with the omnibox (measured ~57 Hz). The
-    /// container now allocates children their role's rectangle directly, so there is nothing
-    /// to compensate for.
-    ///
-    /// This replaces a pin that had gone VACUOUS rather than red: it looked for
-    /// `set_size_request` inside `size_fixed_children`, and with the function deleted the
-    /// `split(..).nth(1)` it searched returned nothing, so the assertion passed on an absent
-    /// function. A pin that cannot fail is worse than no pin, because it reports the property
-    /// as held. The assertion below is the inverse — the function must NOT exist — so deleting
-    /// the guard makes it red instead of green.
     #[test]
     fn the_size_allocate_compensator_is_gone() {
         let src = include_str!("linux_layout.rs");
@@ -881,10 +710,6 @@ mod tests {
         );
     }
 
-    /// The container must be reached through `assign_roles` on EVERY layout pass, because a
-    /// role is what carries a child's geometry. The old compensator ran off GTK's
-    /// "size-allocate" signal, which never fires when an inset changes without a window resize
-    /// (FindBar opening adds to the top inset) — so `layout()` has to do it itself.
     #[test]
     fn layout_assigns_every_child_a_role_on_every_pass() {
         let src = include_str!("linux_layout.rs");
@@ -892,16 +717,12 @@ mod tests {
         let start = prod
             .find("pub fn layout<R: Runtime>")
             .expect("linux_layout still has `layout`");
-        // To the END of the production source, not a fixed-length window: a hard-coded slice
-        // runs off the end of the file and panics instead of reporting anything.
         let body = &prod[start..];
         assert!(
             body.contains("assign_roles(&fixed"),
             "layout() no longer calls assign_roles, so nothing tells the container what each \
              child is and every webview keeps a stale rectangle."
         );
-        // The insets must reach the container, or every role resolves against (0,0,0) and the
-        // page is never inset below the toolbar.
         assert!(
             prod.contains("fixed.set_insets(insets)"),
             "the container is never told the window insets; every role would resolve against \
@@ -909,12 +730,6 @@ mod tests {
         );
     }
 
-    /// The webviews still carry a (0,0) size request. This is now DEFENCE IN DEPTH rather
-    /// than the thing that makes the window shrinkable — the container reports its own (0,0)
-    /// minimum, so the request is no longer what a child's minimum propagates through (see
-    /// `aegis_container`'s `the_container_reports_its_own_zero_minimum_not_a_childs`). It is
-    /// kept because a non-zero request on a webview is the single change that made the window
-    /// unshrinkable, and that regression was invisible to every gate but a live window.
     #[test]
     fn the_webviews_keep_a_zero_size_request_as_defence_in_depth() {
         let src = include_str!("linux_layout.rs");
@@ -932,13 +747,6 @@ mod tests {
         );
     }
 
-    /// The popover surface must never be classified as the chrome.
-    ///
-    /// `assign_roles` classifies by widget name, and its fall-through is `Role::Chrome`. A
-    /// surface with an unrecognised name therefore gets sized to the whole window — a blank
-    /// white rectangle painted over the page every time a popover opens. This is the defect
-    /// this arm prevents, and the arm is invisible to a behavioural test because it only
-    /// runs inside the GTK closure, which no headless test reaches.
     #[test]
     fn the_popover_surface_keeps_its_own_role_instead_of_falling_through_to_the_chrome() {
         let src = include_str!("linux_layout.rs");
@@ -946,9 +754,6 @@ mod tests {
         let start = prod
             .find("fn assign_roles(")
             .expect("assign_roles still exists");
-        // Length-delta extraction, NOT `prod[start..len]`: the `find` returns an offset
-        // relative to `prod[start..]`, so using it as an end index slices a range from a
-        // different base entirely.
         let end = prod[start..]
             .find("\n}\n")
             .expect("assign_roles must close");
@@ -967,9 +772,6 @@ mod tests {
         );
     }
 
-    /// The surface is re-registered LAST on every layout pass, because on X11 the container's
-    /// child order is the stacking order and `raise()` does not reliably lift a widget above
-    /// WebKit's native windows (spec §6.2/§6.4 — probed, with a control arm and a mutation).
     #[test]
     fn every_layout_pass_re_registers_the_surface_last() {
         let src = include_str!("linux_layout.rs");
@@ -993,7 +795,6 @@ mod tests {
             "the surface must be re-`put` after the exit button so it becomes the topmost \
              child."
         );
-        // …and it must come after the exit-button block, or fullscreen would bury it.
         let btn = tail
             .find("let btn = fs_exit_button(&fixed, &app2)")
             .expect("layout still places the exit button");
@@ -1004,8 +805,6 @@ mod tests {
         );
     }
 
-    /// Every WebKitGTK error code `webkit_error_code` can decode, with the values read out of
-    /// `webkit2gtk-sys` 2.0.2's constants rather than written from memory.
     const POLICY: &[(i32, &str)] = &[
         (100, "CANNOT_SHOW_MIME_TYPE"),
         (101, "CANNOT_SHOW_URI"),
@@ -1021,10 +820,6 @@ mod tests {
         (399, "FAILED"),
     ];
 
-    /// The predicate must carve out exactly one code. A page that genuinely cannot be fetched
-    /// has to keep reaching the chrome, or this fix silences every real error page in the
-    /// browser -- the failure mode that matters, because the user is then left with a blank
-    /// content area and no Retry.
     #[test]
     fn only_the_policy_change_interruption_is_treated_as_self_inflicted() {
         for (code, name) in POLICY.iter().chain(NETWORK.iter()) {
@@ -1037,8 +832,6 @@ mod tests {
         }
     }
 
-    /// A code outside both known bands is 0 -- `webkit_error_code`'s "unknown domain" value.
-    /// Treating it as self-inflicted would hide every unrecognised failure.
     #[test]
     fn an_unrecognised_code_is_not_self_inflicted() {
         for code in [0, 1, 99, 104, 198, 200, 299, 304, 398, 400, -1, i32::MAX] {
@@ -1049,10 +842,6 @@ mod tests {
         }
     }
 
-    /// Pin the constant to the binding it mirrors, so a dependency bump that renumbers the
-    /// error space cannot silently re-point the predicate at a different error. The expected
-    /// value is derived from the `webkit2gtk` enum rather than written out, so this also
-    /// proves `webkit_error_code` would decode that variant to exactly our number.
     #[test]
     fn the_constant_matches_the_webkit_binding() {
         use webkit2gtk::PolicyError;
@@ -1062,25 +851,9 @@ mod tests {
         );
     }
 
-    /// `connect_load_failed`'s body is a GTK signal handler: it can only run against a live
-    /// WebKitGTK view, so nothing in this crate can drive it and the guard inside it cannot be
-    /// exercised by a test. This pins the ORDER that matters instead — the predicate is
-    /// consulted BEFORE anything is emitted, and the early `return true` in between is what
-    /// keeps WebKit's own error page suppressed.
-    ///
-    /// It reads the production source through `rust_production_source`, which cuts this very
-    /// test module out and drops `//` lines: a whole-file read would be satisfied by the
-    /// pin's own text, which is the exact failure this helper exists to prevent elsewhere.
-    ///
-    /// Both needles are asserted to match EXACTLY once, so a search that stopped matching (or
-    /// started matching somewhere else) fails loudly instead of comparing two offsets that
-    /// happen to be in a sensible order.
     #[test]
     fn the_self_interruption_guard_precedes_the_failure_emit() {
         let src = crate::test_support::rust_production_source(include_str!("linux_layout.rs"));
-        // Scope to the `load-failed` handler. `emit_nav_failed` is called twice in this file —
-        // the second is the certificate handler, a different signal with its own `kind` — so
-        // searching the whole file would compare an offset from the wrong handler.
         let handler = src
             .split_once("wv.connect_load_failed(")
             .expect("the load-failed handler must still be connected in this file")
@@ -1089,7 +862,6 @@ mod tests {
             .map(|(head, _)| head)
             .expect("the load-failed handler must be followed by another connect_ call");
         let occurrences = |needle: &str| handler.matches(needle).count();
-        // `if …(` so this is the CALL, not the `pub(crate) fn …(` definition above.
         let guard = "if is_self_inflicted_load_interruption(";
         let emit = "crate::nav::emit_nav_failed(";
         assert_eq!(
@@ -1117,8 +889,6 @@ mod tests {
         );
     }
 
-    /// And the same for every other value the predicate's neighbours are judged against, taken
-    /// from the enum so the table above cannot drift from the crate in either direction.
     #[test]
     fn the_enumerated_codes_match_the_webkit_binding() {
         use webkit2gtk::{NetworkError, PolicyError};

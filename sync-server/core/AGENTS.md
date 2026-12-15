@@ -1,5 +1,7 @@
 # sync-server/core — `aegis-sync-core`
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 The protocol core of the ACTIVE sync server, the WASM service (`../wasm`), which path-depends on it.
 It is its own workspace with its own `Cargo.lock`. The DEPRECATED axum server (`../legacy-docker`)
 no longer uses it: it carries a frozen copy of this crate as of Aegis `cf3c732` in

@@ -1,20 +1,8 @@
-//! Favorites + saved-items repos (favorites.* / saved.* IPC), backed by the JSON
-//! store. Each mutation returns the full updated collection (matching AegisApi).
-//!
-//! Syncable (F2a): records carry uuid/hlc/deleted. Mutations load the FULL array via
-//! `load_synced` (incl. tombstones), persist the full array, and return only `live`
-//! records to the renderer; deletes become tombstones; edits bump the hlc via `touch`.
 use serde_json::{json, Value};
 use tauri::{AppHandle, Runtime};
 
 use crate::jsonstore;
 
-/// `load_id_keyed` in the shape `dispatch` needs.
-///
-/// `dispatch` returns `Option<Result<Value, String>>`, so the `?` operator only propagates the
-/// `Option` half — a `Result` has to be unwrapped by hand. Doing that at sixteen call sites
-/// would be noise, hence this one-liner. Defined at module scope (with
-/// `#[macro_use]`-free late binding via `macro_rules!` hoisting) so tests can use it too.
 macro_rules! id_keyed {
     ($app:expr, $name:expr) => {
         match load_id_keyed($app, $name) {
@@ -28,16 +16,6 @@ fn id_of(item: &Value) -> Option<i64> {
     item.get("id").and_then(Value::as_i64)
 }
 
-/// Load an id-keyed store for mutation, healing duplicate ids on the way.
-///
-/// Self-healing rather than a one-shot migration: a store written by the old cached
-/// `next_id_optimized` can hold any number of rows sharing one `id`, and as long as it does,
-/// a single `remove`/`update` aimed at one row hits all of them. Every mutation goes through
-/// here, so the first one after the upgrade repairs the file and the hazard is gone for good.
-///
-/// Returns the loaded array. The repair is persisted immediately, and a write failure is
-/// surfaced rather than swallowed — silently failing here would leave the duplicates in place
-/// while reporting success, which is the same class of bug as the one being fixed.
 fn load_id_keyed<R: Runtime>(
     app: &AppHandle<R>,
     name: &str,
@@ -49,21 +27,13 @@ fn load_id_keyed<R: Runtime>(
     Ok(items)
 }
 
-/// The fields a renderer `favorites.update` / `saved.update` may write — exactly the IPC
-/// types in `shared/types.ts`. `merge_into` used to copy EVERY key of `partial`, so one call
-/// could re-key a row (`id`), tombstone it (`deleted`), or forge its sync stamps (`hlc`,
-/// `savedAt`) — and sync would then push that to every paired device (audit 7.7).
 const FAVORITE_FIELDS: &[&str] = &["name", "url"];
 const SAVED_FIELDS: &[&str] = &["title", "url", "tags"];
 
-/// A bookmark is opened as a navigation, so it must pass the SAME rule a navigation does
-/// (`nav::parse_navigable`: http, https, about:blank) — not `javascript:` / `file:` / `data:`.
 fn check_bookmark_url(url: &str) -> Result<(), String> {
     crate::nav::parse_navigable(url).map(|_| ())
 }
 
-/// Validate `partial` against `allowed`: unknown keys are dropped, a wrongly-typed value or a
-/// non-navigable `url` is an error (so the whole update is refused, nothing half-applied).
 fn checked_partial(
     partial: Option<&Value>,
     allowed: &[&str],
@@ -99,15 +69,12 @@ fn merge_into(item: &mut Value, partial: &serde_json::Map<String, Value>) {
     }
 }
 
-/// Whether any LIVE (non-tombstoned) record matches `url`.
 fn live_has_url(items: &[Value], url: &str) -> bool {
     items
         .iter()
         .any(|it| !jsonstore::is_deleted(it) && it.get("url").and_then(Value::as_str) == Some(url))
 }
 
-/// Dispatch a `favorites.*` / `saved.*` channel. Mutations persist the full array
-/// (tombstones included) and nudge a background sync pass (no-op when sync is disabled).
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -323,10 +290,6 @@ pub fn dispatch<R: Runtime>(
     }
 }
 
-/// Save the FULL array (tombstones kept on disk) and return only the LIVE records.
-/// Nudges a background sync pass (no-op when sync is disabled).
-/// The jsonstore collection a channel operates on: the part before the first `.`
-/// (`favorites.add` → `favorites`). See the lock comment in [`dispatch`].
 fn store_of(channel: &str) -> &str {
     channel.split_once('.').map_or(channel, |(s, _)| s)
 }
@@ -423,13 +386,6 @@ mod tests {
         });
     }
 
-    /// The regression guard for the 2026-09-26 data-loss incident, client half: a remove with
-    /// a MISSING or non-integer `id` must be refused, and must tombstone nothing.
-    ///
-    /// The old predicate was `id_of(it) == id` with `id: Option<i64>`, so `None == None` was
-    /// true for every row without an integer `id` — a single call tombstoned the whole store
-    /// (104 `saved` pages, all sharing one `wall_ms`). A store-wide delete must never be the
-    /// consequence of a malformed id, so this refuses instead.
     #[test]
     fn a_remove_without_an_integer_id_tombstones_nothing() {
         with_tmp_app(|app| {
@@ -468,8 +424,6 @@ mod tests {
         });
     }
 
-    /// Deleting ONE page must leave the others alone — the end-to-end shape of the incident,
-    /// driven through the real store rather than by narrating around it.
     #[test]
     fn removing_one_saved_page_leaves_the_others_live() {
         with_tmp_app(|app| {
@@ -822,21 +776,6 @@ mod tests {
         });
     }
 
-    /// The CREATION half of the near-duplicate fix: `favorites.add` must refuse a URL that
-    /// NORMALIZES onto a live bookmark, not merely a byte-identical one.
-    ///
-    /// `https://x.test/p` (favorited from the address bar) and `https://x.test/p#comments`
-    /// (favorited from an in-page link) are the exact pair that used to be created locally and
-    /// then collapsed by the next sync pass — with the tombstone PUSHED, so the bookmark
-    /// vanished from `favorites.list` here and on every paired device. `saved.add` has always
-    /// guarded this with `live_has_url` (verbatim); this is that guard widened to the same
-    /// normalization the merge collapses on. The fragment is not even needed: a trailing slash
-    /// normalizes away too.
-    ///
-    /// Driven through the real `favorites.add` channel, because a test that writes the two rows
-    /// into the store directly would prove nothing about whether a user can create them — the
-    /// existing `dedup_normalizes_slash_and_fragment` case in `sync_stores` does exactly that
-    /// and so cannot catch this.
     #[test]
     fn favorites_add_refuses_a_url_that_normalizes_onto_a_live_bookmark() {
         with_tmp_app(|app| {

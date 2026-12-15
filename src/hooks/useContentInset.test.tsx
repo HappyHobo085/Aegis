@@ -1,4 +1,3 @@
-// src/hooks/useContentInset.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
@@ -35,7 +34,6 @@ describe('useContentInset', () => {
     });
     expect(setContentInset).toHaveBeenCalledTimes(1);
     rerender({ topInset: 132 });
-    // Same topInset → effect must NOT re-fire.
     expect(setContentInset).toHaveBeenCalledTimes(1);
   });
 

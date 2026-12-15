@@ -44,18 +44,6 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
-/**
- * Mobile is single-webview, so the desktop multi-webview content view
- * (Window::add_child) is a no-op on Android. We add a native content WebView below
- * the chrome's toolbar and bridge it to the React chrome via a JS interface
- * (window.AegisAndroid), so the app actually browses. Navigation events flow the
- * other way — the content WebView's WebViewClient pushes nav state into the chrome
- * webview (window.__aegisNavState) so the address bar tracks the current page.
- *
- * Multi-tab: the chrome drives per-tab native WebViews via activateTab/closeTab/discardTab.
- * The active tab's WebView is mirrored into contentWebView so all existing active-tab
- * logic (margins, overlay, nav, ad-block) keeps targeting "the active tab" unchanged.
- */
 class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private var contentWebView: WebView? = null
 
@@ -93,11 +81,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private val pendingPermissions = HashMap<Int, PendingPermission>()
   private var nextPermissionId = 1
 
-  /**
-   * One unanswered web permission request. [tab] is the tab whose WebView raised it, so
-   * closing that tab can answer it (a callback belonging to a destroyed WebView can only
-   * be denied, never granted).
-   */
   private class PendingPermission(
     val tab: Int,
     val origin: String,
@@ -115,9 +98,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     contentWebView?.visibility = if (hasPage && !overlayHidden) View.VISIBLE else View.GONE
   }
 
-  /** Position the content webview: fill the safe area minus the chrome gaps currently
-   *  showing — the top chrome (unless fullscreen) and the bottom action bar (unless it's
-   *  toggled off or fullscreen). Called from the insets listener and the chrome bridges. */
   private fun applyContentMargins() {
     val gc = gestureContainer ?: return
     (gc.layoutParams as? FrameLayout.LayoutParams)?.let { p ->
@@ -206,10 +186,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     super.onDestroy()
   }
 
-  /** Destroy one WebView: stop it, drop its clients (so no callback can re-enter a dead
-   *  view), detach it from the view system, then destroy it — the platform requires the
-   *  removal BEFORE destroy(). Best-effort per step: a WebView that is already half-dead
-   *  throws, and that must not abort the rest of the teardown. */
   private fun destroyWebView(wv: WebView, parent: ViewGroup? = null) {
     try {
       wv.stopLoading()
@@ -259,25 +235,17 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     )
   }
 
-  /** Count one blocked ad/tracker subresource on tab [id] and record the running totals —
-   *  the Android mirror of the Rust adblock::note_blocked → adblock.blockedCount event.
-   *  Runs on a WebView network thread; the push to the chrome is coalesced (see
-   *  [queuePush]). */
   private fun noteBlocked(id: Int) {
     val session = sessionBlocked.incrementAndGet()
     val page = pageBlocked.merge(id, 1, Integer::sum) ?: 1
     pushBlockedCount(id, page, session)
   }
 
-  /** Reset tab [id]'s per-page count on a new top-frame navigation (badge page → 0,
-   *  session unchanged) and push it — the Android mirror of adblock::reset_page. */
   private fun resetPageBlocked(id: Int) {
     pageBlocked[id] = 0
     pushBlockedCount(id, 0, sessionBlocked.get())
   }
 
-  /** Push a BlockedCount { viewId, page, session } to the chrome webview's
-   *  window.__aegisBlockedCount (installed by ipcClient.ts on Android). */
   private fun pushBlockedCount(id: Int, page: Int, session: Int) {
     val obj = JSONObject()
       .put("viewId", id)
@@ -286,9 +254,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     queuePush(pendingBlockedJs, id, "window.__aegisBlockedCount && window.__aegisBlockedCount($obj)")
   }
 
-  /** Keep the newest [js] for tab [id] in [pending] and schedule a flush. Several tabs can
-   *  be pending at once; the flush sends the newest payload for each. Reached from the UI
-   *  thread (nav events) and from WebView network threads (the blocked-count path). */
   private fun queuePush(pending: MutableMap<Int, String>, id: Int, js: String) {
     val schedule = synchronized(pushLock) {
       pending[id] = js
@@ -297,8 +262,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     if (schedule) pushHandler.postDelayed({ flushPushes() }, PUSH_FLUSH_MS)
   }
 
-  /** Take everything queued since the last flush: the newest payload per tab, nav state
-   *  first so the address bar is never a frame behind the badge. */
   private fun drainPendingPushes(): List<String> = synchronized(pushLock) {
     flushQueued = false
     val out = ArrayList<String>(pendingNavJs.size + pendingBlockedJs.size)
@@ -309,8 +272,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     out
   }
 
-  /** Deliver the coalesced chrome pushes. Runs on the UI thread (main-looper Handler),
-   *  so evaluateJavascript is safe here and no per-call post is needed. */
   private fun flushPushes() {
     val payloads = drainPendingPushes()
     if (payloads.isEmpty()) return
@@ -322,10 +283,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Build a per-tab WebViewClient. All fields (pageUrls, pushNavState) are threaded
-   *  through [id] so each tab's navigation events carry the right tab identity — and so
-   *  the reactive UI (malware interstitial, popup first-party context) acts on the tab
-   *  that actually fired the event, never on whichever tab happens to be active. */
   private fun makeContentClient(id: Int): WebViewClient = object : WebViewClient() {
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
       pageUrls[id] = url
@@ -414,26 +371,10 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Build tab [id]'s WebChromeClient: HTML5 fullscreen (video etc.) and multi-window
-   *  (target=_blank / window.open → background tab via __aegisOpenTab). It is per-tab
-   *  because the popup path needs the OPENER's identity (its first-party ad-block context
-   *  and its "no gesture" answer), not the active tab's. */
   private fun makeChromeClient(id: Int): WebChromeClient = object : WebChromeClient() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
 
-    /** A page that changes its OWN title after load \u2014 an SPA route change, a Gmail unread
-     *  count, a YouTube video title. Without this the tab strip keeps showing the title from
-     *  page load: visibly stale, and it never self-corrects.
-     *
-     *  This is Android's half of the desktop `on_document_title_changed` hook in nav.rs. wry
-     *  has an equivalent (`RustWebChromeClient.onReceivedTitle`) but it never sees this tab:
-     *  the content WebView here is OUR OWN Kotlin view, not a wry webview \u2014 `spawn_tab` is
-     *  `#[cfg(desktop)]` and its Android counterpart is a no-op.
-     *
-     *  Re-uses [pushNavState] rather than a new push: it already carries `title` in exactly
-     *  the desktop `nav.state` shape, so the chrome needs one handler for both platforms.
-     *  `loading` is false \u2014 nothing is loading when a page merely renames itself. */
     override fun onReceivedTitle(view: WebView, title: String?) {
       super.onReceivedTitle(view, title)
       pushNavState(id, view.url ?: "", false, view)
@@ -545,9 +486,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Destroy a popup capture WebView exactly once. Membership in [popupTemps] IS the
-   *  liveness check, so the URL capture, the TTL timer and onDestroy can all race here
-   *  and only the first one through destroys it. */
   private fun destroyPopupTemp(wv: WebView) {
     if (!popupTemps.remove(wv)) return
     try {
@@ -558,19 +496,8 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Create a new native WebView for [id], configure it, add it hidden to the container,
-   *  and begin loading [url]. The caller registers it in tabWebViews. */
-  /** The cache is BOUNDED, and the bound is a plain number here so the Rust suite can
-   *  read it. Each entry is one host's whole ad-block + farble + WebRTC document-start
-   *  layer, which `src-tauri/AGENTS.md` measures at roughly a megabyte, and the key
-   *  includes the ad-block toggle, so a long session that visits many hosts (and flips
-   *  the toggle) used to grow the process heap without limit. Least-recently-USED is
-   *  the right policy: a user bouncing between a few sites re-uses their entries, so a
-   *  small cache does not cost a rebuild. */
   private val MAX_DOCUMENT_START_CACHE_ENTRIES = 32
 
-  /** `documentStartScript` is called from the UI thread when a tab is created AND from
-   *  the boot warm-up worker, so the map is guarded rather than merely concurrent. */
   private val documentStartScriptLock = Any()
 
   private val documentStartScriptCache =
@@ -600,22 +527,12 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return script
   }
 
-  /** The ad-block toggle as the NATIVE interceptor sees it. Defaults to ON if native is
-   *  unreachable: a key that silently read "off" when it could not ask would pin the whole
-   *  process to the wrong script for every tab created afterwards. */
   private fun adblockEnabled(): Boolean = try {
     NativeAdblock.enabled()
   } catch (_: Throwable) {
     true
   }
 
-  /** Hardening for every CONTENT WebView (a tab, and the popup capture alike): a browsed
-   *  page gets no filesystem / content-provider reads and no cleartext subresources.
-   *  These are independent switches and the platform only defaults them to false from
-   *  API 30 — minSdk is 24, so on Android 7-9 a content WebView could otherwise read
-   *  file:// and content:// URIs, and any page could pull a cleartext subresource into an
-   *  https document. Deliberately NOT applied to the chrome webview: it serves the local
-   *  Tauri UI and keeps the settings Rust configured for it. */
   @Suppress("DEPRECATION")
   private fun hardenContentWebView(s: WebSettings) {
     s.setAllowFileAccess(false)
@@ -774,11 +691,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** The ONE ProxyConfig builder, shared by the boot path and the bridge. The bypass list
-   *  used to be duplicated verbatim in both and HAD DIVERGED (boot read bypassHosts as a
-   *  JSON array, the bridge took a comma-split string), so the two could never be kept in
-   *  lockstep. Throws IllegalArgumentException from addProxyRule/addBypassRule on a
-   *  malformed entry — callers must build inside their own try. */
   private fun proxyBuilder(scheme: String, host: String, port: Int, bypassHosts: List<String>): ProxyConfig {
     val builder = ProxyConfig.Builder().addProxyRule("$scheme://$host:$port")
     builder.bypassSimpleHostnames()
@@ -793,26 +705,9 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return builder.build()
   }
 
-  /** Proxy sanity check shared by both apply paths. A bad scheme/host/port from the chrome
-   *  (a typo in Settings) must be a logged no-op, not an IllegalArgumentException out of
-   *  ProxyConfig.Builder on the UI thread. */
   private fun isValidProxy(scheme: String, host: String, port: Int): Boolean =
     (scheme == "http" || scheme == "socks5") && host.isNotEmpty() && port in 1..65535
 
-  /**
-   * Apply the persisted proxy config at boot (called once from onWebViewCreate.post).
-   * Reads the Rust `proxy::ANDROID_PROXY_CONFIG` global via `NativeProxy.proxyConfig()`
-   * and calls `ProxyController.setProxyOverride` / `clearProxyOverride` as appropriate.
-   *
-   * PARITY DIFFERENCE (documented): `ProxyController.setProxyOverride` is PROCESS-GLOBAL
-   * on Android — it routes ALL WebViews in the process (content AND chrome) through the
-   * proxy.  On desktop the proxy applies to the content WebView only.  The chrome's own
-   * localhost / tauri.localhost origin is bypassed via `bypassSimpleHostnames()` +
-   * `addDirect()` so the React UI is not proxied.  This difference is noted for Task 9 docs.
-   *
-   * Feature-check: if PROXY_OVERRIDE is unsupported (old System WebView) this is a
-   * safe no-op — browsing is unaffected without proxy support.
-   */
   private fun applyBootProxy() {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
     try {
@@ -844,43 +739,17 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   }
 
 
-  /** Where downloads land, or null when the platform has no usable app-specific external
-   *  directory. `getExternalFilesDir` needs NO storage permission, is app-private, and yields a
-   *  REAL filesystem path — which is what the core's `downloads::open` / `showInFolder` /
-   *  `trusted_download_path` checks need; a `DownloadManager` `content://` URI is not one, and
-   *  `setDestinationInExternalPublicDir` would need WRITE_EXTERNAL_STORAGE.
-   *
-   *  `getExternalFilesDir(DOWNLOAD_SUBDIR)` IS the directory, and that is not a style choice:
-   *  the platform's own `DownloadManager.Request.setDestinationInExternalFilesDir` is
-   *  implemented as exactly `context.getExternalFilesDir(dirType)` followed by the file name
-   *  (frameworks/base `core/java/android/app/DownloadManager.java`, ~line 525). Appending
-   *  `DOWNLOAD_SUBDIR` here a second time put the recorded `savePath` one directory below
-   *  where the transfer actually wrote, so the row named a path no file ever occupied.
-   *
-   *  Null rather than a `filesDir` fallback, for the same reason: the platform throws
-   *  `IllegalStateException` from `setDestinationInExternalFilesDir` when the directory is
-   *  unavailable, so a fallback path here would be recorded and then never written. The
-   *  caller drops the download with a log line, which is what the throw would have done. */
   private fun downloadDir(): File? {
     val dir = getExternalFilesDir(DOWNLOAD_SUBDIR) ?: return null
     if (!dir.isDirectory && !dir.mkdirs()) return null
     return dir
   }
 
-  /** `URLUtil.guessFileName` derives its answer from a page-controlled Content-Disposition, so
-   *  it can come back with a path separator in it. Flatten it, and never return an empty name
-   *  (`DownloadManager` rejects one). */
   private fun safeDownloadName(name: String, url: String): String {
     val flat = name.replace('/', '_').replace('\\', '_').trim()
     return flat.ifEmpty { "download-" + url.hashCode().toString(16) }
   }
 
-  /** Per-tab download wiring, called from `createTabWebView` so it closes over the tab's id and
-   *  privateness. The listener records the row through the core FIRST (so the sheet shows the
-   *  item even if the transfer then fails), enqueues the transfer, and settles the row from the
-   *  `ACTION_DOWNLOAD_COMPLETE` broadcast — `DownloadListener` has no completion callback, so
-   *  that broadcast is the only signal there is. Every step is best-effort with a logcat line:
-   *  a download must never take the page down with it. */
   private fun wireDownloadListener(wv: WebView, id: Int, isPrivate: Boolean) {
     wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
       try {
@@ -941,10 +810,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Settle one finished transfer. The URL comes from the DownloadManager row rather than from
-   *  a map this Activity kept, so a download that completed after the process restarted still
-   *  reaches the core. `COLUMN_LOCAL_URI` is read only to log where it landed; the core's
-   *  `savePath` is the path we named at start time, and the file is written to exactly that. */
   private fun settleDownload(downloadId: Long) {
     try {
       val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
@@ -971,9 +836,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** Best-effort adblock request type (main frame → "document", else from the Accept
-   *  header or URL extension). The engine matches URL/domain rules regardless of type,
-   *  so "other" is a safe fallback. */
   private fun requestType(url: String, req: WebResourceRequest): String {
     if (req.isForMainFrame) return "document"
     val accept = req.requestHeaders?.get("Accept").orEmpty()
@@ -988,9 +850,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /** JNI-safe malware-host check. shouldInterceptRequest already fails open on a native
-   *  error; this is the same treatment for the UI-thread path, where an exception would
-   *  propagate out of a WebView callback (or a Bridge lambda) and take the app down. */
   private fun isMalwareHost(host: String): Boolean = try {
     NativeSafety.isMalwareHost(host)
   } catch (t: Throwable) {
@@ -998,7 +857,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     false
   }
 
-  /** JNI-safe scripted-redirect check — fails open (allow the navigation) and logs. */
   private fun redirectBlocked(current: String, target: String, scripted: Boolean, mainFrame: Boolean): Boolean = try {
     NativeRedirectGuard.shouldBlock(current, target, scripted, mainFrame)
   } catch (t: Throwable) {
@@ -1006,12 +864,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     false
   }
 
-  /** The scheme allowlist for anything a CONTENT WebView is asked to load: http/https,
-   *  plus about: (the chrome's empty-tab/home state — `about:blank` is the only one the app
-   *  drives). file:/content:/data:/blob:/javascript:/intent: have no business in a browsed
-   *  page: the first two are filesystem / content-provider READS, and javascript: is a code
-   *  injection vector. Every load site funnels through here (see [loadableUrl]) so there is
-   *  exactly one allowlist. */
   private fun isLoadableUrl(raw: String): Boolean {
     val uri = try {
       Uri.parse(raw)
@@ -1023,23 +875,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return scheme == "about" && uri.path == "blank"
   }
 
-  /** The scheme allowlist for a URL handed to ANOTHER app through `ACTION_VIEW`: http and
-   *  https, and nothing else.
-   *
-   *  `openExternal` is a `@JavascriptInterface` method on the CHROME WebView, so anything
-   *  that can run script in the chrome document can call it with any string it likes, and
-   *  it fired `ACTION_VIEW` on whatever it was handed. That turned the chrome document
-   *  into a way to make another app act on our behalf: an `intent:` URL is a
-   *  fully-specified action and component that the caller chooses, and the local ones
-   *  are filesystem / content-provider reads performed in the receiving app's context.
-   *  The one real caller is a hardcoded https release URL, so narrowing the list costs
-   *  nothing.
-   *
-   *  `about:` is deliberately absent even though [isLoadableUrl] allows `about:blank`:
-   *  handing an empty page to another app is not a thing anyone wants, and allowing it
-   *  here would be exactly the "a third scheme list by another name" drift the note above
-   *  describes. `nav::tests` pins this list from the Rust suite, because there is no
-   *  Kotlin test source set to pin it from. */
   private fun isExternallyOpenableUrl(raw: String): Boolean {
     val scheme = try {
       Uri.parse(raw).scheme?.lowercase()
@@ -1049,24 +884,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return scheme == "http" || scheme == "https"
   }
 
-  /** Security policy for a main-frame navigation target: returns the URL to actually
-   *  load, the same URL if it's fine, or null to BLOCK it as known malware. Upgrades
-   *  http→https when the `httpsOnly` setting says to (localhost always exempt).
-   *
-   *  The upgrade used to be unconditional, which hardcoded the setting's *default* as if it
-   *  were the *policy*: a user who turned HTTPS-Only OFF because they have a plain-HTTP
-   *  intranet host got that host rewritten to https and the site simply broke, with no UI
-   *  anywhere reporting that Android was stricter than the setting claims. The policy now
-   *  comes from the Rust side, which mirrors it into an app-free global at boot and on every
-   *  write — this function has no `AppHandle` to read the settings file with. The getter
-   *  fails towards `true`, so a native call that cannot answer keeps upgrading.
-   *
-   *  The scheme comparison is case-INSENSITIVE and the rewrite slices by the scheme's real
-   *  length. `Uri` does not normalise the scheme's case, so `HTTP://host` reaches this
-   *  function with a 4-character scheme: an exact `== "http"` test silently declined to
-   *  upgrade it, and a `HTTP://` link was a one-character way around HTTPS-Only. The slice
-   *  length is then derived from the scheme rather than hardcoded, because the two spellings
-   *  are both 7 characters and a hardcoded `http://`.length was right only by coincidence. */
   private fun secureUrl(raw: String): String? {
     val uri = try {
       Uri.parse(raw)
@@ -1083,29 +900,15 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return raw
   }
 
-  /** The URL a content WebView should actually load for [raw]: the [secureUrl] policy
-   *  (malware block + HTTPS-Only upgrade) with the scheme allowlist applied. A refused
-   *  scheme degrades to about:blank rather than handing the WebView the raw string —
-   *  secureUrl alone used to pass any host-less URL (file://, content://) straight
-   *  through, because it returns `raw` unchanged when there is no host. */
   private fun loadableUrl(raw: String): String =
     secureUrl(raw)?.takeIf { isLoadableUrl(it) } ?: ABOUT_BLANK
 
-  /** The user-facing reason [raw] may not be loaded, or null when it is fine. Separate from
-   *  [loadableUrl] so the block page can SAY why — a malware host and a file:// URL are
-   *  both "blocked" but they are not the same message. */
   private fun blockReason(raw: String): String? = when {
     !isLoadableUrl(raw) -> SCHEME_REASON
     secureUrl(raw) == null -> MALWARE_REASON
     else -> null
   }
 
-  /** Replace tab [id]'s content with a block page (the desktop shows a richer
-   *  interstitial; a session "proceed anyway" on mobile is a follow-up). Acts on [view] —
-   *  the tab that actually navigated — and pushes nav state for [id]: a BACKGROUND tab
-   *  hitting a malware host must not replace the page the user is looking at.
-   *  [reason] is the user-facing sentence, so the copy matches the actual reason the load
-   *  was refused (malware host vs. a scheme outside the allowlist). */
   private fun showMalwareWarning(id: Int, view: WebView, url: String, reason: String) {
     val host = (try {
       Uri.parse(url).host
@@ -1138,11 +941,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private fun blockedResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
-  /** Push a tab's nav state to the chrome's React state (NavState shape, viewId = [id]),
-   *  by calling a global the Tauri client's nav.onState installs. The chrome's
-   *  useNav(viewId) filters events by viewId === activeId so the address bar tracks only
-   *  the active tab. [wv] is the tab's own WebView — pass it for background-tab events so
-   *  title/canGoBack/canGoForward describe that tab, not whichever tab is active. */
   private fun pushNavState(id: Int, url: String, loading: Boolean, wv: WebView? = contentWebView) {
     val c = wv
     val obj = JSONObject()
@@ -1157,10 +955,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     if (id == activeTabId) gestureContainer?.updateGestureExclusion()
   }
 
-  /** Push find-in-page result state to the chrome's React state (FindState shape, viewId
-   *  = [id]), by calling the global the ipcClient's find.onState installs for Android
-   *  (__aegisFindState). Mirrors the pushNavState / __aegisNavState pattern exactly.
-   *  [matchCount] is the total number of matches; [activeIndex] is 1-based (0 = none). */
   private fun pushFindState(id: Int, matchCount: Int, activeIndex: Int) {
     val obj = JSONObject()
       .put("viewId", id)
@@ -1171,11 +965,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     chromeWebView?.post { chromeWebView?.evaluateJavascript(js, null) }
   }
 
-  /**
-   * The store's permission name for an Android resource set, or null when the set holds
-   * nothing this platform can name. Camera and microphone are the only two resources a
-   * site can ask for here that Aegis keys a row for.
-   */
   private fun permissionFor(resources: Array<String>): String? = when {
     resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
       resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) -> "camera-microphone"
@@ -1184,16 +973,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     else -> null
   }
 
-  /**
-   * Apply the remembered decision for ([origin], [permission]) or raise the chrome
-   * prompt, then run [onDecision] with the answer on the UI thread.
-   *
-   * [origin] is normalized through Rust (`permissions::origin_of`) so the store row, the
-   * prompt text and the desktop key are the same string for the same site — a
-   * hand-normalized origin here would silently re-prompt a user who already decided.
-   * Both native calls fail soft: a JNI error asks, which is the safe direction, because
-   * a remembered ALLOW must never be assumed when the lookup could not happen.
-   */
   private fun askUser(
     tab: Int,
     origin: String,
@@ -1225,10 +1004,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     pushPermissionPrompt(requestId, tab, key, permission)
   }
 
-  /**
-   * Raise the permission prompt in the CHROME webview, which is where the dialog lives:
-   * the same `window.__aegisX` push the find, nav, zoom and ad-block counters use.
-   */
   private fun pushPermissionPrompt(requestId: Int, tab: Int, origin: String, permission: String) {
     val obj = JSONObject()
       .put("requestId", requestId)
@@ -1239,14 +1014,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     chromeWebView?.post { chromeWebView?.evaluateJavascript(js, null) }
   }
 
-  /**
-   * Ask the OS for the device-level permission a granted web request implies. The web
-   * prompt and the OS dialog are two different decisions — Aegis asks "does this site get
-   * the camera?", the platform asks "does this app get the camera?" — and granting the
-   * first without the second would leave `getUserMedia` failing on a permission the user
-   * had just granted, which reads as a bug. `requestPermissions` is a no-op when the
-   * grant is already held, so calling it on every remembered allow is free.
-   */
   private fun requestAndroidPermissionFor(permission: String) {
     val needed = when (permission) {
       "camera" -> arrayOf(Manifest.permission.CAMERA)
@@ -1264,12 +1031,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /**
-   * Answer every pending request belonging to [tab] with "no" and forget it. A callback
-   * that belongs to a destroyed WebView can only be denied, so leaving it queued would
-   * show a prompt in the chrome whose answer could no longer reach the page. The site is
-   * going away with the tab, so the denial is silent.
-   */
   private fun dropPermissionsForTab(id: Int) {
     val stale = pendingPermissions.filterValues { it.tab == id }.keys.toList()
     for (requestId in stale) {
@@ -1282,33 +1043,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /**
-   * When a redirect is blocked, open it in a new tab instead of showing blocking UI.
-   * This prevents the navigation in the current tab (for security) while providing
-   * the content in a new tab for user convenience.
-   *
-   * The open is done by RUST, not by asking the chrome webview to do it. This used to
-   * call `window.__aegisOpenTab`, which reaches `MobileApp` -> `tabs.create(url, true)`
-   * — the same registry-create + `emit_and_persist` that
-   * `tabs::open_redirect_background` performs on desktop. So Android was bypassing
-   * EXACTLY the two things desktop also has: the `RedirectBudget` (dedup within
-   * `REDIRECT_DEDUP_WINDOW`, at most `MAX_LIVE_REDIRECT_TABS` live) and the 30-second
-   * auto-close of a tab the user never looked at. A malverting page could accumulate
-   * unbounded background tabs on a phone while the desktop build refused to, and the
-   * caller had no way to know whether one had actually been opened.
-   *
-   * Calling [openBlockedRedirect] puts both platforms on the SAME budget, so the cap
-   * cannot be bypassed by arriving from the phone. `open_redirect_background` only
-   * creates a registry row, emits and persists the session; it never spawns a webview,
-   * so no engine work happens here and no thread hop is needed — this is already on the
-   * UI thread, exactly like the `shouldBlock` call above it. That holds ONLY because the
-   * core reads the app data dir through `crate::app_data_dir` (resolved once at setup):
-   * Tauri's own Android path resolver blocks on a reply from THIS thread, and calling it
-   * from here froze the app on every launch that restored a redirecting page.
-   *
-   * [from] is the page the redirect came FROM, not just [to]: the dedup key is the
-   * (from, to) PAIR, so half a pair is not a redirect and Rust refuses it.
-   */
   private fun showRedirectBlocked(id: Int, from: String, to: String) {
     val opened = try {
       NativeRedirectGuard.openBlockedRedirect(id, from, to)
@@ -1321,39 +1055,10 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  /**
-   * The single writer of the process-global cookie gate.
-   *
-   * `CookieManager.setAcceptCookie` is process-wide: there is no per-WebView form of it, so
-   * cookies cannot be refused for one tab and accepted for another. The invariant is therefore
-   * the strictest one the platform allows — while ANY private tab is ALIVE, cookies are refused
-   * for the whole process — and this function is the only place that sets it.
-   *
-   * It used to be keyed on the ACTIVE tab: `activateTab` did
-   * `setAcceptCookie(!privateTabs.contains(id))` and `teardownTab` did
-   * `setAcceptCookie(activeTabId < 0 || !privateTabs.contains(activeTabId))`. With a private
-   * tab in the background, switching to any normal tab re-enabled cookies process-wide while
-   * the private WebView was still RUNNING and resumed sending and storing them. That is not
-   * the accepted "first-party cookies linger in the jar after close" Android tier — there the
-   * tab is already gone; here the tab was live and the gate was simply open.
-   *
-   * The cost of the strict invariant, stated rather than hidden: a normal tab open in the
-   * background stops receiving cookies for as long as any private tab is alive. It is the same
-   * platform gate as before, correctly scoped, and erring this way is the right direction.
-   */
   private fun syncCookieAcceptance() {
     CookieManager.getInstance().setAcceptCookie(privateTabs.isEmpty())
   }
 
-  /**
-   * Shared teardown for closeTab and discardTab.
-   *
-   * Removes the WebView from the gesture container, clears private per-tab state, then destroys
-   * it. Cookie acceptance is restored only once the LAST private tab is gone.
-   *
-   * [keepZoom] — pass true for discardTab (zoom survives a reload) and false for closeTab
-   * (tab is gone permanently so the stored zoom is useless).
-   */
   private fun teardownTab(id: Int, keepZoom: Boolean) {
     dropPermissionsForTab(id)
     chromeClients.remove(id)?.onHideCustomView()
@@ -1375,17 +1080,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     syncCookieAcceptance()
   }
 
-  /** Exposed to the chrome webview's JS as `window.AegisAndroid`. Methods run on the
-   *  JS-bridge thread, so all WebView calls hop to the UI thread. */
   inner class Bridge {
-    /**
-     * Activate a tab: create its WebView lazily on first call, show it, hide all others.
-     * The chrome calls this on mount for the first tab and on every tab switch.
-     *
-     * [isPrivate] — when true this tab runs with no DOM storage, no form-data persistence, no
-     * disk cache, teardown clearing, and with cookies refused process-wide for as long as it is
-     * alive (see syncCookieAcceptance).
-     */
     @JavascriptInterface
     @JvmOverloads
     fun activateTab(id: Int, url: String, isPrivate: Boolean = false) = runOnUiThread {
@@ -1428,17 +1123,11 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       }
     }
 
-    /** Permanently close a tab: destroy its WebView and remove it from the map. */
     @JavascriptInterface
     fun closeTab(id: Int) = runOnUiThread {
       teardownTab(id, keepZoom = false)
     }
 
-    /** Discard an idle tab (memory reclaim): destroy its WebView; re-activating will
-     *  reload it via activateTab. Same teardown as closeTab. Note: dropping the page
-     *  count is correct — re-activating reloads the tab, which triggers onPageStarted
-     *  → resetPageBlocked. A discarded-then-reactivated tab's badge restarts from 0
-     *  until it blocks again (accepted limitation; identical to a fresh load). */
     @JavascriptInterface
     fun discardTab(id: Int) = runOnUiThread {
       teardownTab(id, keepZoom = true)
@@ -1469,8 +1158,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       }
     }
 
-    /** Lower/raise the native content WebView when a chrome overlay opens/closes, so
-     *  the overlay (which lives in the chrome webview) isn't hidden behind it. */
     @JavascriptInterface
     fun setContentHidden(hidden: Boolean) = runOnUiThread {
       overlayHidden = hidden
@@ -1486,25 +1173,17 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     @JavascriptInterface
     fun reload() = runOnUiThread { contentWebView?.reload() }
 
-    /** The chrome reports here whether a sheet/menu is open, so the activity Back
-     *  button closes the sheet (via window.__aegisMobileBack) before navigating. */
     @JavascriptInterface
     fun setBackInterceptActive(active: Boolean) = runOnUiThread {
       backInterceptActive = active
     }
 
-    /** Hide/show the bottom action bar (the top-bar toggle). Hiding shrinks the content's
-     *  bottom margin so the page reclaims the bar's gap; showing restores it. A discrete
-     *  user action, so there's no scroll feedback loop (unlike the removed auto-hide). */
     @JavascriptInterface
     fun setBottomBarHidden(hidden: Boolean) = runOnUiThread {
       bottomBarHidden = hidden
       applyContentMargins()
     }
 
-    /** Enter/exit the chrome-hiding fullscreen (the top-bar Maximize button; desktop
-     *  parity): the content fills the safe area with no top/bottom chrome. The chrome
-     *  hides its bars in React and Back exits (via window.__aegisMobileBack). */
     @JavascriptInterface
     fun setFullscreen(on: Boolean) = runOnUiThread {
       fullscreen = on
@@ -1516,9 +1195,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       applyContentMargins()
     }
 
-    /** Set page zoom for tab [id] as a percentage (100 == 1.0). Applied to that tab's
-     *  WebView via WebSettings.textZoom. Session-only (not persisted) — matches desktop v1.
-     *  Clamped to [50, 300] to mirror the desktop ZOOM_MIN/ZOOM_MAX (0.5–3.0). */
     @JavascriptInterface
     fun setZoom(id: Int, percent: Int) {
       val clamped = percent.coerceIn(50, 300)
@@ -1526,20 +1202,9 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       runOnUiThread { tabWebViews[id]?.settings?.textZoom = clamped }
     }
 
-    /** The current zoom for tab [id] as a percentage (100 == 1.0), or 100 for a tab
-     *  with no recorded zoom.
-     *
-     *  This exists because the renderer used to cache zoom factors in a module-local
-     *  `Map`, which `data.import` destroys: a successful restore reloads the chrome
-     *  document, so the toolbar would then report 100% on a page still rendered at
-     *  whatever the user had set. The native map already outlives the renderer
-     *  document, so it is the source of truth and the renderer asks for the value
-     *  rather than keeping a second copy that a reload loses. */
     @JavascriptInterface
     fun getZoom(id: Int): Int = tabZoom[id] ?: 100
 
-    /** Open a URL in the external browser (used to reach the releases page to install
-     *  an update — the Tauri updater is desktop-only). */
     @JavascriptInterface
     fun openExternal(url: String) = runOnUiThread {
       if (!isExternallyOpenableUrl(url)) {
@@ -1569,17 +1234,12 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       }
     }
 
-    /** Advance to the next highlighted match (forward). Does NOT re-search; requires
-     *  a prior findAllAsync call. */
     @JavascriptInterface
     fun findNext() = runOnUiThread { contentWebView?.findNext(true) }
 
-    /** Go back to the previous highlighted match (backward). Does NOT re-search; requires
-     *  a prior findAllAsync call. */
     @JavascriptInterface
     fun findPrev() = runOnUiThread { contentWebView?.findNext(false) }
 
-    /** End the find session: clear all match highlights and push an empty state to the chrome. */
     @JavascriptInterface
     fun findClose() = runOnUiThread {
       currentFindQuery = ""
@@ -1588,16 +1248,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
 
 
-    /**
-     * Apply an HTTP or SOCKS5 proxy process-globally (all WebViews in this process).
-     * Called by the React chrome when the user enables a proxy in Settings, and by the
-     * ipcClient's `proxy.setConfig` Android route.
-     *
-     * @param scheme "http" or "socks5"
-     * @param host   proxy host (non-empty, validated Rust-side)
-     * @param port   proxy port (1–65535, validated Rust-side)
-     * @param bypass comma-separated bypass-host list (may be empty)
-     */
     @JavascriptInterface
     fun setProxy(scheme: String, host: String, port: Int, bypass: String) = runOnUiThread {
       if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@runOnUiThread
@@ -1616,11 +1266,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       }
     }
 
-    /**
-     * Clear the process-global proxy override, returning to direct connections.
-     * Called by the React chrome when the user disables the proxy in Settings, and
-     * by the ipcClient's `proxy.setConfig` (mode=off) / `proxy.clear` Android routes.
-     */
     @JavascriptInterface
     fun clearProxy() = runOnUiThread {
       if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@runOnUiThread
@@ -1659,9 +1304,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     private const val MALWARE_REASON = "it's on a known-malware list."
     private const val SCHEME_REASON = "only web addresses (http/https) open in a tab."
 
-    /** The refusal string for [isExternallyOpenableUrl]. Separate from [SCHEME_REASON]
-     *  because the two lists are separate: a page-in-tab refusal and a
-     *  hand-to-another-app refusal are different decisions with different consequences. */
     private const val EXTERNAL_SCHEME_REASON =
       "only web addresses (http/https) open in another app."
 

@@ -1,15 +1,3 @@
-//! Crate-wide test harness for AppHandle-backed unit tests.
-//!
-//! The data stores resolve their paths from `app.path().app_data_dir()`. A bare
-//! `tauri::test::mock_app()` has an EMPTY bundle identifier, so on its own that resolves to
-//! the ROOT of the user's real data dir (`~/.local/share`, `%APPDATA%`, `~/Library/Application
-//! Support`). `with_tmp_app` points every app directory at a fresh temp dir per test through
-//! Tauri's `appDirectoriesOverride` config — which works on every OS, unlike the XDG variables
-//! — so store IO never touches real user data. A test that builds its own mock app and does
-//! store IO must use `with_tmp_app` instead.
-//!
-//! Env vars are process-global and cargo runs tests on many threads, so EVERY
-//! AppHandle test must hold `LOCK` for its whole body — `with_tmp_app` does this.
 #![cfg(test)]
 
 use std::cell::RefCell;
@@ -20,16 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{AppHandle, Manager};
 
-/// Serializes all AppHandle tests: they share process env vars + process-global
-/// statics (e.g. `sync_identity::NODE_ID`, the adblock counters), so they must not
-/// run concurrently. A poisoned lock from a panicking test is recovered (we only
-/// guard the env, not invariants), so one failing test doesn't cascade-fail the rest.
-///
-/// `pub` because process-global state is not confined to AppHandle tests: `vault`'s
-/// unlock-rate-limiter statics (`FAILED_ATTEMPTS` / `LAST_FAILURE_MS`) and
-/// `adblock_engine`'s policy statics are mutated by tests that need this lock too. While
-/// this was private those tests raced the AppHandle ones under `cargo test`'s parallel
-/// execution, because they could not reach it.
 pub fn lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -37,15 +15,6 @@ pub fn lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
-/// Put a rustls crypto provider in the process-global slot, so tests can make real HTTP calls.
-///
-/// The app does this in `run()` (see `lib.rs`) because reqwest is built with
-/// `rustls-no-provider` (via the updater plugin) and every TLS client panics with "No rustls
-/// crypto provider is configured" if it builds before the slot is filled. `run()` is not part
-/// of a unit test, so a test that drives a real request — the vault salt handshake speaks HTTP
-/// to a loopback server — hits that panic and reports it as the feature being broken. Idempotent:
-/// `install_default` is internally guarded and reports "already installed" as an `Err` we
-/// deliberately ignore.
 pub fn ensure_crypto_provider() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
@@ -53,16 +22,6 @@ pub fn ensure_crypto_provider() {
     });
 }
 
-/// Run `f` on a worker thread and require it to return within `secs`, or fail the test.
-///
-/// A self-deadlock on a non-reentrant mutex has exactly ONE symptom: the call does not come
-/// back. Asserted inline, that symptom is a hung test binary — a bad way to find a bug and a
-/// much worse way to stop one returning. Bounding the wait turns the regression into an
-/// ordinary failure whose message names the cause, and the leaked worker thread is harmless:
-/// it is already wedged, and it holds none of the locks `with_tmp_app` guards.
-///
-/// `f` returns `Result<(), String>` so the caller can report which precondition or assertion
-/// it reached; `Err` is surfaced as the failure message rather than being swallowed.
 pub fn assert_returns_within(secs: u64, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -77,8 +36,6 @@ pub fn assert_returns_within(secs: u64, f: impl FnOnce() -> Result<(), String> +
     }
 }
 
-/// `dispatch`'s `Option<Result<..>>` flattened, so a closure that wants to propagate either
-/// layer can do it as a `String` instead of unwrapping.
 pub fn ran(
     r: Option<Result<serde_json::Value, String>>,
     what: &str,
@@ -87,18 +44,6 @@ pub fn ran(
         .map_err(|e| format!("{what}: {e}"))
 }
 
-/// Put a NON-EMPTY DIRECTORY where the named store's file must go, so writing that store
-/// really fails, and return the path that was blocked.
-///
-/// Every store writes atomically: `jsonstore::write_atomic_inner` creates the parent
-/// directory, writes a temp file, then `fs::rename`s it over the target. Renaming a file ONTO
-/// a non-empty directory fails with ENOTEMPTY/EISDIR — for EVERY user, root included, which is
-/// what makes this usable in a container that runs tests as root. `chmod 0500` is a no-op
-/// there, so the obvious alternative silently produces a VACUOUS test.
-///
-/// Callers should still assert the write failed after calling this (as the data-store tests
-/// do), so the test breaks loudly rather than passing for the wrong reason if `write_atomic`
-/// ever changes shape.
 pub fn block_store_file<R: tauri::Runtime>(app: &AppHandle<R>, name: &str) -> PathBuf {
     let p = app.path().app_data_dir().expect("app data dir").join(name);
     if p.is_file() {
@@ -109,7 +54,6 @@ pub fn block_store_file<R: tauri::Runtime>(app: &AppHandle<R>, name: &str) -> Pa
     p
 }
 
-/// Undo [`block_store_file`]: remove the blocking directory so the real file can land again.
 pub fn unblock_store_file(p: &std::path::Path) {
     std::fs::remove_dir_all(p).expect("remove the blocking directory");
 }
@@ -127,12 +71,6 @@ fn fresh_tmp() -> PathBuf {
     d
 }
 
-/// Every `app_*_dir()` pointed at `tmp`, through Tauri's own `app > appDirectoriesOverride`
-/// config, so the redirection holds on EVERY OS rather than only where XDG is read.
-///
-/// Config, data, local data and cache are all `tmp` itself (not `Root(tmp)`, which would move
-/// the cache to `tmp/caches`): that is the exact layout the XDG redirection produced on Linux,
-/// so a test written against it reads the same paths on every host.
 pub fn test_dirs_override(tmp: &std::path::Path) -> tauri::utils::config::AppDirectoriesOverride {
     use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
     AppDirectoriesOverride::Directories(AppDirectoryOverrides {
@@ -144,29 +82,6 @@ pub fn test_dirs_override(tmp: &std::path::Path) -> tauri::utils::config::AppDir
     })
 }
 
-/// Run `f` with a mock `AppHandle` whose data/cache/config dirs are a fresh temp dir
-/// and whose managed state matches what the dispatchers expect. Serialized + cleaned.
-///
-/// ## Managed state registered (mirrors lib.rs builder + setup, in the same order):
-/// - `view::ContentInset`
-/// - `update::UpdateState`
-/// - `adblock::AdblockState`
-/// - `safety::SafetyState`
-/// - `sync::SyncState`
-/// - `redirect_guard::PendingNavs`
-/// - `redirect_guard::NavActions`
-/// - `redirect_guard::Chains`
-/// - `redirect_guard::RedirectBudget`
-/// - `zoom::ZoomStore`
-/// - `vault::VaultState`
-/// - `farble::FarbleState`
-/// - `proxy::ProxyState`
-/// - `settings::SettingsCache`
-/// - `history::HistoryStore`
-/// - `downloads::DownloadsStore`
-/// - `tabs::Tabs` (from a fresh single-tab Registry with `"about:blank"` as home)
-///
-/// Note: `tabs::Tabs` wraps a `tab_registry::Registry` with an "about:blank" home URL.
 pub fn with_tmp_app<T>(f: impl FnOnce(&AppHandle<MockRuntime>) -> T) -> T {
     let _guard = lock();
     ensure_crypto_provider();
@@ -215,9 +130,6 @@ pub fn with_tmp_app<T>(f: impl FnOnce(&AppHandle<MockRuntime>) -> T) -> T {
     out
 }
 
-/// Deletes a `with_tmp_app` directory on drop — but only once no `install_adblock` thread is
-/// still running: those threads are detached, and one finishing after the delete re-created
-/// `<tmp>/content-filters`, leaking a directory per ad-block test, every run (audit 7.8).
 struct TmpCleanup(PathBuf);
 impl Drop for TmpCleanup {
     fn drop(&mut self) {
@@ -232,16 +144,6 @@ static BULK_GATE: std::sync::Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 > = std::sync::Mutex::new(None);
 
-/// Park the next background bulk-data worker, and hand back the two ends of the gate.
-///
-/// Hands back the TEST's two ends: `(parked, resume)`.
-///
-/// Recv on `parked` to learn that the worker has reached the gate — it is a zero-capacity
-/// channel, so the worker's park is itself the signal and there is no window in which the
-/// worker could have finished the work first. Send on `resume` to let the worker continue.
-/// The pair handed to the worker is the OTHER two ends (`reached` sender, `release`
-/// receiver); returning the wrong pair here would make this API unusable, so the directions
-/// are spelled out rather than implied.
 #[cfg(test)]
 pub fn set_bulk_gate() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = std::sync::mpsc::channel();
@@ -251,7 +153,6 @@ pub fn set_bulk_gate() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sende
     (reached_rx, release_tx)
 }
 
-/// Called by the bulk-data worker before it starts. Parks on the installed gate, if any.
 #[cfg(test)]
 pub fn bulk_gate_tick() {
     let gate = BULK_GATE.lock().expect("bulk gate mutex").take();
@@ -265,15 +166,11 @@ thread_local! {
     static IMPORT_HOOK: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
 }
 
-/// Register `f` to run after each store write inside `data.import`. Replaces any previous
-/// hook. The returned guard clears the hook when dropped, so a panicking test cannot leave a
-/// stale closure installed for the next one on this thread.
 pub fn set_import_hook(f: impl Fn() + 'static) -> ImportHookGuard {
     IMPORT_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     ImportHookGuard
 }
 
-/// Clears the hook on drop — see [`set_import_hook`].
 pub struct ImportHookGuard;
 
 impl Drop for ImportHookGuard {
@@ -282,9 +179,6 @@ impl Drop for ImportHookGuard {
     }
 }
 
-/// Run the registered hook, if any. Thread-local, so the hook needs no `Send`/`'static`
-/// AppHandle dance — and `with_tmp_app` serialises every AppHandle test on one lock, so the
-/// import that triggers the tick and the test that installed the hook are the same thread.
 pub fn import_tick() {
     IMPORT_HOOK.with(|h| {
         if let Some(f) = h.borrow().as_ref() {
@@ -293,16 +187,6 @@ pub fn import_tick() {
     });
 }
 
-/// Read one of the Android sources in `gen/android` as text, for the drift pins the
-/// crate keeps on the Kotlin half.
-///
-/// There is NO Kotlin test source set in this project, so a `.kt` change is
-/// compile-verified (by the Gradle build) and nothing else. A Rust test that reads the
-/// Kotlin SOURCE and asserts on it is therefore the only thing that can catch a future
-/// Kotlin edit silently reverting a fix the Rust suite already proves. These helpers
-/// live here, not in one module's test block, because that is a crate-wide concern:
-/// `nav` pins the navigation policy and `permissions` pins the permission prompt, and
-/// neither should own a private copy of the brace-counting loop.
 pub fn kotlin_source(file: &str) -> String {
     let path = format!(
         "{}/gen/android/app/src/main/java/com/aegis/browser/{file}",
@@ -311,13 +195,6 @@ pub fn kotlin_source(file: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
 }
 
-/// The body of the Kotlin `fun` whose declaration starts with `signature`, sliced from
-/// its opening brace to the MATCHING closing one and stripped of comment lines.
-///
-/// Brace counting rather than a byte or line range, so inserting a line inside the
-/// function cannot silently narrow what a pin looks at. Comment stripping because the
-/// Kotlin comments this repo writes QUOTE the code they replaced, so a negative assert
-/// against raw text matches the documentation of a bug instead of the bug.
 pub fn kotlin_fn_body(src: &str, signature: &str) -> String {
     let start = src
         .find(signature)
@@ -349,18 +226,6 @@ pub fn kotlin_fn_body(src: &str, signature: &str) -> String {
         .join("\n")
 }
 
-/// `src` narrowed to PRODUCTION Rust: everything before its `#[cfg(test)] mod tests`
-/// block, with every `//` comment line dropped.
-///
-/// A source-text pin must not read the file that CONTAINS it. `include_str!("nav.rs")`
-/// written inside `nav.rs` also returns the test doing the including, so a whole-file
-/// `src.contains("...")` is satisfied by the pin's own literal: `nav.rs`'s tab-title pin
-/// passed with the `on_document_title_changed` hook deleted outright, because the two
-/// strings it looks for are themselves lines of `nav.rs`. That was a probe, not a
-/// reading — neutralise the hook, watch the test stay GREEN, re-point it here, watch it
-/// go RED. Comment lines go for the reason `kotlin_fn_body` drops them: this repo's
-/// comments QUOTE the code they replaced, so even production text can carry a hook that
-/// no longer exists.
 pub fn rust_production_source(src: &str) -> String {
     let (head, _) = src
         .split_once("\n#[cfg(test)]\nmod tests {")
@@ -373,19 +238,6 @@ pub fn rust_production_source(src: &str) -> String {
         .join("\n")
 }
 
-/// The whole of a Kotlin source with every comment line dropped: both `// …` lines and the
-/// `* …` body lines of a `/** … */` KDoc block (the first line of such a block, `/** …`, is
-/// not one, so a pin looking for a KDoc-only token is matched by the block's own first line —
-/// deliberate, because a KDoc that names a function the file no longer has is itself worth
-/// seeing).
-///
-/// `kotlin_fn_body` already strips `//` lines, but a pin that must hold over a FILE ("this
-/// process-global gate is written in exactly one place") has no function to slice, and a raw
-/// `src.matches("setAcceptCookie(").count()` would be satisfied by this repo's own habit of
-/// quoting the code it replaced inside a comment — here, in the KDoc that documents the gate.
-/// The stripping is deliberately only these two line forms: `/* … */` blocks, block comments
-/// ending a line, and a trailing `//` are not used by the Kotlin sources in this repo, and
-/// guessing at more general parsing would be untested.
 pub fn kotlin_production_source(src: &str) -> String {
     src.lines()
         .filter(|l| {
@@ -398,9 +250,6 @@ pub fn kotlin_production_source(src: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Audit 7.8: a test that toggles ad-blocking starts `install_adblock`'s DETACHED thread,
-    /// which used to outlive `with_tmp_app` and re-create `<tmp>/content-filters` after the
-    /// teardown deleted `<tmp>` — one leaked directory per such test, every run.
     #[cfg(target_os = "linux")]
     #[test]
     fn with_tmp_app_leaves_no_directory_behind_after_an_adblock_install() {
@@ -409,7 +258,6 @@ mod tests {
             crate::install_adblock(app.clone());
             app.path().app_cache_dir().unwrap()
         });
-        // Let any straggler finish, THEN look: the leak appeared after teardown.
         crate::wait_for_adblock_installs();
         assert!(
             !cache.exists(),
@@ -421,10 +269,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The contract, on a synthetic source: the test module is cut away, `//` comment
-    /// lines are dropped, and a source with no test module PANICS instead of silently
-    /// passing the whole file through. That panic is the point, not a nicety: the
-    /// whole-file behaviour is the vacuity this helper exists to prevent.
     #[test]
     fn production_source_cuts_the_test_module_and_its_comments() {
         let src = concat!(
@@ -453,10 +297,6 @@ mod tests {
         rust_production_source("fn emit() {}\n");
     }
 
-    /// Every directory a store or a download can resolve must be under the OS temp dir, on
-    /// EVERY host. This held on Linux alone while the isolation was XDG env vars: on Windows
-    /// `app_data_dir()` was the real `%APPDATA%` root and ~115 store tests failed there with
-    /// "Access is denied" after littering it.
     #[test]
     fn every_app_dir_is_under_the_temp_dir_on_every_os() {
         with_tmp_app(|app| {
@@ -510,8 +350,6 @@ mod tests {
         });
     }
 
-    /// jsonstore round-trip: save then load must return the same value, and the file
-    /// must land UNDER the temp dir (not the user profile).
     #[test]
     fn jsonstore_roundtrip_stays_under_tmp() {
         with_tmp_app(|app| {
@@ -521,7 +359,6 @@ mod tests {
             let loaded = crate::jsonstore::load(app, "smoke");
             assert_eq!(loaded, items, "loaded value must match what was saved");
 
-            // The file must be under the temp dir, not the user profile.
             let data_dir = app.path().app_data_dir().expect("data dir resolves");
             let store_path = data_dir.join("smoke.json");
             assert!(

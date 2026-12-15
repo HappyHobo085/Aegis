@@ -1,9 +1,3 @@
-// src/hooks/useSafety.test.tsx
-//
-// The malware-interstitial hook. Two things matter: the `active` flag must stop a
-// late `getState()` from setting state after unmount, and the unsubscribe must run —
-// a leaked `safety.interstitial` listener would keep a dead component's setState
-// reachable for the life of the app.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SafetyInterstitialPayload } from '../../shared/types';
@@ -34,7 +28,6 @@ const urlOf = (result: { current: { interstitial: SafetyInterstitialPayload | nu
   result.current.interstitial?.url;
 
 beforeEach(() => {
-  // mockReset (not clearAllMocks) so an unconsumed "once" value cannot leak forward.
   getState.mockReset().mockResolvedValue(null);
   onInterstitial.mockReset();
   proceed.mockReset().mockResolvedValue(undefined);
@@ -113,8 +106,6 @@ describe('useSafety', () => {
     expect(off).toHaveBeenCalledTimes(1);
   });
 
-  // The `active` flag exists solely for this: a getState that resolves after unmount
-  // must not set state on a dead component.
   it('a getState that resolves after unmount does not setState', async () => {
     let release!: (v: SafetyInterstitialPayload | null) => void;
     getState.mockReturnValue(
@@ -122,8 +113,6 @@ describe('useSafety', () => {
         release = res;
       }),
     );
-    // EXPERIMENT: does React still warn on a post-unmount setState? Spy and find out rather
-    // than assume, because if it does not, a console.error assertion is itself vacuous.
     const errors: unknown[][] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => {
       errors.push(a);

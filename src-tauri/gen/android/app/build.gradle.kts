@@ -24,10 +24,6 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
-    // Real release signing: drop a `keystore.properties` (gitignored) at the android project
-    // root with storeFile/storePassword/keyAlias/keyPassword. Without it a release build
-    // FAILS unless AEGIS_ALLOW_DEBUG_SIGNED_RELEASE=1 (then: debug key, sideload-only) —
-    // see the packaging-task check at the bottom of this file (audit 6.4 / D6).
     val keystorePropsFile = rootProject.file("keystore.properties")
     if (keystorePropsFile.exists()) {
         val props = Properties().apply { keystorePropsFile.inputStream().use { load(it) } }
@@ -58,13 +54,6 @@ android {
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
                     .toList().toTypedArray()
             )
-            // Sign the release APK with the real release keystore when keystore.properties
-            // exists (storeFile/storePassword/keyAlias/keyPassword — see .gitignore). Without
-            // it the debug key is selected here, but packaging a release REFUSES to run on it
-            // unless AEGIS_ALLOW_DEBUG_SIGNED_RELEASE=1 (audit 6.4, owner decision D6): a
-            // debug-signed "release" can never update, or be updated by, any other build, and
-            // it used to be produced silently. The check is in the packaging task (below), not
-            // here, so configuring or building a DEBUG variant never trips it.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -80,9 +69,6 @@ rust {
     rootDirRel = "../../../"
 }
 
-// D6 / audit 6.4: refuse to PACKAGE a release APK/AAB on the debug key unless explicitly
-// opted out. Lazy (doFirst on the release packaging tasks) so debug builds, IDE sync and
-// `tauri android dev` are unaffected; only `package*Release` / `bundle*Release` run it.
 val releaseSignedWithRealKey = rootProject.file("keystore.properties").exists()
 tasks.configureEach {
     val isReleasePackaging = name.endsWith("Release") &&

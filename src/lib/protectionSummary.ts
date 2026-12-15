@@ -11,18 +11,6 @@ export interface ProtectionSummary {
   privateMode: boolean;
   httpsOnly: boolean;
   webrtcPolicy: Settings['webrtcPolicy'];
-  /**
-   * The browsed host is on the per-site WebRTC exemption list, so NO WebRTC
-   * IP-leak shim is injected for it and the native backstops are skipped.
-   *
-   * Without this field the badge reported the page's *policy* and nothing about
-   * whether that policy actually applied, so an exempt host was shown as
-   * "WebRTC IP protection: Public only" in green while a page could read the
-   * machine's real local IPs. Wave 7 split the exemption out of the ad-block
-   * allowlist precisely so it stops travelling; the badge has to know about it
-   * too, or the one place the user looks for "am I protected?" is the one place
-   * that lies.
-   */
   webrtcExempt: boolean;
   fingerprintLevel: FingerprintState['level'];
   fingerprintAllowed: boolean;

@@ -1,4 +1,3 @@
-// src/components/ProxySettingsTab.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -47,13 +46,10 @@ describe('ProxySettingsTab', () => {
   it('Turn off does NOT persist unsaved host/port drafts (uses applied state)', async () => {
     const setConfig = vi.fn().mockResolvedValue(offState);
     render(<ProxySettingsTab state={onState} setConfig={setConfig} test={vi.fn()} />);
-    // User edits the host but never clicks Apply, then clicks Turn off.
     const hostField = screen.getByRole('textbox', { name: /proxy host/i });
     await userEvent.clear(hostField);
     await userEvent.type(hostField, '10.0.0.1');
     await userEvent.click(screen.getByRole('button', { name: /turn off/i }));
-    // The unsaved draft (10.0.0.1) must NOT be committed — turning off keeps the
-    // last-applied host (127.0.0.1) and only flips the mode.
     expect(setConfig).toHaveBeenCalledWith(
       expect.objectContaining({ mode: 'off', host: '127.0.0.1' }),
     );
@@ -133,10 +129,8 @@ describe('ProxySettingsTab', () => {
     const { container } = render(
       <ProxySettingsTab state={offState} setConfig={vi.fn()} test={vi.fn()} />,
     );
-    // The tab title and labels must not call it a VPN
     const heading = container.querySelector('h3');
     expect(heading?.textContent?.toLowerCase()).not.toContain('vpn');
-    // No aria-label should say VPN
     const vpnLabels = container.querySelectorAll('[aria-label*="VPN"],[aria-label*="vpn"]');
     expect(vpnLabels).toHaveLength(0);
   });
@@ -171,7 +165,6 @@ describe('ProxySettingsTab', () => {
     await userEvent.clear(hostField);
     await userEvent.type(hostField, '10.0.0.1');
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
-    // Parent re-renders with the applied state matching the new host → hint gone.
     rerender(
       <ProxySettingsTab
         state={{ ...onState, host: '10.0.0.1', uri: 'http://10.0.0.1:8080' }}

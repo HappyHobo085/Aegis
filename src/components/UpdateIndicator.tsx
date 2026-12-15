@@ -3,7 +3,6 @@ import type { UpdateState } from '../../shared/types';
 
 export interface UpdateIndicatorProps {
   state: UpdateState;
-  /** Quit and install the downloaded update. */
   onRestart(): void;
 }
 

@@ -1,4 +1,3 @@
-// src/hooks/useTabTitleSync.test.ts
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import type { NavState } from '../../shared/types';
@@ -46,7 +45,6 @@ describe('useTabTitleSync', () => {
     renderHook(() => useTabTitleSync());
     emit?.(state({ viewId: 3, title: 'Inbox (4) — Example' }));
 
-    // The tab that renamed itself, not the active one: the strip shows every tab.
     expect(setTitle).toHaveBeenCalledWith(3, 'Inbox (4) — Example');
   });
 
@@ -56,8 +54,6 @@ describe('useTabTitleSync', () => {
     emit?.(state({ viewId: 3, title: 'Inbox' }));
     emit?.(state({ viewId: 3, title: 'Inbox' }));
 
-    // nav.state also fires on progress and at page load, so an unchanged title is
-    // the common case; each one would otherwise be a write plus an emit_and_persist.
     expect(setTitle).toHaveBeenCalledTimes(1);
   });
 
@@ -74,7 +70,6 @@ describe('useTabTitleSync', () => {
     renderHook(() => useTabTitleSync());
     emit?.(state({ viewId: 1, title: 'One' }));
     emit?.(state({ viewId: 2, title: 'Two' }));
-    // Tab 1 repeating its own title must not be suppressed by tab 2's value.
     emit?.(state({ viewId: 1, title: 'One' }));
     emit?.(state({ viewId: 2, title: 'Two' }));
 
@@ -90,8 +85,6 @@ describe('useTabTitleSync', () => {
     emit?.(state({ viewId: 3, title: '' }));
     emit?.(state({ viewId: 3, title: '   ' }));
 
-    // A page mid-load reports no title; clearing it would make the strip fall
-    // back to the URL, which is a worse answer than the last good title.
     expect(setTitle).toHaveBeenCalledTimes(1);
   });
 
@@ -108,8 +101,6 @@ describe('useTabTitleSync', () => {
     unmount();
     expect(un).toHaveBeenCalledTimes(1);
 
-    // Re-mounting starts from empty, so a page still reporting the same title
-    // after a remount is re-sent rather than silently suppressed forever.
     renderHook(() => useTabTitleSync());
     emit?.(state({ viewId: 3, title: 'Inbox' }));
     expect(setTitle).toHaveBeenCalledTimes(2);

@@ -1,4 +1,3 @@
-// src/components/ConfirmDialog.test.tsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { render, screen, act } from '@testing-library/react';
@@ -12,7 +11,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Ensure handler is cleaned up after each test
   registerConfirmHandler(null);
 });
 
@@ -75,7 +73,6 @@ describe('ConfirmDialog', () => {
     render(<ConfirmDialog />);
     act(() => void confirm('Focus me safely?'));
     await screen.findByRole('dialog');
-    // Cancel (the safe choice) should have focus on open so a stray Enter can't fire OK.
     expect(screen.getByRole('button', { name: /^cancel$/i })).toHaveFocus();
   });
 
@@ -85,7 +82,6 @@ describe('ConfirmDialog', () => {
     await screen.findByRole('dialog');
     const okBtn = screen.getByRole('button', { name: /^ok$/i });
     const cancelBtn = screen.getByRole('button', { name: /^cancel$/i });
-    // Cancel (last focusable) has focus on open; Tab wraps back to OK (first).
     expect(cancelBtn).toHaveFocus();
     await userEvent.tab();
     expect(okBtn).toHaveFocus();
@@ -110,7 +106,6 @@ describe('ConfirmDialog', () => {
     render(<ConfirmDialog />);
     act(() => void confirm('Inside click?'));
     const dialog = await screen.findByRole('dialog');
-    // Click the message text inside the card — should stay open.
     await userEvent.click(screen.getByText('Inside click?'));
     expect(dialog).toBeInTheDocument();
   });
@@ -124,18 +119,13 @@ describe('ConfirmDialog', () => {
       });
     });
     await screen.findByRole('dialog');
-    // Fire Escape — dialog should close and promise resolves
     await userEvent.keyboard('{Escape}');
     expect(calls).toHaveLength(1);
     expect(calls[0]).toBe(false);
-    // Dialog is now gone; no second resolution should happen
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(calls).toHaveLength(1);
   });
 
-  // Regression: under React StrictMode (dev), state updaters are double-invoked to
-  // surface impurity. The resolve/close updater must be PURE (no side effects that
-  // change its return across invocations), or the dialog fails to close in dev.
   it('clicking OK closes the dialog under StrictMode (dev double-invoke)', async () => {
     render(
       <StrictMode>
@@ -181,9 +171,6 @@ describe('ConfirmDialog', () => {
   });
 
   it('destructive: the OK button gets the danger class when the handler is flagged', async () => {
-    // The public confirm(message) wrapper forwards only the message, but ConfirmDialog
-    // registers a handler that also accepts a `destructive` flag. Capture that handler
-    // and drive it directly with destructive=true to exercise the danger-styling path.
     let captured: ((m: string, d?: boolean) => Promise<boolean>) | null = null;
     const spy = vi.spyOn(toastLib, 'registerConfirmHandler').mockImplementation((h) => {
       captured = h as unknown as (m: string, d?: boolean) => Promise<boolean>;
@@ -202,7 +189,6 @@ describe('ConfirmDialog', () => {
     act(() => void confirm('Accessible message'));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    // aria-describedby should point at an element containing the message
     const describedById = dialog.getAttribute('aria-describedby');
     expect(describedById).toBeTruthy();
     const msgEl = document.getElementById(describedById!);

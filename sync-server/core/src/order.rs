@@ -1,31 +1,8 @@
-//! Byte encodings of the HLC order, and the mesh service's cross-uuid tie-break.
-//!
-//! The native server keeps records in a map and orders them with [`hlc_key`] at read time. A
-//! store that orders by KEY BYTES (the mesh service's `set-ordered`) needs the same order as a
-//! byte string, which is [`order_bytes`]. The native server's own tie-break (a reserved counter,
-//! see [`canonicalize_body`]) needs to see every stored record in a namespace at once; the mesh
-//! has no such moment, so it uses [`tie_ord`] instead, which depends on the record alone.
-//!
-//! [`canonicalize_body`]: crate::canon::canonicalize_body
 use serde_json::{json, Value};
 
 use crate::canon::content_digest;
 use crate::wire::{hlc_key, WireRecord, MAX_HLC_NODE_LEN};
 
-/// `hlc` as bytes whose lexicographic order is exactly the [`hlc_key`] order:
-/// `wall_ms` as a big-endian `i64` with the sign bit flipped (`(wall as u64) ^ (1 << 63)`, so
-/// negative walls sort below positive ones), then `counter` as a big-endian `u64`, then the
-/// `node` UTF-8 bytes. The first two parts are fixed-width, so the variable-length `node` is
-/// only ever compared against another `node`, and byte order on UTF-8 is `str` order.
-///
-/// Missing or mistyped fields read as `hlc_key` reads them (`0`, `0`, `""`).
-///
-/// **Compare encoded values WHOLE.** The encoding is not prefix-free: the `node` bytes run to the
-/// end with no length or terminator, so one value is a byte prefix of another whenever the first
-/// two parts match and one `node` is a prefix of the other (`"a"` and `"ab"`). That is still the
-/// correct order (`"a" < "ab"`), but only for a comparison of the complete byte strings. Do not
-/// append anything after it inside one key and expect the order to survive, and do not use a
-/// prefix scan over it as an equality test on `hlc`.
 pub fn order_bytes(hlc: &Value) -> Vec<u8> {
     let (wall, counter, node) = hlc_key(hlc);
     let mut out = Vec::with_capacity(16 + node.len());
@@ -35,29 +12,10 @@ pub fn order_bytes(hlc: &Value) -> Vec<u8> {
     out
 }
 
-/// The mesh service's ordering stamp for a record whose `hlc` (wall, counter AND node) is
-/// identical to another live record's in the same `(account, ns)` under a different uuid. The
-/// CALLER decides whether such a tie exists; this only computes the stamp.
-///
-/// `{ wall_ms, counter, node: node + "~" + first 8 hex of content_digest([uuid]) }`, with `node`
-/// truncated (at a char boundary) so the result is at most [`MAX_HLC_NODE_LEN`] bytes.
-///
-/// - `(wall_ms, counter)` are the record's own, so it keeps its place against every record with
-///   a different `(wall_ms, counter)`.
-/// - It is a function of `(hlc, uuid)` only, so every replica computes the same value without
-///   coordinating, and two tied records get different nodes (up to a 32-bit digest collision).
-/// - It is a well-formed HLC with all three fields present, which is what the client's
-///   `sync_envelope::ord_is_adoptable` requires (it deserializes into `Hlc { wall_ms: i64,
-///   counter: u32, node: String }` and checks `wall_ms` against its skew window). `counter` and
-///   `wall_ms` are copied from an `hlc` the push path already bounded (`u32`, future skew).
-///
-/// `hlc` itself is never touched: it is AEAD-bound (see [`WireRecord`]). The native server does
-/// not use this; it keeps its counter-bump rule.
 pub fn tie_ord(rec: &WireRecord) -> Value {
     let (wall, counter, node) = hlc_key(&rec.hlc);
     let digest = content_digest(&[&rec.uuid]);
     let suffix = &digest[..8];
-    // "~" plus 8 hex digits: 9 bytes of suffix.
     let mut keep = node.len().min(MAX_HLC_NODE_LEN - 1 - suffix.len());
     while !node.is_char_boundary(keep) {
         keep -= 1;
@@ -75,8 +33,6 @@ mod tests {
     use crate::wire::{hlc_key, hlc_well_formed, WireRecord, MAX_HLC_NODE_LEN};
     use serde_json::{json, Value};
 
-    /// xorshift64*: a tiny deterministic generator, so the property test needs no new crate and
-    /// fails reproducibly.
     struct Gen(u64);
     impl Gen {
         fn next(&mut self) -> u64 {
@@ -108,8 +64,6 @@ mod tests {
             } else {
                 self.next() % 4
             };
-            // Short nodes over a tiny alphabet, so equal nodes, prefixes and multi-byte chars all
-            // occur often.
             let len = (self.next() % 4) as usize;
             let node: String = (0..len)
                 .map(|_| ['a', 'b', '~', '\u{e9}'][(self.next() % 4) as usize])
@@ -122,7 +76,6 @@ mod tests {
     fn order_bytes_matches_hlc_key() {
         let mut g = Gen(0x9e37_79b9_7f4a_7c15);
         let mut pool: Vec<Value> = (0..400).map(|_| g.hlc()).collect();
-        // Missing fields read as 0 / "" in `hlc_key`; the bytes must agree on those too.
         pool.push(json!({}));
         pool.push(json!({ "wall_ms": -1 }));
         for a in &pool {
@@ -167,7 +120,6 @@ mod tests {
         assert!(node["abcd~".len()..]
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
-        // The suffix is the first 8 hex of `content_digest([uuid])`.
         assert_eq!(
             &node["abcd~".len()..],
             &crate::canon::content_digest(&["u1"])[..8]
@@ -180,7 +132,6 @@ mod tests {
         for _ in 0..16 {
             assert_eq!(tie_ord(&tied("same-uuid", "n1")), a);
         }
-        // Only (hlc, uuid) matter: the payload is not an input.
         let mut other = tied("same-uuid", "n1");
         other.ct = "ffff".into();
         other.nonce = "00".into();
@@ -212,19 +163,12 @@ mod tests {
             assert!(out.ends_with(&suffix), "{out}");
             assert!(node.starts_with(&out[..out.len() - suffix.len()]));
         }
-        // A node that fits is not truncated.
         let ord = tie_ord(&tied("u", &"n".repeat(55)));
         assert_eq!(ord["node"].as_str().unwrap().len(), MAX_HLC_NODE_LEN);
         let ord = tie_ord(&tied("u", "short"));
         assert_eq!(ord["node"].as_str().unwrap(), format!("short{suffix}"));
     }
 
-    /// The client adopts `ord` only if `sync_envelope::ord_is_adoptable` accepts it: it must
-    /// deserialize into `Hlc { wall_ms: i64, counter: u32, node: String }` (all three fields
-    /// REQUIRED, `counter` within `u32`) and `wall_ms` must be within `MAX_REMOTE_SKEW_MS` (60 s)
-    /// of the client's clock. The rule copies `wall_ms` and `counter` from the record's own
-    /// `hlc`, which the push path already bounded to the same 60 s window and to `u32`, so the
-    /// skew check passes exactly when it would for the record's `hlc`.
     #[test]
     fn ord_tie_rule_is_well_formed() {
         for hlc in [

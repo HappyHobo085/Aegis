@@ -35,7 +35,6 @@ describe('useFingerprint', () => {
   it('refetches when a synced fp-allowlist change is published', async () => {
     const { result } = renderHook(() => useFingerprint());
     await waitFor(() => expect(result.current.state.allowlistedHosts).toEqual(['a.com']));
-    // A peer-merged change arrives for the fp-allowlist namespace.
     getState.mockResolvedValue({
       level: 'standard',
       allowlistedHosts: ['a.com', 'synced.com'],

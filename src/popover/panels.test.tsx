@@ -5,8 +5,6 @@ import { ShieldPanel } from './ShieldPanel';
 import { ZoomPanel } from './ZoomPanel';
 import type { PopoverSurfacePayload } from '../../shared/types';
 
-// Typed with its argument so `mock.calls[0][0]` is the reported pick rather than a tuple of
-// length 0 — the mock models the real signature of `surfaceApi.picked`.
 const picked = vi.hoisted(() => vi.fn(async (_pick: unknown) => {}));
 vi.mock('../lib/surfaceApi', () => ({ picked }));
 
@@ -46,9 +44,6 @@ describe('SitePanel', () => {
     expect(screen.getByText('No web origin')).toBeTruthy();
   });
 
-  // The third button is the easy one to forget, and it is the only one with no `disabled`
-  // state — so a payload that omits `privacy-settings` from its allowlist leaves a button
-  // that does nothing when pressed.
   it('reports each action by NAME, never the origin it would act on', async () => {
     render(<SitePanel shown={shown(SITE)} />);
     screen.getByRole('button', { name: /Clear remembered data/ }).click();
@@ -114,9 +109,6 @@ describe('ZoomPanel', () => {
   });
 
   it('clamps an absurd factor through clampZoom rather than printing it', () => {
-    // `clampZoom` owns the ladder's bounds (ZOOM_MAX = 3), and `formatZoom` applies it. The
-    // panel deliberately has NO clamp of its own — two bounds is how the two documents end up
-    // rendering different levels for the same factor.
     render(<ZoomPanel shown={zoom(1e9)} />);
     expect(screen.getByText('300%')).toBeTruthy();
   });
@@ -149,8 +141,6 @@ describe('ShieldPanel', () => {
           host: 'example.com',
           allowlisted: false,
           canUnallowHere: true,
-          // Every field `protectionRows` reads. It previously listed only four and the panel
-          // accepted it; the validator now requires all eight, which is what caught it.
           protection: {
             privateMode: false,
             httpsOnly: true,
@@ -166,8 +156,6 @@ describe('ShieldPanel', () => {
     );
     expect(screen.getByText('Ads caught here: 7')).toBeTruthy();
     expect(screen.getByText('Ads caught this session: 12')).toBeTruthy();
-    // `protectionRows` is imported, not re-implemented — so the surface and the chrome cannot
-    // disagree about which badges exist.
     expect(screen.getByText('HTTPS upgrades')).toBeTruthy();
   });
 
@@ -209,7 +197,6 @@ describe('ShieldPanel', () => {
         /already allowed on www.example.com because example.com is in the allowlist/,
       ),
     ).toBeTruthy();
-    // …and the control is disabled, because the request cannot be expressed through it.
     expect(screen.getByRole('checkbox', { name: /Allow ads on www.example.com/ })).toBeDisabled();
   });
 
@@ -250,9 +237,6 @@ describe('ShieldPanel — the protection summary is checked field by field', () 
     expect(screen.getByText('HTTPS upgrades')).toBeTruthy();
   });
 
-  // THE defect: `{}` is an object, so the old `typeof === 'object'` guard let it through and
-  // `protectionRows` rendered rows from `undefined` fields — badges claiming protection the
-  // page does not have. These are the rows a user reads to decide whether they are protected.
   it('drops the protection rows when a flag is missing, rather than rendering a wrong one', () => {
     for (const bad of [
       {},
@@ -267,7 +251,6 @@ describe('ShieldPanel — the protection summary is checked field by field', () 
         screen.queryByText('HTTPS upgrades'),
         `${JSON.stringify(bad)} must render no protection rows`,
       ).toBeNull();
-      // The REST of the panel still renders — degradation is "no rows", never "no popover".
       expect(container.textContent).toContain('Ads caught here');
       unmount();
     }

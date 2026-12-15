@@ -1,38 +1,7 @@
-// Logic for the coverage ratchet, no process.exit — see `coverage-ratchet.mjs` for the
-// CLI wrapper. Same split as `auditCheck.mjs` / `check-npm-audit.mjs`, so this is
-// unit-testable without spawning anything. Pure except for two tiny, null-on-failure
-// readers at the bottom (`gitShowText`, `readTextOrNull`): they live here rather than in the
-// CLIs because the CLIs are spawned by their tests, so v8 scores every line there 0%.
-//
-// The gate is a RATCHET, not a threshold. It enforces three things:
-//   1. current >= baseline          (coverage may not fall)
-//   2. baseline not lowered vs the commit being tested (you may not relax the
-//      bar to hide a fall)
-//   3. no metric file silently added/excluded (the file list is itself compared)
-//      — and no `coverage.exclude` / Rust `EXCLUSIONS` entry added since the base
-//      ref (`newExclusionFailure`, audit 6.9)
-//
-// (3) matters as much as (1): a one-line `coverage.exclude` addition would
-// otherwise raise every percentage and sail through the gate.
-
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-/** The four metrics we gate on.
- *
- * `branchesTrue` is deliberately absent: it is a v8-provider artefact with
- * `total: 0` / `pct: 100`, so comparing it is comparing nothing. */
 export const METRICS = ['lines', 'statements', 'functions', 'branches'];
 
-/**
- * Compare two coverage records for one metric using exact integer arithmetic
- * (`a.covered * b.total < b.covered * a.total` means `a` covers proportionally
- * less than `b`).
- *
- * Integer cross-multiplication rather than float `pct` comparison on purpose:
- * the JSON carries exact counts, and two runs of an unchanged tree can land on
- * values that differ in the last float digit. A float compare would fail the
- * build on a rounding artefact.
- */
 export function coversLess(a, b) {
   if (!a || !b) return true;
   if (a.total === 0 && b.total === 0) return false;
@@ -41,25 +10,12 @@ export function coversLess(a, b) {
   return a.covered * b.total < b.covered * a.total;
 }
 
-/**
- * `undefined` for total 0 so a metric with nothing to measure is not gated.
- *
- * Truncates rather than rounds, because that is what istanbul does — and a
- * baseline that printed `75.23` next to the report's own `75.22` would be a
- * number nobody could reconcile. Gate decisions never use this: they use the
- * exact integer comparison in `coversLess`.
- */
 export function pctOf(record) {
   if (!record || record.total === 0) return undefined;
   if (typeof record.pct === 'number') return record.pct;
   return Number(((record.covered / record.total) * 100).toFixed(2));
 }
 
-/**
- * Turn a `coverage-summary.json` (istanbul shape: `{ total, 'src/a.ts': … }`)
- * into the committed baseline shape. Absolute paths from the v8 provider are
- * rewritten to repo-relative so the file is stable across machines and checkouts.
- */
 export function buildBaseline(summary, { repoRoot = '', vitestVersion = null } = {}) {
   if (!summary || typeof summary !== 'object') {
     throw new TypeError('buildBaseline: summary must be an object');
@@ -72,8 +28,6 @@ export function buildBaseline(summary, { repoRoot = '', vitestVersion = null } =
   for (const [key, rec] of Object.entries(summary)) {
     if (key === 'total' || !rec) continue;
     let rel = key;
-    // Windows reports `D:\repo\src\x.ts`: strip either separator and key by `/`, so a
-    // baseline written on one OS is read correctly on another.
     if (repoRoot && rel.startsWith(repoRoot)) {
       rel = rel
         .slice(repoRoot.length)
@@ -102,11 +56,6 @@ export function buildBaseline(summary, { repoRoot = '', vitestVersion = null } =
   };
 }
 
-/**
- * Compare a freshly measured summary against the committed baseline.
- * Returns `{ regressions, improvements, newFiles, removedFiles }`, all arrays of
- * human-readable strings, so the caller can print them verbatim.
- */
 export function compareToBaseline(baseline, current) {
   const regressions = [];
   const improvements = [];
@@ -135,8 +84,6 @@ export function compareToBaseline(baseline, current) {
     }
   }
 
-  // The file list is gated too, so a new `coverage.exclude` entry cannot be used
-  // to make the numbers look better.
   const baseFiles = Object.keys(baseline?.files ?? {});
   const curFiles = Object.keys(current?.files ?? {});
   const newFiles = curFiles.filter((f) => !baseFiles.includes(f)).sort();
@@ -152,16 +99,9 @@ export function compareToBaseline(baseline, current) {
   return { regressions, improvements, newFiles, removedFiles };
 }
 
-/**
- * Has the baseline been lowered relative to the committed version at some other
- * commit? `committed` is the baseline as that commit recorded it; `working` is
- * the file on disk. Returns an array of lowered-metric strings (empty when
- * nothing was lowered, and when `committed` is null — the commit that first
- * introduced the baseline has nothing to compare against).
- */
 export function detectBaselineLowering(committed, working) {
   const lowered = [];
-  if (!committed) return lowered; // first commit that introduces a baseline
+  if (!committed) return lowered;
   for (const m of METRICS) {
     const c = committed?.total?.[m];
     const w = working?.total?.[m];
@@ -176,34 +116,6 @@ export function detectBaselineLowering(committed, working) {
   return lowered;
 }
 
-/**
- * Which commit's copy of the baseline is the "committed" one that the lowering
- * check compares the file on disk against?
- *
- * WHY THIS IS NOT `HEAD`. It used to be, and that made the check unreachable in
- * CI. A CI worktree IS the checked-out commit, so `git show HEAD:…` returned the
- * very file being checked, `detectBaselineLowering` compared it with itself, and
- * `COVERAGE_ALLOW_BASELINE_LOWER=1` — advertised in the root AGENTS.md as a real
- * escape hatch — could never be reached. The base has to be the commit that
- * PRECEDED the one under test, and only the event knows which that is:
- *
- *   1. `AEGIS_BASE_REF`, when the caller knows the base. ci.yml derives it from
- *      the event (`pull_request.base.sha`, else `before`) and exports it; a human
- *      can set it by hand. `check-android-versioncode.mjs` reads the same variable
- *      for the same reason.
- *   2. `null` in CI with nothing set. The caller must then SKIP the comparison
- *      LOUDLY. Falling back to HEAD here would reintroduce the self-comparison
- *      that reports a pass, which is the one outcome that is worse than not
- *      checking: on the weekly `schedule` run there genuinely is no predecessor
- *      (the push run already covered that commit), and a gate that cannot know
- *      its base must say so rather than invent one.
- *   3. `HEAD` outside CI, which is correct there: the file on disk is the
- *      uncommitted candidate and HEAD is what it would replace.
- *
- * Pure: it reads the given `env` object, never `process.env` itself, so every
- * branch is reachable from a test. `isCI` is likewise a parameter because the
- * caller — not this module — decides what "in CI" means.
- */
 export function resolveBaselineBaseRef({ env = {}, isCI = false } = {}) {
   const explicit = env.AEGIS_BASE_REF;
   if (explicit) return { ref: explicit, source: 'AEGIS_BASE_REF' };
@@ -211,20 +123,6 @@ export function resolveBaselineBaseRef({ env = {}, isCI = false } = {}) {
   return { ref: 'HEAD', source: 'local-HEAD' };
 }
 
-/**
- * The operator-facing text for a lowering check that could NOT be made.
- *
- * The two reasons are different failures and read differently, because the fix is
- * different: no base ref means the caller (a workflow) did not supply one, while an
- * unreadable ref means the commit is not in this clone — a `fetch-depth: 0`
- * checkout. Either way the gate ends in the same place — no comparison happened —
- * so both end by saying that a pass is not what this was.
- *
- * This lives in the tested module for the reason `rust-coverage-ratchet.mjs` gives
- * for `formatDeltas`: the ratchets are top-level scripts no test imports, so v8
- * scores them 0% and every line of prose added to one dilutes the very ratio it
- * reports. Here it is also the only way the wording is tested at all.
- */
 export function baselineLoweringSkipMessage({ script, base, baselineRel }) {
   const head = `${script}: SKIPPING the "baseline was lowered" check`;
   if (!base || !base.ref) {
@@ -244,19 +142,9 @@ export function baselineLoweringSkipMessage({ script, base, baselineRel }) {
   );
 }
 
-/**
- * The string entries of the `coverage: { … exclude: [ … ] }` array in a vitest config's
- * TEXT (audit 6.9). Text, not an import, because the base-ref copy only exists as
- * `git show` output. Only the array inside the `coverage` block is read — a project-level
- * `test.exclude` is about which SPECS run, not what is measured. Returns null when the
- * block is not found, so a reshaped config is reported rather than read as "no excludes".
- */
 export function extractCoverageExcludes(configText) {
   const cov = String(configText).indexOf('coverage:');
   if (cov < 0) return null;
-  // Line comments go first: an apostrophe in one ("Vitest's defaults") would otherwise be
-  // read as the start of a string. A `//` only starts a comment at line start or after
-  // whitespace/a comma, so a glob such as '**/x' is never cut.
   const text = String(configText)
     .slice(cov)
     .split('\n')
@@ -267,20 +155,12 @@ export function extractCoverageExcludes(configText) {
   return [...m[1].matchAll(/'([^']*)'|"([^"]*)"/g)].map((x) => x[1] ?? x[2]);
 }
 
-/**
- * Exclusion entries present now but not at the base ref (audit 6.9). A file added AND
- * excluded in one commit never enters the report or the baseline, so the "file dropped
- * out of the report" check cannot see it — this one can. `base` null (no base ref, or the
- * file did not exist there) means there is nothing to compare: returns [].
- */
 export function detectNewExclusions(base, current) {
   if (!base || !current) return [];
   const had = new Set(base);
   return current.filter((e) => !had.has(e));
 }
 
-/** `git show <ref>:<rel>` as text, or null when the ref or the file is unavailable there.
- *  `run` is injectable so the null path is testable without a broken repo. */
 export function gitShowText(ref, rel, cwd, run = execFileSync) {
   try {
     return run('git', ['show', `${ref}:${rel}`], {
@@ -293,7 +173,6 @@ export function gitShowText(ref, rel, cwd, run = execFileSync) {
   }
 }
 
-/** A file's text, or null when it does not exist (a fixture repo has no vitest.config.ts). */
 export function readTextOrNull(path) {
   try {
     return readFileSync(path, 'utf8');
@@ -302,16 +181,8 @@ export function readTextOrNull(path) {
   }
 }
 
-/**
- * The ratchet's failure lines for exclusions added since `ref` (audit 6.9), or [] when there
- * is no base to compare against, nothing was added, or COVERAGE_ALLOW_BASELINE_LOWER=1 (the
- * same escape hatch as a lowering). Lives here, not in the ratchet CLIs, because those are
- * spawned by their tests and v8 scores spawned code 0% — every line there dilutes the ratio.
- */
 export function newExclusionFailure({ ref, label, baseText, currentText, extract, env = {} }) {
   if (!ref) return [];
-  // A missing or empty text extracts to null, which `detectNewExclusions` reads as "nothing
-  // to compare" — so absence on either side can never fail the gate by itself.
   const added = detectNewExclusions(
     baseText ? extract(baseText) : null,
     currentText ? extract(currentText) : null,
@@ -326,11 +197,6 @@ export function newExclusionFailure({ ref, label, baseText, currentText, extract
   ];
 }
 
-/**
- * The whole exclusion gate for one list: read `rel` at the base ref and in the working
- * tree under `root`, and return `newExclusionFailure`'s lines. One call per ratchet CLI, so
- * almost nothing of it lives in the unmeasurable (spawned) scripts.
- */
 export function exclusionGate({ ref, root, rel, label, extract, env = {}, run = execFileSync }) {
   return newExclusionFailure({
     ref,

@@ -14,22 +14,12 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.min
 
-/**
- * Native gesture layer over the active content WebView. Tab WebViews are this view's
- * children (MATCH_PARENT; only the active one is visible). Uses the standard
- * watch-then-steal model: onInterceptTouchEvent lets the WebView handle touches until we
- * positively recognize one of our gestures, then steals it (the WebView gets CANCEL).
- *
- * Gestures (added in later tasks): edge-swipe back/forward (a horizontal drag from a thin
- * screen-edge strip) and pull-to-refresh (a downward drag while the page is at the top).
- */
 class GestureContainer(context: Context, private val host: GestureHost) : FrameLayout(context) {
 
   interface GestureHost {
     fun gestureCanGoBack(): Boolean
     fun gestureCanGoForward(): Boolean
     fun gestureAtTop(): Boolean
-    /** The tab the gestures act on — the pull-to-refresh latch is keyed on it. */
     fun gestureActiveTabId(): Int
     fun gestureBack()
     fun gestureForward()
@@ -51,9 +41,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
   private var curY = 0f
   private var refreshing = false
   private var refreshTabId = -1
-  /** The ONE pending hard timeout. Stored so a new refresh (or a release) can remove it: a bare
-   *  `postDelayed` left the previous refresh's timeout armed, and it then cleared a NEWER
-   *  refresh of the same tab early (audit 7.7). Reads `refreshTabId` when it fires. */
   private val refreshTimeout = Runnable { stopRefresh(refreshTabId) }
   private var spin = 0f
 
@@ -74,23 +61,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
     updateGestureExclusion()
   }
 
-  /**
-   * (Re)declare the edge strips we claim from Android's system gestures. No-op below
-   * API 29 (the setter doesn't exist there).
-   *
-   * Two things the naive `Rect(0, 0, e, h)` request got wrong, both of which made the
-   * feature silently dead on exactly the gesture-nav phones it targets:
-   *  - Android IGNORES an over-budget exclusion request instead of clamping it. The cap
-   *    is ~200dp per edge, and a full-height strip on a tall phone is several times that,
-   *    so the whole request was dropped and the system back gesture won every swipe. The
-   *    height is therefore capped at the budget and anchored to the BOTTOM of the
-   *    container (the thumb end).
-   *  - It claimed the right edge unconditionally even though the system back gesture is
-   *    single-edge, and claimed edges the app cannot use. Now each edge is claimed only
-   *    when the active tab can actually go that way, so an edge we would ignore is left
-   *    to the system. The host re-runs this on tab activation and on every nav-state
-   *    change (back/forward availability flips with each navigation).
-   */
   fun updateGestureExclusion() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
     val h = height
@@ -153,9 +123,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
     invalidate()
   }
 
-  /** Latch the spinner on for [tabId]. It is released by that tab's onPageFinished, by a
-   *  tab switch, or by the hard timeout — a load the WebView never reports finishing (an
-   *  aborted navigation, a discarded tab) can no longer wedge every gesture forever. */
   private fun startRefresh(tabId: Int) {
     refreshing = true
     refreshTabId = tabId
@@ -165,15 +132,10 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
     postDelayed(refreshTimeout, REFRESH_TIMEOUT_MS)
   }
 
-  /** Called by the host when tab [tabId] finishes (re)loading — hides the spinner. Only
-   *  clears THIS tab's latch: a background tab finishing must not stop the spinner the
-   *  user is currently watching on the active tab. */
   fun stopRefresh(tabId: Int) {
     if (refreshTabId == tabId) clearRefresh()
   }
 
-  /** Drop the latch outright, whoever owns it — the host calls this on a tab switch (the
-   *  spinner belonged to the tab being left behind, whose onPageFinished may never come). */
   fun cancelRefresh() = clearRefresh()
 
   private fun clearRefresh() {
@@ -232,9 +194,6 @@ class GestureContainer(context: Context, private val host: GestureHost) : FrameL
   }
 
   companion object {
-    /** Hard cap on the pull-to-refresh latch. Generous enough for a slow real page, short
-     *  enough that a never-finishing load costs the user 15s of dead gestures, not a
-     *  wedged session. */
     private const val REFRESH_TIMEOUT_MS = 15_000L
   }
 }

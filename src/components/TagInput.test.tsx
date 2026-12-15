@@ -1,4 +1,3 @@
-// src/components/TagInput.test.tsx
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -50,7 +49,6 @@ describe('TagInput', () => {
     const input = screen.getByRole('textbox', { name: /add tag/i });
     await userEvent.type(input, 'dev');
     expect(p.onChange).not.toHaveBeenCalled();
-    // Blur (e.g. user clicks Save) — the pending tag must not be lost.
     input.blur();
     expect(p.onChange).toHaveBeenCalledWith(['news', 'dev']);
   });

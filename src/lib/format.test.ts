@@ -1,4 +1,3 @@
-// src/lib/format.test.ts
 import { describe, expect, it } from 'vitest';
 import {
   dayBucket,
@@ -13,8 +12,7 @@ const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
-// A fixed local reference point so the assertions can't drift with the wall clock.
-const NOW = new Date(2026, 2, 12, 15, 30, 0).getTime(); // Thu 12 Mar 2026, 15:30 local
+const NOW = new Date(2026, 2, 12, 15, 30, 0).getTime();
 const at = (y: number, m: number, d: number, h = 0, min = 0): number =>
   new Date(y, m, d, h, min, 0, 0).getTime();
 
@@ -55,13 +53,11 @@ describe('formatRelativeTime', () => {
   });
 
   it('uses a weekday inside the last week', () => {
-    // Tue 10 Mar 2026.
     const text = formatRelativeTime(at(2026, 2, 10, 9, 12), NOW);
     expect(text).toMatch(/^Tue, 09:12$/);
   });
 
   it('uses a short date for the same year and adds the year when older', () => {
-    // 15 Jan 2026 — same year as NOW, but more than a week back.
     expect(formatRelativeTime(at(2026, 0, 15, 9, 0), NOW)).not.toMatch(/2026/);
     expect(formatRelativeTime(at(2024, 2, 3, 9, 0), NOW)).toMatch(/2024/);
   });

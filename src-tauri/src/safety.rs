@@ -1,15 +1,9 @@
-//! Malicious-site protection (safety.* IPC). Top-level navigations to known-malware
-//! hosts (bundled URLhaus blocklist) are blocked in the nav gate (nav.rs); the
-//! content area shows a warning and a safety.interstitial event is emitted for the
-//! chrome. Session-only exceptions let the user proceed. A fetched/auto-updated
-//! blocklist + the chrome interstitial overlay (needs the z-swap) are follow-ups.
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime, Url};
 
-/// Parsed malware hosts (bundled URLhaus hostfile), built once.
 fn malware_hosts() -> &'static HashSet<String> {
     static SET: OnceLock<HashSet<String>> = OnceLock::new();
     SET.get_or_init(|| {
@@ -29,13 +23,10 @@ fn malware_hosts() -> &'static HashSet<String> {
 
 #[derive(Default)]
 pub struct SafetyState {
-    /// Current interstitial payload ({url, reason}) or Null.
     pub interstitial: Mutex<Value>,
-    /// Session-only host exceptions (the user chose to proceed).
     pub exceptions: Mutex<HashSet<String>>,
 }
 
-/// True if navigating to `url` should be blocked as malware (and it isn't excepted).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn is_blocked<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     let Some(host) = url.host_str() else {
@@ -54,28 +45,16 @@ pub fn is_blocked<R: Runtime>(app: &AppHandle<R>, url: &Url) -> bool {
     malware_hosts().contains(&host)
 }
 
-/// The one spelling of a host this module compares: lowercase, with a single
-/// trailing root dot removed. `evil.example.` is the same DNS name as
-/// `evil.example` (the fully-qualified form), so an exact-match lookup on the raw
-/// host let a trailing dot walk straight past the malware list.
 fn normalize_host(host: &str) -> String {
     let h = host.to_ascii_lowercase();
     h.strip_suffix('.').map(str::to_string).unwrap_or(h)
 }
 
-/// Whether `host` is a known-malware host in the bundled list (case-insensitive).
-/// Used by the Android content WebView's navigation/resource guard — there's no
-/// AppHandle/session-exception context there (per-site "proceed anyway" on mobile is
-/// a follow-up). Android-only (its sole caller is the JNI export below), so it's
-/// `cfg`-gated to avoid a dead-code warning on desktop builds.
 #[cfg(target_os = "android")]
 pub fn is_malware_host(host: &str) -> bool {
     malware_hosts().contains(&normalize_host(host))
 }
 
-/// JNI bridge for Android's `NativeSafety.isMalwareHost`, called from the content
-/// WebView's guards (shouldOverrideUrlLoading / shouldInterceptRequest / the nav
-/// bridge). Same pattern as `adblock_engine.rs`; lives in libapp_lib.so.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -94,8 +73,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeSafety_isMalwareHost(
     }
 }
 
-/// Record + surface the interstitial, and show a visible warning in the content
-/// area (deferred to avoid nav-callback re-entrancy).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn raise<R: Runtime>(app: &AppHandle<R>, url: &str) {
     let payload = json!({ "url": url, "reason": "malware" });
@@ -307,11 +284,6 @@ mod tests {
         });
     }
 
-    /// The proceed arm is the ONE channel that says "yes, load this anyway", so it is the
-    /// last place a scheme policy belongs. `file://` is the sharpest case: it has a host,
-    /// so the old code recorded a host exception and cleared the interstitial for it —
-    /// handing the user their click back while arming an exception for the very host they
-    /// were warned about, and navigating a webview to a local file.
     #[test]
     fn proceeding_to_a_non_web_scheme_records_no_exception_and_keeps_the_warning() {
         with_tmp_app(|app| {
@@ -355,10 +327,6 @@ mod tests {
         });
     }
 
-    /// The other half of the same gate: a scheme with no host at all records nothing even
-    /// in the old code, so the ONLY thing that changes is the dismissal — the warning
-    /// vanished while the block stayed armed. Pinned so a future refactor cannot pass by
-    /// fixing only the `file:` case.
     #[test]
     fn proceeding_to_a_hostless_scheme_still_keeps_the_warning() {
         with_tmp_app(|app| {
@@ -383,8 +351,6 @@ mod tests {
         });
     }
 
-    /// An http(s) proceed must still work — the gate is a scheme check, not a blanket
-    /// refusal, and a fix that broke this would strand a user on a malware warning.
     #[test]
     fn proceeding_to_an_https_url_still_records_the_exception_and_clears_the_warning() {
         with_tmp_app(|app| {

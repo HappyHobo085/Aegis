@@ -46,8 +46,6 @@ export type SettingsTab =
   | 'sync'
   | 'data';
 
-/** Exported so a test can derive the rail's accessible names from the declaration
- *  instead of hand-listing them — see `SettingsModal.test.tsx`. */
 export const TAB_LABELS: Record<SettingsTab, string> = {
   appearance: 'Appearance',
   search: 'Search',
@@ -88,8 +86,6 @@ export const TAB_SUMMARIES: Record<SettingsTab, string> = {
   data: 'Import, export, and local data controls',
 };
 
-/** Settings tabs grouped into labelled sections so related controls sit together
- *  instead of in one flat 14-item strip. The flattened group order IS the tab order. */
 export interface SettingsGroup {
   title: string;
   tabs: SettingsTab[];
@@ -106,11 +102,6 @@ export const TAB_GROUPS: SettingsGroup[] = [
 
 export const TAB_ORDER: SettingsTab[] = TAB_GROUPS.flatMap((g) => g.tabs);
 
-/**
- * Tabs that need their data props from the parent — they render only when selected, so the
- * panel branches on `tab` alone. (Formerly `LAZY_TABS`: these were the code-split ones. The name
- * now describes the data flow, which is the thing that still matters.)
- */
 const DATA_DRIVEN_TABS: ReadonlySet<SettingsTab> = new Set([
   'filterLists',
   'myFilters',
@@ -123,19 +114,11 @@ const DATA_DRIVEN_TABS: ReadonlySet<SettingsTab> = new Set([
   'sync',
 ]);
 
-/**
- * Props for the Security section's Overview tab — the protection summary plus the
- * always-on malicious-site note. This type used to be a 14-field bundle covering all
- * four Security tabs; the split gave each tab its own props, so a panel now receives
- * only the stores it actually reads.
- */
 export type { HttpsTabProps, WebrtcTabProps, FingerprintTabProps };
 
-/** Data props for the sync panel. */
 export interface SyncPanelProps {
   sync: UseSync;
   onSetServerUrl: (url: string) => void | Promise<void>;
-  /** The current settings — the panel reads/writes the `syncVault` opt-in through these. */
   settings: Settings;
   update: (patch: Partial<Settings>) => void;
 }
@@ -293,7 +276,6 @@ export function SettingsModal({
     data: dataTabId,
   };
 
-  /** Eagerly-rendered panels (light tabs only). */
   const panels: Record<string, ReactNode> = {
     appearance,
     search,
@@ -305,7 +287,6 @@ export function SettingsModal({
     data,
   };
 
-  /** Render the active panel — data-driven tabs get props, self-contained tabs render bare. */
   const renderPanel = (): ReactNode => {
     if (visibleGroups.length === 0) {
       return (

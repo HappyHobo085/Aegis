@@ -14,26 +14,6 @@ import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
 
-/**
- * Copies a finished `data.export` bundle into the user's REAL Downloads folder.
- *
- * Why this exists: on Android, Tauri's `download_dir()` is
- * `getExternalFilesDir(DIRECTORY_DOWNLOADS)` — the app-private
- * `Android/data/com.aegis.browser/files/Download/`. Android 11+ hides that tree from every
- * file manager and other app (even `adb shell` gets "Permission denied" on the 0600 file), and
- * an uninstall deletes it. So `data.export` used to report success with a path the user could
- * never open: verified on a Galaxy S23 / Android 17 on 2026-11-15, three exports sat there and
- * `/sdcard/Download/` held none. The Rust export still writes that private copy (the import
- * fallback reads it); this then PUBLISHES a copy the user can actually reach.
- *
- * Called from Rust (`data.rs`, `android_publish`) through a JNI up-call on the export's
- * background thread — the class is pinned by [NativeDataExport.provideClass] for the same
- * class-loader reason documented on [NativeSyncKeystore]. The method is kept by name in
- * proguard-rules.pro; R8 cannot see a JNI caller.
- *
- * Reply contract (parsed by `data::parse_publish_reply`, which is unit-tested):
- *   `ok:<path the user can find, e.g. Download/aegis-export-….json>`  or  `err:<reason>`.
- */
 object AegisPublicDownloads {
   private const val TAG = "AegisExport"
   private const val REQ_STORAGE = 7301
@@ -41,7 +21,6 @@ object AegisPublicDownloads {
   @Volatile private var appContext: Context? = null
   @Volatile private var activityRef: WeakReference<Activity>? = null
 
-  /** Called from `MainActivity.onCreate`. */
   fun attach(activity: Activity) {
     appContext = activity.applicationContext
     activityRef = WeakReference(activity)
@@ -61,7 +40,6 @@ object AegisPublicDownloads {
     }
   }
 
-  /** API 29+: MediaStore needs NO storage permission for files this app creates. */
   private fun viaMediaStore(ctx: Context, src: File, name: String): String {
     val resolver = ctx.contentResolver
     val values = ContentValues().apply {
@@ -85,12 +63,6 @@ object AegisPublicDownloads {
     return "ok:${Environment.DIRECTORY_DOWNLOADS}/$shown"
   }
 
-  /**
-   * API 24–28: no MediaStore.Downloads, so write the public directory directly. That needs
-   * WRITE_EXTERNAL_STORAGE (declared with maxSdkVersion=28 in the manifest). If it is not
-   * granted yet, ask for it and fail THIS export honestly — the user exports again after
-   * allowing, rather than being told a backup exists that does not.
-   */
   @Suppress("DEPRECATION")
   private fun viaPublicDir(ctx: Context, src: File, name: String): String {
     if (ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
@@ -108,7 +80,6 @@ object AegisPublicDownloads {
   }
 }
 
-/** Hands [AegisPublicDownloads] to Rust; see [NativeSyncKeystore] for why Rust can't look it up. */
 object NativeDataExport {
   init {
     try {

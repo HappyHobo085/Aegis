@@ -1,10 +1,6 @@
-// src/lib/syncBus.test.ts
 import { describe, it, expect, vi } from 'vitest';
 import { onSyncChange, publishSyncChange } from './syncBus';
 
-// `syncBus` is a process-wide singleton, so every listener is unsubscribed in its own
-// test. Nothing here asserts on "no other listener exists" — only on this test's own
-// subscription set, which is the contract the domain hooks depend on.
 describe('syncBus', () => {
   it('delivers a published change to its namespace subscriber', () => {
     const fn = vi.fn();
@@ -45,10 +41,6 @@ describe('syncBus', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
-  // The registry is a `Set`, so registering one fn reference twice is ONE
-  // registration and either `off` removes it. That is fine here: every real subscriber
-  // is a distinct hook closure, so no two callers share a reference. Pinned so the
-  // dedupe is a known property rather than a surprise if the registry ever changes.
   it('registers one fn reference once (Set dedupe), and either off removes it', () => {
     const fn = vi.fn();
     const offA = onSyncChange('dup', fn);

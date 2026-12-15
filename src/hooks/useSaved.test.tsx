@@ -1,4 +1,3 @@
-// src/hooks/useSaved.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SavedItem } from '../../shared/types';
@@ -87,8 +86,6 @@ describe('useSaved', () => {
   });
 
   it('drops an active tag once it disappears from tagUnion', async () => {
-    // deleteTag shrinks the union; the prune effect should drop the now-gone tag
-    // from activeTags while keeping ones that still exist.
     deleteTag.mockResolvedValue(seed);
     tagUnion.mockResolvedValueOnce(seedUnion).mockResolvedValue(['tech']);
     const { result } = renderHook(() => useSaved('https://example.com/'));
@@ -161,7 +158,6 @@ describe('useSaved', () => {
     await act(async () => {
       await result.current.removeCurrent();
     });
-    // id 1 is the item whose url === the current url
     expect(remove).toHaveBeenCalledWith(1);
     expect(result.current.items.map((i) => i.id)).toEqual([2]);
     expect(result.current.isCurrentSaved).toBe(false);
@@ -272,12 +268,10 @@ describe('useSaved', () => {
     await act(async () => {
       await result.current.renameTag('tech', 'technology');
     });
-    // The active filter follows the rename instead of being silently dropped.
     expect(result.current.activeTags).toEqual(['technology']);
   });
 
   it('addCurrent() in-flight guard: rapid double-call results in exactly ONE saved.add IPC call', async () => {
-    // Simulate a slow saved.add so the second call arrives while the first is still in flight.
     let resolveFirst!: (v: SavedItem[]) => void;
     add.mockImplementationOnce(
       () =>
@@ -288,15 +282,12 @@ describe('useSaved', () => {
     has.mockResolvedValue(false);
     const { result } = renderHook(() => useSaved('https://example.com/'));
     await waitFor(() => expect(result.current.items).toHaveLength(2));
-    // Fire two addCurrent() calls without awaiting the first — simulates rapid double-click.
     const p1 = result.current.addCurrent('Example Title');
     const p2 = result.current.addCurrent('Example Title');
-    // Resolve the (only) pending saved.add mock and settle both promises.
     resolveFirst(seed);
     await act(async () => {
       await Promise.all([p1, p2]);
     });
-    // The in-flight guard must have suppressed the second call.
     expect(add).toHaveBeenCalledTimes(1);
     expect(add).toHaveBeenCalledWith({ url: 'https://example.com/', title: 'Example Title' });
   });

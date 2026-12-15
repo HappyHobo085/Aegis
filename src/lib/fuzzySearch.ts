@@ -1,20 +1,8 @@
 export interface FuzzyResult {
   score: number;
-  /** Indices of matched characters in the original `target`. */
   matches: number[];
 }
 
-/**
- * Fuzzy-match `query` against `target` (case-insensitive).
- *
- * Scoring tiers:
- *   100  — exact match (query === target, ignoring case)
- *   80   — target starts with query
- *   60   — target contains query as a substring
- *   0-40 — character-by-character fuzzy match (score = 40 × matched/total)
- *
- * Returns `null` when no match is found.
- */
 export function fuzzyMatch(query: string, target: string): FuzzyResult | null {
   if (query.length === 0) {
     return { score: 0, matches: [] };
@@ -66,9 +54,6 @@ export interface RankedItem<T> {
   matches: number[];
 }
 
-/**
- * Fuzzy-match every item, drop non-matches, and sort descending by score.
- */
 export function rankResults<T>(
   query: string,
   items: T[],

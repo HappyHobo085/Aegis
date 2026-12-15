@@ -1,4 +1,3 @@
-// src/hooks/useFingerprint.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { FingerprintState } from '../../shared/types';
@@ -7,13 +6,7 @@ const getState = vi.fn();
 const toggleAllowlist = vi.fn();
 const removeAllowlist = vi.fn();
 const clearAllowlist = vi.fn();
-// The real `onSyncChange` returns a closure that deletes the listener from a module-local
-// Set. Nothing outside the module can see that, so without this mock the hook's
-// unsubscribe is unreachable and the teardown below could not assert anything.
 const unsubscribeSync = vi.fn();
-// A REST parameter, not a fixed one: `vi.fn((ns, fn) => …)` infers a two-argument mock, and
-// the mock factory below then cannot spread its `any[]` into it (TS2556). A rest parameter
-// keeps the call site honest without breaking the factory.
 const onSyncChange = vi.fn((..._a: unknown[]) => unsubscribeSync);
 
 vi.mock('../lib/syncBus', () => ({
@@ -84,9 +77,6 @@ describe('useFingerprint', () => {
   it('subscribes to the fp-allowlist sync channel, and unsubscribes on unmount', async () => {
     const { unmount } = renderHook(() => useFingerprint());
     await waitFor(() => expect(getState).toHaveBeenCalled());
-    // The fp-allowlist is a syncable store, so a peer merge has to refresh this tab live.
-    // Both halves are asserted: a hook that never subscribed would leave a leaked
-    // listener, and a hook that never unsubscribed would refresh a closed tab forever.
     expect(onSyncChange).toHaveBeenCalledWith('fp-allowlist', expect.any(Function));
     expect(unsubscribeSync).not.toHaveBeenCalled();
 

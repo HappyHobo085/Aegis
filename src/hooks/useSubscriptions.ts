@@ -18,7 +18,6 @@ export function useSubscriptions(): {
       void aegis.subs.list().then((items) => {
         if (active) setSubs(items);
       });
-    // BUG(F2): subscribe BEFORE the seed fetch. `subs.onChanged` registers its backend listener
     const off = aegis.subs.onChanged(load);
     load();
     return () => {

@@ -1,16 +1,3 @@
-//! Sync crypto (F2b): the key tree, recovery phrase, and authenticated record encryption.
-//!
-//! Everything derives from one 256-bit `RootSecret` (the 24-word BIP39 recovery phrase IS
-//! the root). HKDF-SHA256 expands it into per-purpose keys so no single derived key reveals
-//! the root or any sibling:
-//!   - `account-id`         → a public, non-reversible account identifier (HKDF output, not
-//!     the seed) the server keys blobs by.
-//!   - `data-key:{ns}`      → a 256-bit XChaCha20-Poly1305 key per namespace.
-//!   - `device-sign:{salt}` → the per-INSTALL Ed25519 device signing seed (see sync_keystore).
-//!
-//! Records are sealed with XChaCha20-Poly1305 (random 24-byte nonce) and AAD binding the
-//! ciphertext to `namespace | uuid | hlc_bytes`, so the server can't splice a record into a
-//! different identity/version. The server only ever stores opaque ciphertext.
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{Key as ChachaKey, KeyInit, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;
@@ -18,28 +5,23 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// HKDF salt = the wire-format version tag, so a future cipher/KDF bump changes every key.
 const HKDF_SALT: &[u8] = b"aegis-sync-v1";
 
-/// The 256-bit master secret. The recovery phrase is its BIP39 encoding. Zeroized on drop.
 #[derive(Zeroize, ZeroizeOnDrop, Clone)]
 pub struct RootSecret(pub [u8; 32]);
 
-/// Generate a fresh random root from the OS CSPRNG.
 pub fn generate_root() -> Result<RootSecret, String> {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
     Ok(RootSecret(b))
 }
 
-/// Encode the root as a 24-word BIP39 recovery phrase (256-bit entropy → 24 words).
 pub fn root_to_phrase(root: &RootSecret) -> Result<String, String> {
     bip39::Mnemonic::from_entropy(&root.0)
         .map(|m| m.to_string())
         .map_err(|e| e.to_string())
 }
 
-/// Recover the root from a 24-word phrase (checksum-validated by bip39).
 pub fn phrase_to_root(phrase: &str) -> Result<RootSecret, String> {
     let m = bip39::Mnemonic::parse(phrase.trim()).map_err(|e| e.to_string())?;
     let entropy = m.to_entropy();
@@ -57,15 +39,6 @@ fn expand(root: &[u8; 32], label: &[u8], out: &mut [u8]) {
         .expect("HKDF output length is within the 255*HashLen limit");
 }
 
-/// Lowercase hex encode — the crate's single hex helper. `sync`, `sync_auth`,
-/// `sync_keystore`, and `vault` all use this (and [`unhex`]) instead of re-defining
-/// their own byte-identical copies. Table-based (no per-byte `format!` allocation).
-/// Argon2id cost parameters, recorded beside every passphrase-derived blob so they can change
-/// without stranding what was written under the old ones (audit 2026-11-02, D7).
-///
-/// `V1` is `argon2::Argon2::default()` — 19 MiB, t=2, p=1, the OWASP 2024 minimum floor — and is
-/// what a blob with NO recorded parameters was derived under. `V2` is 64 MiB, t=3, p=1. Every
-/// new blob is written V2; a V1 blob is migrated the first time its secret is supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
     pub m_kib: u32,
@@ -85,9 +58,6 @@ impl KdfParams {
         p: 1,
     };
 
-    /// Read recorded parameters; ABSENT means V1 (every blob written before they were recorded).
-    /// Anything present but malformed or outside sane bounds is also treated as V1 rather than
-    /// trusted: a hostile file must not be able to ask for terabytes of memory.
     pub fn from_json(v: Option<&serde_json::Value>) -> KdfParams {
         let Some(v) = v else {
             return KdfParams::V1;
@@ -113,7 +83,6 @@ impl KdfParams {
         serde_json::json!({ "alg": "argon2id", "m": self.m_kib, "t": self.t, "p": self.p })
     }
 
-    /// Argon2id(secret, salt) under these parameters → 32 bytes.
     pub fn derive(self, secret: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
         let params =
             argon2::Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|e| e.to_string())?;
@@ -135,7 +104,6 @@ pub fn hex(b: &[u8]) -> String {
     s
 }
 
-/// Decode a hex string to bytes; `None` on odd length or any non-hex digit.
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
@@ -146,33 +114,22 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The account-level Ed25519 signing key (root-derived). Its PUBLIC key IS the account id,
-/// so the server can verify a device registration is authorized by the account ROOT
-/// (proof-of-root) without ever seeing the root — closing the rogue-registration hole where
-/// anyone who learned the public account id could self-register a device.
 pub fn account_signing_key(root: &RootSecret) -> SigningKey {
     let mut seed = Zeroizing::new([0u8; 32]);
     expand(&root.0, b"account-sign", &mut *seed);
     SigningKey::from_bytes(&seed)
 }
 
-/// The public, non-reversible account id the server keys data by = hex of the account's
-/// Ed25519 public key. Public by design (it travels in every auth header); knowing it does
-/// NOT let anyone forge the account-root signature required to register a device.
 pub fn account_id(root: &RootSecret) -> String {
     hex(&account_signing_key(root).verifying_key().to_bytes())
 }
 
-/// The 256-bit data key for namespace `ns`. Returned in `Zeroizing` so the key bytes are
-/// wiped on drop structurally — callers don't have to remember to wrap it.
 pub fn data_key(root: &RootSecret, ns: &str) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
     expand(&root.0, format!("data-key:{ns}").as_bytes(), &mut out[..]);
     out
 }
 
-/// The per-install Ed25519 device signing seed = HKDF(root, "device-sign:" + salt). The
-/// per-install `salt` makes every install's key distinct so `removeDevice` can revoke one.
 pub fn device_signing_seed(root: &RootSecret, device_salt: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
     let mut label = b"device-sign:".to_vec();
@@ -181,10 +138,6 @@ pub fn device_signing_seed(root: &RootSecret, device_salt: &[u8]) -> Zeroizing<[
     out
 }
 
-/// The AAD binding a sealed record to its identity + version. LENGTH-PREFIXED (u32 BE per
-/// field) so the encoding is INJECTIVE — a delimiter byte (0x7C) inside `uuid`/`hlc_bytes`
-/// can't make two different triples collide to the same AAD (which a `|`-joined form would
-/// allow). The reference server must reproduce this byte-for-byte.
 fn aad_for(ns: &str, uuid: &str, hlc_bytes: &[u8]) -> Vec<u8> {
     let mut aad = Vec::with_capacity(12 + ns.len() + uuid.len() + hlc_bytes.len());
     for field in [ns.as_bytes(), uuid.as_bytes(), hlc_bytes] {
@@ -198,8 +151,6 @@ fn cipher_for(data_key: &[u8; 32]) -> XChaCha20Poly1305 {
     XChaCha20Poly1305::new(&ChachaKey::from(*data_key))
 }
 
-/// Seal `plaintext` for namespace `ns`/record `uuid`/version `hlc_bytes`. Returns
-/// `(nonce, ciphertext)`; the nonce is a fresh random 24 bytes.
 pub fn seal(
     data_key: &[u8; 32],
     ns: &str,
@@ -222,8 +173,6 @@ pub fn seal(
     Ok((nonce.to_vec(), ct))
 }
 
-/// Open a sealed record. The AAD is rebuilt from `ns`/`uuid`/`hlc_bytes`; a mismatch (a
-/// spliced or tampered record) fails authentication.
 pub fn open(
     data_key: &[u8; 32],
     nonce: &[u8],
@@ -247,22 +196,6 @@ pub fn open(
         .map_err(|_| "open failed: authentication error".to_string())
 }
 
-/// A `serde_json` error reduced to WHERE it failed, never WHAT it saw.
-///
-/// # Why this exists
-///
-/// `serde_json`'s `Display` **embeds the offending value** in its message: deserialising
-/// `{"updatedAt": "s3cr3t"}` into a struct whose `updated_at` is an `i64` reports
-/// `invalid type: string "s3cr3t", expected i64`. Every caller that hands us a parse error is
-/// doing so *after* `open` has already authenticated and DECRYPTED the buffer — so the "value"
-/// in that message is recovered user data: a password, a history title, a favorite URL. Using
-/// `Display` therefore writes plaintext into stderr, which lands in the user's terminal, a CI
-/// log, and any bug report they paste from it.
-///
-/// Note `open` above already redacts ITS failures for the same reason and with the same
-/// discipline; this is the matching half on the parse that follows it. The three fields kept
-/// here are the ones that carry a location and a category and no content: `classify` says
-/// which kind of failure it was (data/syntax/eof/io), `line`/`column` say where.
 pub fn redact_json_error(e: &serde_json::Error) -> String {
     format!(
         "json error ({:?}) at line {} column {}",
@@ -276,11 +209,8 @@ pub fn redact_json_error(e: &serde_json::Error) -> String {
 mod tests {
     use super::*;
 
-    /// The whole point of `redact_json_error`: serde's own message for this input QUOTES the
-    /// value, and that value is recovered plaintext at every call site.
     #[test]
     fn a_serde_message_quotes_the_value_and_our_redaction_does_not() {
-        // Debug is derived only so `unwrap_err` compiles; the struct holds one integer.
         #[derive(serde::Deserialize, Debug)]
         #[allow(dead_code)]
         struct Cred {
@@ -307,9 +237,6 @@ mod tests {
         );
     }
 
-    /// A syntax error (as opposed to a type error) must go through the same path, and a
-    /// syntax error's own message never had a value in it — so the redaction must not be
-    /// the only thing making it safe, and must not break it either.
     #[test]
     fn redaction_applies_to_syntax_errors_too() {
         let e = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
@@ -337,9 +264,9 @@ mod tests {
     fn account_id_is_deterministic_and_root_specific() {
         let a = RootSecret([1u8; 32]);
         let b = RootSecret([2u8; 32]);
-        assert_eq!(account_id(&a), account_id(&a)); // deterministic
-        assert_ne!(account_id(&a), account_id(&b)); // root-specific
-        assert_eq!(account_id(&a).len(), 64); // 32 bytes hex
+        assert_eq!(account_id(&a), account_id(&a));
+        assert_ne!(account_id(&a), account_id(&b));
+        assert_eq!(account_id(&a).len(), 64);
     }
 
     #[test]
@@ -347,7 +274,6 @@ mod tests {
         let r = RootSecret([7u8; 32]);
         assert_eq!(*data_key(&r, "favorites"), *data_key(&r, "favorites"));
         assert_ne!(*data_key(&r, "favorites"), *data_key(&r, "saved"));
-        // The data key is not the account id material.
         assert_ne!(&data_key(&r, "favorites")[..], account_id(&r).as_bytes());
     }
 
@@ -378,7 +304,6 @@ mod tests {
         let key = data_key(&RootSecret([3u8; 32]), "favorites");
         let hlc = b"\x00\x00\x00\x01";
         let (nonce, ct) = seal(&key, "favorites", "uuid-1", hlc, b"secret").unwrap();
-        // Wrong namespace, uuid, or hlc each fail authentication (no splicing).
         assert!(open(&key, &nonce, &ct, "saved", "uuid-1", hlc).is_err());
         assert!(open(&key, &nonce, &ct, "favorites", "uuid-2", hlc).is_err());
         assert!(open(
@@ -390,7 +315,6 @@ mod tests {
             b"\xff\xff\xff\xff"
         )
         .is_err());
-        // A wrong key fails too.
         let other = data_key(&RootSecret([4u8; 32]), "favorites");
         assert!(open(&other, &nonce, &ct, "favorites", "uuid-1", hlc).is_err());
     }
@@ -404,8 +328,8 @@ mod tests {
     fn account_key_is_root_derived_and_id_is_its_pubkey() {
         let r = RootSecret([11u8; 32]);
         let k = account_signing_key(&r);
-        assert_eq!(k.to_bytes(), account_signing_key(&r).to_bytes()); // deterministic
-        assert_eq!(account_id(&r), super::hex(&k.verifying_key().to_bytes())); // id IS the pubkey
+        assert_eq!(k.to_bytes(), account_signing_key(&r).to_bytes());
+        assert_eq!(account_id(&r), super::hex(&k.verifying_key().to_bytes()));
         assert_ne!(
             account_signing_key(&RootSecret([12u8; 32])).to_bytes(),
             k.to_bytes()
@@ -414,8 +338,6 @@ mod tests {
 
     #[test]
     fn aad_is_injective_across_delimiter_confusable_inputs() {
-        // A `|`-joined AAD would collide these two triples ("ns|u||x"); the length-prefixed
-        // form must not — the field-length bytes differ.
         assert_ne!(aad_for("ns", "u|", b"x"), aad_for("ns", "u", b"|x"));
     }
 }

@@ -1,5 +1,3 @@
-//! `GET /v1/records` and `POST /v1/records`, as the native handlers answer them, over the
-//! record layout of [`crate::keys`].
 use std::collections::VecDeque;
 
 use aegis_sync_core::canon::{canonicalize_body, reject_client_poisoning_stamps};
@@ -19,16 +17,12 @@ use crate::keys;
 use crate::meshnode::kv::store as kv;
 use crate::{auth, retention, store};
 
-// ----------------------------------------------------------------------------- GET
-
 struct RecordsQuery {
     ns: String,
     cursor: Option<String>,
     limit: Option<usize>,
 }
 
-/// The native `Query<RecordsQuery>`: `ns` required, `limit` a `usize`, a repeated field is an
-/// error. Unknown fields are ignored. Every failure is a `400`, before authentication.
 fn parse_query(q: &str) -> Result<RecordsQuery, u16> {
     let (mut ns, mut cursor, mut limit) = (None, None, None);
     for (k, v) in query_pairs(q) {
@@ -53,16 +47,6 @@ fn parse_query(q: &str) -> Result<RecordsQuery, u16> {
     })
 }
 
-/// One page of `(account, ns)` in uuid order after `cursor`, with the tie `ord` applied.
-///
-/// The page is the core's `page::page_sorted` page (same limit clamp, the same stop before
-/// the record that would cross the byte budget, the first record always served, `next` the
-/// last uuid served) with the byte budget [`MESH_MAX_RESPONSE_BYTES`] instead of the core's
-/// `MAX_RESPONSE_BYTES`. It is computed record by record while the response body streams, so
-/// guest memory holds one record and one output chunk, not the page (held as records, then
-/// cloned, then serialized, a page would cost about three times its size). The harness checks
-/// every page it walks against the same loop with the mesh budget, and pins that loop to
-/// `page_sorted` at the core's budget.
 pub fn get(query: &str, cred: &auth::Credentials) -> Resp {
     let q = match parse_query(query) {
         Ok(q) => q,
@@ -102,16 +86,8 @@ pub fn get(query: &str, cred: &auth::Credentials) -> Resp {
     resp
 }
 
-/// The byte budget of one `GET /v1/records` page on the mesh: 6 MiB, not the core's 32 MiB
-/// `wire::MAX_RESPONSE_BYTES`. The runtime caps a service's RESPONSE body at its
-/// `max_body_bytes` (8 MiB by default, spec §5.3) just as it caps the request body, so a 32 MiB
-/// page would come back as a 500 and the client could never page past it. 6 MiB of
-/// `wire_bytes` leaves room under 8 MiB for JSON that `wire_bytes`' per-record slack does not
-/// cover (string escapes). The record limit stays `MAX_RESPONSE_RECORDS`. The constant lives
-/// here, not in the core, because only the mesh host needs it.
 pub const MESH_MAX_RESPONSE_BYTES: u64 = 6 * 1024 * 1024;
 
-/// Bytes the pager gathers before handing a chunk to the response stream.
 const CHUNK: usize = 64 * 1024;
 
 enum PagerState {
@@ -125,33 +101,25 @@ enum Step {
     End(Option<String>),
 }
 
-/// The streaming page: an iterator of body chunks `{"records":[` … `],"next":…}`.
 struct Pager {
     account: String,
     ns: String,
     prefix: String,
-    /// The `start-after` key of the next `list-keys` call.
     after: Option<String>,
     limit: usize,
-    /// Keys listed but not read yet.
     queued: VecDeque<String>,
-    /// `list-keys` has nothing more after `after`.
     exhausted: bool,
     served: usize,
     bytes: u64,
     last: Option<String>,
-    /// The page ends right after the record just emitted, with this `next`.
     end_after: Option<Option<String>>,
     state: PagerState,
 }
 
 impl Pager {
-    /// The namespace's next record in uuid order, as served (tie `ord` included). Lists keys
-    /// only as far as needed: at most one record past a page that fills by count.
     fn next_record(&mut self) -> Option<WireRecord> {
         loop {
             if let Some(key) = self.queued.pop_front() {
-                // A key listed but deleted before this read is simply gone.
                 let Some(mut rec) = store::record(&key) else {
                     continue;
                 };
@@ -175,7 +143,6 @@ impl Pager {
         }
     }
 
-    /// One iteration of `page_sorted`'s loop.
     fn step(&mut self) -> Step {
         if let Some(next) = self.end_after.take() {
             return Step::End(next);
@@ -184,12 +151,10 @@ impl Pager {
             return Step::End(None);
         };
         if self.served >= self.limit {
-            // The page is full but the namespace is not exhausted.
             return Step::End(self.last.clone());
         }
         self.bytes += wire_bytes(&r) as u64;
         if self.served == 0 && self.bytes > MESH_MAX_RESPONSE_BYTES {
-            // The first record is always served, even over budget, so the cursor moves.
             self.served = 1;
             self.end_after = Some(Some(r.uuid.clone()));
             return Step::Emit(r);
@@ -238,15 +203,12 @@ impl Iterator for Pager {
     }
 }
 
-// ----------------------------------------------------------------------------- POST
-
 #[derive(Deserialize)]
 struct PostRecords {
     ns: String,
     records: Vec<WireRecord>,
 }
 
-/// `wasi:random`, for the separator `canon::unique_uuid` draws when a synthesized id is taken.
 struct WasiEntropy;
 
 impl Entropy for WasiEntropy {
@@ -264,7 +226,6 @@ pub fn post(body: &[u8], cred: &auth::Credentials) -> Resp {
 }
 
 fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
-    // The native `Json<PostRecords>` extractor runs before authentication.
     let body: PostRecords = serde_json::from_slice(body).map_err(|_| 400u16)?;
     let caller = auth::authenticate(cred, auth::member)?;
     let acct = caller.account.as_str();
@@ -275,10 +236,6 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
     if body.records.len() > MAX_RECORDS_PER_REQUEST || ns.len() > MAX_FIELD_LEN {
         return Err(413);
     }
-    // NUL is refused before canonicalisation: `canonicalize_body` takes a uuid beginning with
-    // its internal "\0empty:" slot prefix for a MISSING id, so such a uuid would be given a
-    // synthesized id (possibly an existing one) instead of being stored as sent. The store
-    // also refuses NUL in a key. The native server has no such check; this is a mesh bound.
     if ns.contains('\0') {
         return Err(400);
     }
@@ -294,15 +251,10 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
         if !hlc_well_formed(&r.hlc) {
             return Err(400);
         }
-        // `ord` is the server's own ordering stamp, never the client's to set.
         r.ord = None;
     }
     let now = auth::now_ms();
     let records = reject_client_poisoning_stamps(records, now);
-    // `canonicalize_body` needs the stored uuids only to keep a synthesized id (for a record
-    // pushed with an empty uuid) off an existing one. The ord it may compute from them is
-    // dropped below (the mesh serves `tie_ord` at read time), so each stands in as a default
-    // record, and the namespace is listed only when an id must be synthesized.
     let existing: Vec<(String, WireRecord)> = if records.iter().any(|r| r.uuid.is_empty()) {
         store::uuids(acct, ns)
             .into_iter()
@@ -319,11 +271,6 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
     );
     drop(existing);
 
-    // The replicated store's own bounds, checked for the whole request before anything is
-    // written: a key over 512 bytes, an order over 64 bytes (an `hlc.node` over 48 bytes); NUL
-    // was refused above. A live record's tie-index key must fit too; a tombstone is stored
-    // without it rather than refused (`store::put_record`), as a delete must not fail. The
-    // native server has no such bounds; these are the mesh's.
     for (uuid, rec) in &incoming {
         if keys::rec_key(acct, ns, uuid).len() > keys::MAX_KEY
             || (!rec.deleted && keys::hlcidx_key(acct, ns, &rec.hlc, uuid).len() > keys::MAX_KEY)
@@ -333,15 +280,8 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
         }
     }
 
-    // HLC last-writer-wins against this node's view: keep the incoming record only if its
-    // `hlc` strictly dominates the stored one (`hlc` against `hlc`, never `ord`). The store's
-    // `set-ordered` applies the same order across replicas; checking here as well skips
-    // writing (and replicating) a stale or repeated push, as the native server keeps the
-    // stored record on an equal `hlc`.
     let mut writes = Vec::new();
     let mut new_keys = 0usize;
-    // Ciphertext growth, as native counts it: over every incoming record (stale ones too),
-    // each record's growth only, so an update that keeps or shrinks its size never counts.
     let mut growth: u64 = 0;
     for (uuid, mut rec) in incoming {
         let old = store::stored_meta(&keys::rec_key(acct, ns, &uuid));
@@ -356,18 +296,12 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
         rec.ord = None;
         writes.push((rec, old));
     }
-    // Per-account cap over this node's view: refuse to GROW the account past it (updates to
-    // existing records always pass). The mesh total may exceed it by what other nodes admit
-    // concurrently.
     if new_keys > 0 {
         let current = store::count_keys(&keys::account_prefix(acct), MAX_RECORDS_PER_ACCOUNT + 1);
         if current + new_keys > MAX_RECORDS_PER_ACCOUNT {
             return Err(507);
         }
     }
-    // The server-wide caps (native order: records, then bytes), soft, over the per-node
-    // counters (`caps.rs`). Only growth is refused: a full server still takes edits and
-    // deletes that add no key and no bytes.
     if new_keys > 0 || growth > 0 {
         let totals = caps::totals();
         if new_keys > 0 && !caps::fits(totals.records, new_keys as u64, MAX_TOTAL_RECORDS as u64) {
@@ -377,9 +311,6 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
             return Err(507);
         }
     }
-    // The counters count only what the store actually kept: a key that read as absent can
-    // still refuse an older write (a pruned uuid's ordered tombstone, see `put_record`), and a
-    // client re-pushing such a stale copy must not grow the counts on every push.
     let mut stored_keys: i64 = 0;
     let mut ct_delta: i64 = 0;
     for (rec, old) in &writes {
@@ -388,7 +319,6 @@ fn post_inner(body: &[u8], cred: &auth::Credentials) -> Result<(), u16> {
             ct_delta += rec.ct.len() as i64 - old.as_ref().map_or(0, |o| o.ct_len) as i64;
         }
     }
-    // Retention after the merge, as native reaps after it: this push's own namespace.
     let pruned = retention::prune(acct, ns, now);
     caps::add(caps::RECORDS, stored_keys - pruned.records);
     caps::add(caps::CT_BYTES, ct_delta - pruned.ct_bytes);

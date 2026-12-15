@@ -1,8 +1,6 @@
-// src/lib/commandPaletteData.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { TabsState, Favorite, HistoryEntry } from '../../shared/types';
 
-// Mock ipcClient before importing the module under test
 vi.mock('./ipcClient', () => ({
   aegis: {
     tabs: {
@@ -35,11 +33,6 @@ vi.mock('./ipcClient', () => ({
   },
 }));
 
-// Mock SettingsModal to control TAB_ORDER.
-// Every id in the mock MUST exist as a key in `commandPaletteData`'s three
-// `Record<SettingsTab, …>` tables. It does not have to be every tab — but a tab that is
-// in one and not the other would fail the type check at build time, so this mock cannot
-// silently fall behind a rename the way a hand-written expectation list did.
 vi.mock('../components/SettingsModal', () => ({
   TAB_ORDER: ['appearance', 'search', 'security', 'https', 'webrtc', 'fingerprint', 'vault'],
 }));
@@ -53,9 +46,6 @@ import {
 } from './commandPaletteData';
 import { aegis } from './ipcClient';
 
-// A deliberately NON-default view id for `getActionResults`: the ad-block action must ask
-// the core about the view it was handed, because `adblock.getState` is deduped by payload
-// — a hard-coded 1 would share one cache key with every other tab's request.
 const VIEW = 7;
 
 const mockTabs = aegis.tabs as unknown as {
@@ -183,10 +173,6 @@ describe('getBookmarkResults', () => {
   });
 
   it('action navigates the ACTIVE tab, not a hardcoded view id', async () => {
-    // Regression: these actions used to hardcode PRIMARY_VIEW_ID (1), so on a multi-tab
-    // session "Go back"/"Reload"/bookmarks drove tab 1 while the visible tab appeared to ignore
-    // the command. The active id is resolved at invoke time — so force a non-1 activeId here,
-    // otherwise the assertion would pass even with the old hardcoded 1.
     const results = await getBookmarkResults('GitHub');
     mockTabs.list.mockResolvedValueOnce({ activeId: 7, tabs: [] });
     await results[0].action();
@@ -223,7 +209,7 @@ describe('getActionResults', () => {
 
   it('filters actions by title', () => {
     const results = getActionResults('zoom', VIEW);
-    expect(results.length).toBe(3); // zoom in, zoom out, reset zoom
+    expect(results.length).toBe(3);
     expect(results.map((r) => r.id)).toContain('action.zoomIn');
     expect(results.map((r) => r.id)).toContain('action.zoomOut');
     expect(results.map((r) => r.id)).toContain('action.zoomReset');
@@ -265,8 +251,6 @@ describe('getActionResults', () => {
     expect(ids).toContain('action.openSidebarSaved');
   });
 
-  // BUG(F27): the palette is the only keyboard-reachable seam for "open the sidebar on
-  // History" — `aegis:toggleSidebar` cannot pick a tab, and App's default is 'saved'.
   it('the open-sidebar actions name a REAL tab, so the shell cannot open the wrong one', async () => {
     const details: unknown[] = [];
     const h = (e: Event): void => {
@@ -280,8 +264,6 @@ describe('getActionResults', () => {
     } finally {
       window.removeEventListener('aegis:openSidebar', h);
     }
-    // The shell compares against `'history' | 'saved'` and IGNORES anything else, so a typo
-    // here would be a silently dead action.
     expect(details).toEqual(['history', 'saved']);
   });
 
@@ -290,7 +272,7 @@ describe('getActionResults', () => {
     const toggleResult = results.find((r) => r.id === 'action.toggleAdblock');
     expect(toggleResult).toBeDefined();
     await toggleResult!.action();
-    expect(mockAdblock.setEnabled).toHaveBeenCalledWith(false); // was true, toggles to false
+    expect(mockAdblock.setEnabled).toHaveBeenCalledWith(false);
   });
 
   it('zoomIn action reads current factor and increments', async () => {
@@ -307,17 +289,11 @@ describe('getActionResults', () => {
 describe('getSettingsResults', () => {
   it('returns matching settings tabs', () => {
     const results = getSettingsResults('sec');
-    // 'sec' matches 'search' (fuzzy: s,e,c). The Security section's Overview tab is
-    // labelled "Overview", so 'sec' does NOT match it any more — the section split
-    // renamed that tab, and this expectation had encoded the old label.
     expect(results.map((r) => r.title)).toContain('Search');
     expect(results.map((r) => r.title)).not.toContain('Security');
     expect(results[0].category).toBe('settings');
   });
 
-  // Each Security tab is separately reachable by name. `fuzzyMatch` is applied to the
-  // LABEL only, so a tab whose label was renamed silently stops being findable — which is
-  // why the section split needs this rather than a count.
   it('finds each split Security tab by its own name', () => {
     for (const [query, title] of [
       ['overview', 'Overview'],
@@ -335,7 +311,7 @@ describe('getSettingsResults', () => {
 
   it('returns all settings when query is empty', () => {
     const results = getSettingsResults('');
-    expect(results.length).toBe(7); // mocked TAB_ORDER has 7 entries
+    expect(results.length).toBe(7);
   });
 
   it('all results have required fields', () => {
@@ -362,10 +338,6 @@ describe('getSettingsResults', () => {
     dispatchSpy.mockRestore();
   });
 
-  // The assertion above only proves the event was DISPATCHED. It stayed green for the
-  // whole life of this feature while nothing listened, so all fifteen "open settings…"
-  // palette entries were silent no-ops. These tests register a real listener and assert
-  // it actually receives the event, so a future rename that breaks the seam fails here.
   it('every chrome-agnostic palette action reaches a real listener', () => {
     const seen: string[] = [];
     const listen = (type: string) => {
@@ -395,14 +367,6 @@ describe('getSettingsResults', () => {
   });
 
   it('the openSettings detail carries a real SettingsTab, not an arbitrary string', () => {
-    // The listener calls openSettings(detail.tab), and `openSettings` falls back to
-    // 'appearance' for anything it does not recognise — so a mismatched tab id would
-    // silently open the WRONG settings tab rather than failing. Assert the emitted
-    // detail is a real tab id for every tab the palette can offer.
-    //
-    // NOTE: this file mocks SettingsModal, so TAB_ORDER is the 7-entry mock above
-    // (not the app's real 17-tab rail). `getSettingsResults` takes a fuzzy LABEL query,
-    // not a tab id — querying by id returns nothing.
     const MOCKED_TAB_ORDER = [
       'appearance',
       'search',
@@ -418,7 +382,6 @@ describe('getSettingsResults', () => {
     };
     window.addEventListener('aegis:openSettings', h);
     try {
-      // An empty query yields every settings tab, so this covers all of them at once.
       const all = getSettingsResults('');
       expect(all.length).toBe(MOCKED_TAB_ORDER.length);
       for (const r of all) {
@@ -434,11 +397,6 @@ describe('getSettingsResults', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Action closures. Every entry in the static action list must actually DO
-// something when picked — an action closure that silently no-ops is invisible
-// to a title-filtering test, which is why each one is driven here.
-// ---------------------------------------------------------------------------
 describe('every action does what its title promises', () => {
   const byId = (id: string) => {
     const action = getActionResults('', VIEW).find((a) => a.id === id);
@@ -458,8 +416,6 @@ describe('every action does what its title promises', () => {
 
     vi.clearAllMocks();
     await byId('action.newPrivateTab').action();
-    // The third argument is what makes it PRIVATE; asserting the whole call
-    // matters because a dropped flag still opens a tab.
     expect(mockTabs.create).toHaveBeenCalledWith(undefined, false, true);
   });
 
@@ -475,7 +431,6 @@ describe('every action does what its title promises', () => {
 
   it("steps zoom down by a tenth from the tab's real current factor", async () => {
     await byId('action.zoomOut').action();
-    // Read-modify-write: 1.5 - 0.1. A hardcoded factor would drift silently.
     expect(mockZoom.set).toHaveBeenCalledWith(7, 1.4);
   });
 

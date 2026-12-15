@@ -1,4 +1,3 @@
-// src/components/AllowlistTab.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -57,7 +56,6 @@ describe('AllowlistTab', () => {
     render(<AllowlistTab {...p} />);
     await userEvent.click(screen.getByRole('button', { name: /clear all/i }));
     expect(confirm).toHaveBeenCalled();
-    // Give the rejected confirm promise a tick to settle.
     await Promise.resolve();
     expect(p.clearAllowlist).not.toHaveBeenCalled();
   });

@@ -3,13 +3,9 @@ import type { FormWillSubmit } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
 
 export interface UseAutofillSave {
-  /** Credentials awaiting the user's save/dismiss decision (null when idle). */
   pending: FormWillSubmit | null;
-  /** Whether a vault record already covers these credentials. */
   alreadySaved: boolean;
-  /** Save the pending credentials to the vault. */
   save(): Promise<void>;
-  /** Dismiss without saving. */
   dismiss(): void;
 }
 

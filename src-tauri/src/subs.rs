@@ -1,18 +1,8 @@
-//! Filter-list subscriptions (subs.* IPC). Each subscription is a remote filter
-//! list (EasyPrivacy, regional/language lists, …) fetched over HTTPS, cached to
-//! disk, and folded into the ad-block engine alongside EasyList + custom rules.
-//!
-//! Fetching runs on a background thread so the IPC call returns immediately (no
-//! UI stall): `subs.add` inserts the row optimistically, then the fetch fills the
-//! cache, stamps `lastUpdated`/`hash`, and re-installs the engine. `enabled_text`
-//! concatenates the cached text of every enabled subscription for install_adblock.
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::jsonstore;
 
-/// Stable list id from a URL: the last path segment without a `.txt` suffix
-/// (matches the Electron app's `listIdFromUrl`).
 fn list_id_from_url(url: &str) -> String {
     let last = url.rsplit('/').find(|s| !s.is_empty()).unwrap_or(url);
     last.strip_suffix(".txt").unwrap_or(last).to_string()
@@ -28,21 +18,6 @@ fn subs_dir<R: Runtime>(app: &AppHandle<R>) -> std::path::PathBuf {
     dir
 }
 
-/// Reject a `listId` that is not exactly ONE safe path component, with the reason.
-///
-/// `list_id` reaches the cache path from two very different places: derived from a URL
-/// by `list_id_from_url` (a URL's last non-empty segment, so never a separator — though
-/// it CAN be `.` or `..`), and read VERBATIM off a `subs.json` row. A row is
-/// attacker-reachable: `data.import` writes `subs` rows with only `hlc`/`savedAt`
-/// restamped, so a bundle can plant any `listId` at all. `Path::join` then either walks
-/// out of the cache dir (`../../…`) or REPLACES it outright when the id is absolute, and
-/// `write_atomic_inner` calls `create_dir_all` on the parent first — so the write lands.
-/// `remove_file` reaches the same path, so the traversal also DELETES.
-///
-/// Containment is therefore enforced on the ID, not on the joined path. A lexical
-/// `Path::starts_with` guard would be theatre: it never normalises `..`, and a write
-/// target need not exist to be a write target. Requiring a single component makes the
-/// join provably a child of `subs_dir`, which `cache_path` then asserts structurally.
 fn safe_list_id(list_id: &str) -> Result<(), String> {
     if list_id.is_empty() {
         return Err("the subscription list id is empty".into());
@@ -68,9 +43,6 @@ fn safe_list_id(list_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `<cache>/subs/<listId>.txt`, or `Err` if `list_id` is not a single safe component
-/// (see `safe_list_id`). Every cache read, write and unlink goes through here, so there
-/// is exactly one place to audit for containment.
 fn cache_path<R: Runtime>(app: &AppHandle<R>, list_id: &str) -> Result<std::path::PathBuf, String> {
     safe_list_id(list_id)?;
     let dir = subs_dir(app);
@@ -90,13 +62,9 @@ fn hash_text(text: &str) -> String {
     format!("{:x}", h.finish())
 }
 
-/// Largest filter-list body accepted (16 MiB — EasyList is ~2 MB).
 const MAX_LIST_BYTES: u64 = 16 * 1024 * 1024;
-/// Redirect hops followed for one list fetch.
 const MAX_LIST_REDIRECTS: usize = 10;
 
-/// Read at most `cap` bytes; a body LONGER than that is refused rather than truncated (a
-/// truncated list is a silently different rule set). Reads `cap + 1` to tell the two apart.
 fn read_capped(r: impl std::io::Read, cap: u64) -> Result<String, String> {
     use std::io::Read;
     let mut buf = Vec::new();
@@ -109,15 +77,10 @@ fn read_capped(r: impl std::io::Read, cap: u64) -> Result<String, String> {
     String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
-/// Whether a redirect to `next` may be followed after `hops` earlier ones: https only (an
-/// https list redirecting to http would hand a path attacker exactly the rewrite the https
-/// requirement exists to prevent), and a bounded chain.
 fn redirect_allowed(next: &str, hops: usize) -> bool {
     hops < MAX_LIST_REDIRECTS && next.starts_with("https://")
 }
 
-/// Blocking HTTPS GET on a dedicated thread (so an ambient async runtime can't
-/// make `reqwest::blocking` panic). 2xx → body text.
 fn fetch_text(url: String) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err(format!(
@@ -154,9 +117,6 @@ fn fetch_text(url: String) -> Result<String, String> {
     })?
 }
 
-/// Concatenated text of every ENABLED subscription, read from cache. Folded into
-/// the engine by `install_adblock`. Subscriptions with no cache yet contribute
-/// nothing (so a still-fetching or failed list is simply absent).
 pub fn enabled_text<R: Runtime>(app: &AppHandle<R>) -> String {
     let mut out = String::new();
     for row in jsonstore::load(app, "subs") {
@@ -178,14 +138,6 @@ pub fn enabled_text<R: Runtime>(app: &AppHandle<R>) -> String {
     out
 }
 
-/// The built-in default subscriptions seeded on first run — uBlock Origin's
-/// default-enabled set. Their rules ALSO ship baked-in via `adblock_lists` (the static
-/// bundle still blocks day-one + offline and feeds the Win/macOS cosmetic injector,
-/// which is NOT fed subscriptions), so seeding them here just makes them visible and
-/// self-refreshing in the Filter Lists UI. The `listId` is FIXED (not derived from the
-/// URL) so the cache file is a clean `<listId>.txt` matching the bundled list name —
-/// Peter Lowe's has no plain `.txt` URL, hence the explicit id. `abuse-tlds` is NOT here:
-/// it is Aegis-curated with no upstream URL, so it stays baked-only.
 const DEFAULTS: &[(&str, &str)] = &[
     ("easylist", "https://easylist.to/easylist/easylist.txt"),
     (
@@ -198,11 +150,6 @@ const DEFAULTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Ensure the built-in default subscriptions exist in the `subs` store (idempotent,
-/// tombstone-aware). Returns the `(listId, url)` of rows newly added this call. A
-/// default is skipped if a row with its `listId` already exists — INCLUDING a
-/// tombstoned one — so a user who removed a default is never overruled. Pure store
-/// mutation, triggers no network (`seed_defaults` is the boot wrapper; it does NOT fetch).
 fn ensure_default_rows<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, String)> {
     jsonstore::with_store_lock("subs", || {
         let mut items = jsonstore::load_synced(app, "subs");
@@ -229,39 +176,18 @@ fn ensure_default_rows<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, String)> 
     })
 }
 
-/// Seed the built-in default subscriptions on first run. Called once from `lib.rs`
-/// setup (alongside `adblock::seed_from_disk`). Seeds the ROWS only — it deliberately
-/// does NOT kick off a fetch: the baked-in `adblock_lists` copies already provide these
-/// rules, so blocking is unaffected, and an immediate boot fetch would trigger a
-/// content-filter reinstall storm — on Linux each completed fetch re-applies the WebKit
-/// content filters (`install_adblock`, heavy + disruptive to an in-flight find-in-page
-/// or the active page). The defaults refresh on the user's "Update all"
-/// (`lists.updateNow`) or when toggled off→on (both already fetch + reinstall, which is
-/// expected at that point). No-op once seeded; never resurrects a removed default.
 pub fn seed_defaults<R: Runtime>(app: &AppHandle<R>) {
     ensure_default_rows(app);
 }
 
-/// Whether enabling a subscription should trigger an immediate background fetch. A list
-/// we've never fetched (no cache) normally fetches when first enabled — EXCEPT a built-in
-/// default, which is already covered by the baked-in `adblock_lists` copy and refreshes
-/// only on explicit "Update all". This keeps toggling a default off→on from surprising the
-/// user with a multi-MB download + content-filter reinstall (and keeps the engine reapply
-/// off the critical path — the live autopilot's find-in-page check caught exactly that
-/// collision when the seeded `easylist` re-fetched on toggle).
 fn should_fetch_on_enable(enabled: bool, never_fetched: bool, builtin: bool) -> bool {
     enabled && never_fetched && !builtin
 }
 
-/// Rebuild + reapply ad-block after a subscription change, on every platform (Linux
-/// WebKit filters + the engine FilterSet reload via adblock_refresh).
 fn reinstall_adblock<R: Runtime>(app: &AppHandle<R>) {
     crate::adblock_refresh::refresh(app);
 }
 
-/// Fetch a subscription in the background, cache it, stamp `lastUpdated`/`hash` on
-/// its row, re-install the engine, and notify the renderer. On failure the row
-/// keeps `lastUpdated: null` (shows as "never updated") and contributes no rules.
 fn fetch_in_background<R: Runtime>(app: AppHandle<R>, list_id: String, url: String) {
     std::thread::spawn(move || match fetch_text(url) {
         Ok(text) => {
@@ -302,11 +228,6 @@ fn url_of(items: &[Value], list_id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Kick off a background refresh of every enabled subscription and return immediately. The
-/// `ipc` command is synchronous and runs on the UI thread (wry delivers the IPC message
-/// there), so doing the up-to-25s network fetch inline would freeze the whole window. The
-/// per-source result is delivered to the renderer via the `lists.updateResult` event when the
-/// background pass finishes (`run_update` also emits `subs.changed` if anything changed).
 pub fn update_now<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -315,10 +236,6 @@ pub fn update_now<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// Re-fetch every ENABLED subscription, refresh its cache + stamp, re-install the
-/// engine once, and return a `ListUpdateResult` (per-source ok/error + timestamp).
-/// Fetches run concurrently so wall-time is the slowest single list. Runs on the
-/// `update_now` background thread.
 fn run_update<R: Runtime>(app: &AppHandle<R>) -> Value {
     let now = jsonstore::now_ms();
     let enabled: Vec<(String, String)> = jsonstore::load(app, "subs")
@@ -382,7 +299,6 @@ fn run_update<R: Runtime>(app: &AppHandle<R>) -> Value {
     json!({ "perSource": per_source, "lastUpdated": now })
 }
 
-/// Handle `subs.*`. Returns `None` if not a subs channel.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -514,16 +430,6 @@ mod tests {
     use super::*;
     use crate::test_support::with_tmp_app;
 
-    /// The `subs.*` dispatch arms must hold the per-store lock across their whole
-    /// `load` -> mutate -> `save`, or concurrent removals resurrect rows.
-    ///
-    /// The per-subscription fetch thread and the bulk "Update all" both already held the
-    /// lock (and their comments say why); the UI's own `subs.add` / `setEnabled` / `remove`
-    /// arms did not, so a fetch landing between a remove's load and its save undid the
-    /// removal — and because the save SUCCEEDED nothing reported it, so the row the user
-    /// just deleted came back. `subs.remove` is used here because it touches no network
-    /// (a fetch would spawn a thread per call and 200 of those is a different test).
-    /// Asserted on the rows that STAY GONE, which is the observable.
     #[test]
     fn concurrent_removals_lose_no_row() {
         const THREADS: i64 = 4;
@@ -597,8 +503,6 @@ mod tests {
         assert_eq!(url_of(&items, "missing"), None);
     }
 
-    /// Audit 4.1 / D3: a filter list decides what this browser blocks AND what it exempts
-    /// (`@@` rules), so fetching one over plain http let anyone on the path rewrite it.
     #[test]
     fn add_rejects_plain_http() {
         with_tmp_app(|app| {
@@ -612,16 +516,12 @@ mod tests {
         });
     }
 
-    /// An http subscription stored by an older build (or a synced/imported row) must not be
-    /// fetched either — refused before any connection is made.
     #[test]
     fn fetching_a_non_https_url_is_refused_before_connecting() {
         let err = fetch_text("http://127.0.0.1:9/never".into()).expect_err("refused");
         assert!(err.contains("https"), "got {err}");
     }
 
-    /// A list body is read with a hard cap, so a hostile (or broken) server cannot make the
-    /// updater buffer an unbounded body in memory.
     #[test]
     fn a_list_body_over_the_cap_is_refused() {
         let ok = read_capped(std::io::Cursor::new(vec![b'a'; 10]), 10).expect("at the cap");
@@ -629,8 +529,6 @@ mod tests {
         assert!(read_capped(std::io::Cursor::new(vec![b'a'; 11]), 10).is_err());
     }
 
-    /// A redirect may only stay on https: an https list that redirects to http would hand the
-    /// path-attacker the very rewrite the https requirement exists to stop.
     #[test]
     fn redirects_are_followed_only_to_https() {
         assert!(redirect_allowed("https://cdn.example/list.txt", 0));

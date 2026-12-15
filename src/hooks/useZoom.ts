@@ -3,17 +3,6 @@ import type { ViewId } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';
 import { clampZoom, formatZoom, stepZoom, ZOOM_DEFAULT } from '../lib/zoom';
 
-/**
- * Owns page-zoom state for the active view.
- *
- * - Seeds `factor` from `aegis.zoom.get(activeId)` on mount and on every tab switch.
- * - Subscribes to `aegis.zoom.onChanged`, applying updates only when `viewId` matches.
- * - `zoomIn` / `zoomOut` step along the Chrome-style discrete zoom ladder, apply
- *   optimistically, then call `aegis.zoom.set` (the `onChanged` event confirms).
- * - `reset` restores `ZOOM_DEFAULT` optimistically and calls `aegis.zoom.reset`.
- * - `setFactor` applies an arbitrary clamped factor.
- * - `percent` is a human-readable string ("100%", "125%", …) derived from `factor`.
- */
 export function useZoom(activeId: ViewId): {
   factor: number;
   percent: string;
@@ -24,7 +13,6 @@ export function useZoom(activeId: ViewId): {
 } {
   const [factor, setFactor] = useState(ZOOM_DEFAULT);
 
-  // BUG(F2): these were two effects, with the seed (`zoom.get`) first. `onChanged` registers
   useEffect(() => {
     const off = aegis.zoom.onChanged((s) => {
       if (s.viewId === activeId) setFactor(s.factor);

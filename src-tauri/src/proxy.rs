@@ -1,27 +1,9 @@
-//! Pure `ProxyConfig` parse/validate/URI core. No Tauri types — fully unit-tested.
-//! The Tauri layer reads `default_uri()` and `bypass_hosts` to configure the content
-//! webview's proxy on every platform.
-
 use serde_json::Value;
 use std::net::ToSocketAddrs;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Parsed, validated proxy configuration.
-///
-/// Field invariants (enforced by `from_value`, not the struct itself):
-/// - `mode`   : `"off"` | `"proxy"` (anything else → `is_active()` == false)
-/// - `scheme` : `"http"` | `"socks5"` (anything else → `is_active()` == false)
-/// - `host`   : trimmed; empty string when absent
-/// - `port`   : 0 when absent or out of range (1–65535)
-/// - `bypass_hosts`: trimmed, non-empty strings from a JSON array of strings
-///
-/// The canonical on-disk and IPC key for `bypass_hosts` is `"bypassHosts"` (matching
-/// `settings.json`, `state_json`, and the TS `ProxyConfig` interface). The `serde`
-/// rename ensures `serde_json::to_value` writes `"bypassHosts"` and `from_value`
-/// reads it back — preventing the silent data-loss bug where persisted bypass hosts
-/// were lost on restart because serde wrote `"bypass_hosts"` but `from_value` read `"bypass"`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ProxyConfig {
     pub mode: String,
@@ -33,12 +15,6 @@ pub struct ProxyConfig {
 }
 
 impl ProxyConfig {
-    /// Parse a `serde_json::Value` (expected: a JSON object from the settings store)
-    /// into a `ProxyConfig`. Missing or invalid fields fall back to safe defaults:
-    /// `mode = "off"`, `scheme = "http"`, `host = ""`, `port = 0`, `bypass = []`.
-    ///
-    /// Out-of-range ports (0 or > 65535) are stored as 0, which makes `is_active()`
-    /// return `false` so a broken config is never silently applied.
     pub fn from_value(v: &serde_json::Value) -> Self {
         let mode = v
             .get("mode")
@@ -94,11 +70,6 @@ impl ProxyConfig {
         }
     }
 
-    /// Returns `true` iff the config is fully valid and the proxy should be applied:
-    /// - `mode == "proxy"`
-    /// - `scheme` is one of `"http"` or `"socks5"`
-    /// - `host` is non-empty
-    /// - `port` is in 1–65535
     pub fn is_active(&self) -> bool {
         self.mode == "proxy"
             && (self.scheme == "http" || self.scheme == "socks5")
@@ -106,8 +77,6 @@ impl ProxyConfig {
             && self.port >= 1
     }
 
-    /// Build the proxy URI string: `"<scheme>://<host>:<port>"`.
-    /// Returns `None` when `is_active()` is false (i.e. mode=off, invalid config).
     pub fn default_uri(&self) -> Option<String> {
         if !self.is_active() {
             return None;
@@ -116,19 +85,6 @@ impl ProxyConfig {
     }
 }
 
-/// True for a hostname/IP literal we are willing to interpolate into a proxy URI.
-///
-/// The value reaches `default_uri()` and from there, on Windows, a Chromium/WebView2
-/// `additional_browser_args` string built by `nav` as ` --proxy-server={uri}`. That is
-/// a *command line*, so a single space terminates the argument and everything after it
-/// becomes another browser switch: a host of
-/// `127.0.0.1:1 --remote-debugging-port=9222 --disable-web-security` would inject
-/// switches into every content webview Aegis later spawns, and `--remote-debugging-port`
-/// opens a DevTools-protocol endpoint that fully controls the pages inside it.
-///
-/// Validating here, in the one place a `ProxyConfig` is ever built, means no consumer has
-/// to remember to re-check — and because `is_active()` already requires a non-empty host,
-/// a rejected host simply disables the proxy instead of being applied unsafely.
 fn is_valid_proxy_host(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
@@ -137,13 +93,6 @@ fn is_valid_proxy_host(s: &str) -> bool {
         })
 }
 
-/// True for a `--proxy-bypass-list` entry.
-///
-/// Wider than the host rule, because Chromium's bypass syntax legitimately uses
-/// wildcards (`*.example.com`), CIDR (`10.0.0.0/8`), host:port, and the literal
-/// `<local>`. The characters that must NOT appear are the ones that would break out of
-/// the single switch these get joined into: whitespace, `=`, quotes, and `;` — the join
-/// separator itself.
 fn is_valid_bypass_host(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
@@ -156,8 +105,6 @@ fn is_valid_bypass_host(s: &str) -> bool {
         })
 }
 
-/// Managed proxy state. Seeded from `settings::proxy_config` at boot;
-/// updated on `proxy.setConfig` / `proxy.clear`.
 pub struct ProxyState(pub Mutex<ProxyConfig>);
 
 impl Default for ProxyState {
@@ -172,8 +119,6 @@ impl Default for ProxyState {
     }
 }
 
-/// Read the current `ProxyConfig` from managed state, falling back to the
-/// settings store if the state is not managed (e.g. minimal test harness).
 pub fn current<R: Runtime>(app: &AppHandle<R>) -> ProxyConfig {
     if let Some(st) = app.try_state::<ProxyState>() {
         return st.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -181,7 +126,6 @@ pub fn current<R: Runtime>(app: &AppHandle<R>) -> ProxyConfig {
     ProxyConfig::from_value(&crate::settings::proxy_config(app))
 }
 
-/// Build the JSON payload returned by `proxy.getState` and emitted as `proxy.state`.
 fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     let cfg = current(app);
     let active = cfg.is_active();
@@ -197,27 +141,6 @@ fn state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     })
 }
 
-/// Apply the active proxy config to a single content webview (identified by tab id).
-/// Linux: routes through WebKitGTK `WebsiteDataManager::set_network_proxy_settings` (live).
-/// Windows: SPAWN-TIME only — the proxy is baked into `--proxy-server` via
-///   `additional_browser_args` in `nav::spawn_tab` at webview creation. WebView2 browser
-///   args are IMMUTABLE after creation, so this live setter is a deliberate no-op: changing
-///   the proxy on Windows takes effect only when the tab is reloaded / a new tab is opened.
-///   The `apply` → `emit_event("proxy.state")` path still runs so the chrome's UI reflects
-///   the new config immediately; only the actual egress proxy of live open tabs is unaffected.
-///   (Task 9 docs should surface: "On Windows, reload the tab to apply a proxy change.")
-/// macOS: NOT implemented — direct connection (no proxy applied).
-///   The proper fix is a hand-rolled Network.framework / objc2 binding that sets
-///   `WKWebsiteDataStore.proxyConfigurations` (macOS 14+). That binding requires
-///   `nw_proxy_config_*` / `nw_endpoint_create_host` FFI signatures that cannot be
-///   verified without a macOS toolchain (objc2 cannot be compiled from Linux).
-///   Deferred to a Mac-developer follow-up (sub-project I). macOS builds and runs,
-///   just with no proxy support.
-///   The 383-line implementation guide that used to live at
-///   `docs/roadmap/macOS-proxy-bindings.md` was deleted in commit 58d2c4b and is NOT
-///   recoverable from this repo — this is genuinely lost institutional knowledge, so the
-///   macOS tier has to be re-derived from scratch (objc2 / Network.framework bindings,
-///   which cannot be compiled or verified from Linux).
 pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let cfg = current(app);
     #[cfg(target_os = "linux")]
@@ -228,13 +151,6 @@ pub fn apply_to_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let _ = (id, cfg);
 }
 
-/// Re-apply the active proxy config to every existing live content webview, then
-/// emit `proxy.state` so the chrome reflects the new config immediately.
-///
-/// On Android: also pushes the config to `ANDROID_PROXY_CONFIG` so the Kotlin
-/// boot-apply (and any subsequent `NativeProxy.proxyConfig()` call) reads the
-/// current config without an `AppHandle`. The chrome's `AegisAndroid.setProxy` /
-/// `clearProxy` bridge methods apply it to `ProxyController` process-globally.
 pub fn apply<R: Runtime>(app: &AppHandle<R>) {
     if let Some(s) = app.try_state::<crate::tabs::Tabs>() {
         let ids: Vec<u32> = s.reg.lock().unwrap_or_else(|e| e.into_inner()).all_ids();
@@ -247,20 +163,9 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>) {
     crate::emit_event(app, "proxy.state", state_json(app));
 }
 
-/// Android-only: the serialized proxy config the `NativeProxy.proxyConfig()` JNI getter
-/// reads. Seeded at boot (by `apply` → here) and updated on every `proxy.setConfig` /
-/// `proxy.clear` (again via `apply`). The JNI getter has no `AppHandle`, so the config
-/// is pushed into this global by the Rust side.
-///
-/// The value is a compact JSON object matching the `ProxyConfig` serde shape:
-/// `{"mode":"proxy","scheme":"http","host":"...","port":8080,"bypassHosts":[...]}`.
-/// The Kotlin side parses it, then calls `ProxyController.setProxyOverride` /
-/// `clearProxyOverride` through the `AegisAndroid` bridge.
 #[cfg(target_os = "android")]
 static ANDROID_PROXY_CONFIG: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
-/// Push the current proxy config to the Android-side global so the Kotlin boot-apply
-/// can read it via the `NativeProxy.proxyConfig()` JNI getter. Android-only.
 #[cfg(target_os = "android")]
 pub fn note_config(cfg: &ProxyConfig) {
     let json = serde_json::to_string(cfg).unwrap_or_default();
@@ -269,13 +174,6 @@ pub fn note_config(cfg: &ProxyConfig) {
     }
 }
 
-/// JNI bridge for Android's `NativeProxy.proxyConfig()`. Returns the serialized
-/// `ProxyConfig` JSON for the current proxy settings, so the Kotlin boot-apply can
-/// call `ProxyController.setProxyOverride` without an `AppHandle`. Returns a null
-/// jstring on failure (Kotlin treats that as "use direct / no proxy").
-///
-/// Panic-safe via `catch_unwind` — a JNI frame that unwinds across a non-unwinding
-/// boundary causes SIGABRT (see the Android JNI crash gotcha in the project memory).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -296,7 +194,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeProxy_proxyConfig<'a>(
     }
 }
 
-/// Route `proxy.*` IPC channels. Returns `None` for unowned channels.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -337,22 +234,6 @@ pub fn dispatch<R: Runtime>(
     }
 }
 
-/// TCP-connect probe: attempts to reach `cfg.host:cfg.port` within 3 s.
-/// Returns `{ ok, latencyMs?, error? }`.
-///
-/// **Module-private on purpose**, but the guarantee is narrower than it looks and is worth
-/// being precise about. `pub` → private stops *other modules* from adopting this for a new
-/// channel (the realistic regression: someone adds a `proxy.testSomething` and reaches for the
-/// probe directly). It does **not** stop the `proxy.testConnection` arm in this same file from
-/// being re-pointed at it, because `dispatch` can still name a module-private item. That arm
-/// is covered only end-to-end by
-/// `the_test_connection_channel_answers_through_the_bounded_probe`, which cannot tell a
-/// bounded call from an unbounded one — a reachable host answers identically either way.
-/// Closing that last gap needs a source-level check on the arm, which is deliberately not
-/// added here; the two `await_probe` tests are what pin the bounding itself.
-///
-/// Proves host:port is TCP-reachable, NOT that traffic egresses through the proxy.
-/// The live egress trace (Task 9) is the definitive proof.
 fn test_connection(cfg: &ProxyConfig) -> Value {
     if cfg.host.is_empty() {
         return serde_json::json!({ "ok": false, "error": "host is empty" });
@@ -376,29 +257,8 @@ fn test_connection(cfg: &ProxyConfig) -> Value {
     }
 }
 
-/// How long the IPC thread will wait for a TCP probe before giving up on it.
-///
-/// Strictly greater than the probe's own 3 s connect timeout so a *reachable* host always
-/// gets to report its real latency rather than being cut off at the budget.
 const PROBE_BUDGET: Duration = Duration::from_secs(4);
 
-/// Run `work` on a worker thread and wait up to `budget` for its result.
-///
-/// `proxy.testConnection` is reached through `ipc`, a **synchronous** `#[tauri::command]`,
-/// so it runs on the UI thread. The probe it performs is not safely bounded there: the DNS
-/// lookup in [`test_connection`] is `to_socket_addrs()`, which has **no timeout of its own**
-/// and blocks for as long as the platform resolver takes (tens of seconds on a broken or
-/// captive network), and only the TCP connect after it is capped. On a bad network, pressing
-/// "Test connection" therefore froze the entire window — toolbar, tab strip and page — for
-/// the length of a DNS timeout, with no way to cancel it.
-///
-/// std offers no way to put a deadline on `to_socket_addrs`, so rather than pretend the work
-/// is bounded we move it off the UI thread and bound only the *wait*. That is the property
-/// that actually matters: the UI is released after `budget` no matter what the resolver does.
-///
-/// The abandoned worker is not cancelled — `std::thread` has no join-with-timeout — but it
-/// terminates on its own once the resolver gives up, its result is simply dropped, and at
-/// most one exists per probe the user explicitly asked for.
 fn await_probe<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     budget: Duration,
@@ -410,23 +270,10 @@ fn await_probe<T: Send + 'static>(
     rx.recv_timeout(budget).ok()
 }
 
-/// The `proxy.testConnection` entry point: [`test_connection`] on a worker thread, with the
-/// UI thread's wait capped at [`PROBE_BUDGET`].
-///
-/// On timeout it reports a *distinct* error rather than a bare failure. "Timed out" and
-/// "refused" are different diagnoses for the user (a firewall/blackhole vs a dead proxy),
-/// and collapsing them into one `ok: false` is the same class of bug as `form.detectLoginForm`
-/// answering `false` for a page it never inspected.
 pub fn test_connection_bounded(cfg: ProxyConfig) -> Value {
     test_connection_within(move || test_connection(&cfg), PROBE_BUDGET)
 }
 
-/// [`test_connection_bounded`] with both the work and the budget injectable.
-///
-/// The work is a parameter for the same reason the budget is: a test has to be able to
-/// provoke the timeout arm **deterministically**. Note that a closed *loopback* port is not a
-/// slow probe — the kernel refuses it instantly, so it comes back well inside any budget and
-/// can never exercise this path. Injecting the work is the only reliable way in.
 fn test_connection_within(
     work: impl FnOnce() -> Value + Send + 'static,
     budget: Duration,
@@ -556,11 +403,6 @@ mod tests {
         assert!(c.bypass_hosts.is_empty());
     }
 
-    /// Regression guard for the bypass-hosts data-loss bug:
-    /// `serde_json::to_value` (used by `proxy.setConfig` to persist) must write
-    /// `"bypassHosts"` (not `"bypass_hosts"`), and `from_value` must read it back —
-    /// so bypass hosts survive a restart.  This test FAILS before the fix and PASSES
-    /// after (the `#[serde(rename = "bypassHosts")]` + array `from_value` path).
     #[test]
     fn bypass_hosts_survive_serde_roundtrip() {
         let original = ProxyConfig {
@@ -740,9 +582,6 @@ mod tests {
         assert!(result.get("latencyMs").is_some());
     }
 
-    /// The end-to-end check that the `proxy.testConnection` arm is still owned here and still
-    /// answers. The *bounding* itself is pinned by the two tests above plus the module-private
-    /// `test_connection` (re-pointing the arm at it would not compile).
     #[test]
     fn the_test_connection_channel_answers_through_the_bounded_probe() {
         use std::net::TcpListener;
@@ -839,19 +678,6 @@ mod tests {
         assert!(!joined.contains(';') || joined.matches(';').count() == 4);
     }
 
-    /// The regression: a settings write that cannot land used to panic.
-    ///
-    /// `settings::write` returns `Err` for a missing app-data dir (`settings.rs`) and
-    /// propagates `write_atomic`'s error, so a full disk, a read-only mount, or a directory
-    /// sitting where `settings.json` belongs all reached that `.expect`. Tauri does not
-    /// `catch_unwind` a command body — `tauri-macros`' `body_blocking` emits a plain
-    /// `let result = $path(args)` and propagates — so the panic unwound out of the GUI thread
-    /// and took the process down, from the Apply / Turn-off / Test buttons in
-    /// `ProxySettingsTab.tsx`.
-    ///
-    /// `block_store_file` puts a non-empty DIRECTORY at the store path. That is the portable
-    /// way to force this: `chmod 0500` is a no-op for a process running as root, which would
-    /// make the test silently vacuous (it would pass without the fix too).
     #[test]
     fn a_failed_settings_write_is_reported_rather_than_aborting_the_process() {
         crate::test_support::with_tmp_app(|app| {
@@ -875,17 +701,6 @@ mod tests {
         });
     }
 
-    /// The persisted bytes are `serde_json::to_value` of the SANITISED `ProxyConfig`, never
-    /// the caller's object.
-    ///
-    /// This is what routing through the shared region buys beyond the panic fix, and it is the
-    /// load-bearing half of the security story: the host is interpolated into
-    /// ` --proxy-server={uri}` inside Chromium's `additional_browser_args` on Windows, a
-    /// command line, so `1.2.3.4 --remote-debugging-port=9222` would inject a DevTools
-    /// endpoint into every content webview spawned afterwards. `ProxyConfig::from_value`
-    /// blanks the host, `is_active()` then requires a non-empty host, and that blanked struct
-    /// is what reaches the store. Reading it back off disk is the only honest check — the
-    /// `from_value` unit tests above can pass while the arm stores something else.
     #[test]
     fn the_persisted_proxy_is_the_sanitised_config_not_the_callers_bytes() {
         crate::test_support::with_tmp_app(|app| {
@@ -915,11 +730,6 @@ mod tests {
         });
     }
 
-    /// The owner-approved consequence of routing the arm through `apply_local`: a proxy change
-    /// now reaches the user's other paired devices, like every other non-local-only setting
-    /// (`proxy` is not in `LOCAL_ONLY_KEYS`). The arm rewrote `settings.json` without ever
-    /// calling `record_change`, so the projection held no `proxy` record at all and the config
-    /// never left the device that set it.
     #[test]
     fn a_proxy_change_becomes_a_sync_projection_record() {
         crate::test_support::with_tmp_app(|app| {
@@ -952,9 +762,6 @@ mod tests {
         });
     }
 
-    /// The happy path, end to end through the store: a set round-trips into `settings.json`,
-    /// and `proxy.clear` puts `mode: "off"` back — read back off disk, not from the returned
-    /// state object, so the persistence is what is being asserted.
     #[test]
     fn the_proxy_config_round_trips_through_the_store_and_clear_returns_to_off() {
         crate::test_support::with_tmp_app(|app| {

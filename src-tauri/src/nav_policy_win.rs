@@ -1,22 +1,11 @@
-//! Windows redirect guard: cancels scripted cross-origin top-frame redirects via
-//! WebView2's NavigationStarting event (top-frame only by definition). Policy is
-//! shared via `redirect_guard`. Install inside `content.with_webview(|pw| ...)`.
-//!
-//! Compile-verified (`cargo check --target x86_64-pc-windows-gnu` + CI msvc); the
-//! runtime behavior needs a Windows desktop to confirm.
 use tauri::AppHandle;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2NavigationStartingEventArgs,
 };
 use webview2_com::NavigationStartingEventHandler;
 
-/// Install a `NavigationStarting` handler on the content webview that cancels
-/// scripted cross-origin top-frame redirects. Call inside
-/// `content.with_webview(|pw| nav_policy_win::install(&pw, app, id))`. Fails silently
-/// (and fails OPEN) if the WebView2 isn't ready — browsing is unaffected.
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     let controller = pw.controller();
-    // SAFETY: COM objects are single-threaded apartment; this runs inside a
     unsafe {
         let Ok(core) = controller.CoreWebView2() else {
             return;
@@ -32,8 +21,6 @@ pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     }
 }
 
-/// # Safety
-/// `core` and `args` must be valid COM pointers; caller must be on the UI thread.
 unsafe fn handle(
     app: &AppHandle,
     id: u32,

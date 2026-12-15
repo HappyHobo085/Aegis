@@ -1,4 +1,3 @@
-// src/components/FavoritesManager.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -58,7 +57,6 @@ describe('FavoritesManager', () => {
   it('shows an inline error and does not add when the name is blank', async () => {
     const p = props();
     render(<FavoritesManager {...p} />);
-    // Fill only the URL — leave the name empty.
     await userEvent.type(
       screen.getByRole('textbox', { name: /new bookmark url/i }),
       'https://gamma.example/',
@@ -78,9 +76,6 @@ describe('FavoritesManager', () => {
     expect(screen.getByRole('alert')).toBeInTheDocument();
   });
 
-  // `places.rs`'s `favorites.add` rejects a url that normalizes onto a live bookmark, which
-  // is what a second add of the same page is. Before the catch this promise was floating:
-  // the rejection was an unhandled rejection and the form silently wiped the draft.
   it('reports a refused add with the core reason and KEEPS the typed draft', async () => {
     const p = props({
       add: vi.fn(async () => {
@@ -94,8 +89,6 @@ describe('FavoritesManager', () => {
       'https://gamma.example/page#comments',
     );
     await userEvent.click(screen.getByRole('button', { name: /^add bookmark$/i }));
-    // The STRING form is what a Rust `Err(String)` rejects with — `err instanceof Error`
-    // would be false and would drop the core's sentence. See lib/saveError.ts.
     expect(await screen.findByRole('alert')).toHaveTextContent(/already bookmarked/i);
     expect(screen.getByRole('textbox', { name: /new bookmark name/i })).toHaveValue('Gamma');
     expect(screen.getByRole('textbox', { name: /new bookmark url/i })).toHaveValue(
@@ -136,7 +129,6 @@ describe('FavoritesManager', () => {
       'gamma.example',
     );
     await userEvent.click(screen.getByRole('button', { name: /^add bookmark$/i }));
-    // normalizeSavedUrl prepends https:// to a schemeless host (no re-serialization).
     expect(p.add).toHaveBeenCalledWith({ name: 'Gamma', url: 'https://gamma.example' });
   });
 

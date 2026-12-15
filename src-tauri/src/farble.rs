@@ -1,22 +1,3 @@
-//! Anti-fingerprinting (farbling). A document-start JS shim that perturbs canvas/audio/
-//! WebGL/navigator-UA-CH read surfaces with DETERMINISTIC, per-frame-origin, per-session
-//! noise — so a site sees a stable-but-unique fingerprint within a session. Opt-in (default
-//! `off`); per-site allowlist escape hatch. FAIL-OPEN throughout (a shim bug never breaks a
-//! page). Honest limit: a same-world JS shim is detectable and on WebKit the UA already lies
-//! about the engine — see src-tauri/AGENTS.md. The shipped JS is single-sourced in
-//! `farble.standard.js`/`farble.strict.js` and executed by the vitest runtime test
-//! (src/lib/farbleShim.test.ts), which is AUTHORITATIVE for runtime behavior.
-//!
-//! ## One-way guarantee (no super-cookie)
-//! The session salt lives ONLY in `SESSION_SALT` (a `OnceLock`): CSPRNG-filled once at
-//! boot, NEVER serialized, NEVER written to any store/file/disk — it resets every launch,
-//! exactly like Brave's farbling seed. The page receives only `public_seed()`, which is a
-//! 16-byte HKDF-SHA256 output over the salt. HKDF is a one-way PRF: observing the output
-//! reveals NOTHING about the 256-bit input (salt), so a site cannot reconstruct the salt or
-//! predict any other origin's noise. The per-origin sub-seed is derived INSIDE the JS shim
-//! from `origin || seed` via SHA-256 (browser-native), so the Rust core never needs to be
-//! called per origin — it hands one 16-byte token to the page and the shim fans out.
-
 use hkdf::Hkdf;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -24,13 +5,8 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::jsonstore;
 
-/// Per-SESSION 256-bit salt: OS CSPRNG, generated once at boot, NEVER persisted (resets each
-/// session, like Brave's farbling seed). The page never sees it — only the one-way `public_seed`.
 static SESSION_SALT: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
 
-/// Fill the session salt from the OS CSPRNG. Idempotent (OnceLock): a second call is a no-op.
-/// Call this once near other boot inits in `setup()`. Never persisted — the salt resets
-/// on every app launch.
 pub fn init_session_salt() {
     SESSION_SALT.get_or_init(|| {
         let mut b = [0u8; 32];
@@ -45,8 +21,6 @@ pub fn init_session_salt() {
     });
 }
 
-/// Return the current session salt, initializing it if needed (lazy fallback for tests that
-/// call `public_seed` directly without calling `init_session_salt` first).
 fn salt() -> [u8; 32] {
     *SESSION_SALT.get_or_init(|| {
         let mut b = [0u8; 32];
@@ -61,17 +35,6 @@ fn salt() -> [u8; 32] {
     })
 }
 
-/// The 16-byte PUBLIC seed baked into the page shim = HKDF-SHA256(salt, "aegis-farble-seed-v1").
-///
-/// **One-way property:** HKDF is a pseudorandom function — its output is computationally
-/// indistinguishable from random bytes to anyone who doesn't hold the 256-bit `salt`. A page
-/// that observes this value (or any farbled canvas pixel, audio sample, etc. derived from it)
-/// cannot invert HKDF to recover the session salt. Therefore it cannot predict any other
-/// session's seed or, via the in-page per-origin sub-seed, any other origin's noise. This is
-/// the "not a super-cookie" guarantee.
-///
-/// **Stability:** same salt (same session) → same seed. Restarting the app produces a fresh
-/// salt → a fresh seed → all farbled values shift, so cross-session correlation is impossible.
 pub fn public_seed() -> [u8; 16] {
     let mut out = [0u8; 16];
     Hkdf::<Sha256>::new(None, &salt())
@@ -80,7 +43,6 @@ pub fn public_seed() -> [u8; 16] {
     out
 }
 
-/// Hex-encode `public_seed()` — the form baked into the document-start script tag.
 pub fn seed_hex() -> String {
     let s = public_seed();
     let mut h = String::with_capacity(32);
@@ -90,15 +52,6 @@ pub fn seed_hex() -> String {
     h
 }
 
-/// The document-start JS shim for `level`. Returns `""` (no interference) when
-/// `off`/allowlisted, else the appropriate shim JS with the `__AEGIS_FARBLE_SEED__`
-/// placeholder replaced by the real hex seed — so the seed is baked into the IIFE
-/// parameter call and is NEVER a top-level `var` or `window.*` global.
-///
-/// - `"standard"` → canvas/audio/navigator farbling (STANDARD_JS)
-/// - `"strict"` → standard surfaces + WebGL getParameter/readPixels/
-///   getSupportedExtensions/getShaderPrecisionFormat (STRICT_JS)
-/// - `"off"` / anything else / allowlisted → `""` (no interference)
 pub fn shim_for(level: &str, host_allowlisted: bool) -> String {
     if host_allowlisted {
         return String::new();
@@ -111,10 +64,6 @@ pub fn shim_for(level: &str, host_allowlisted: bool) -> String {
     js.replace("'__AEGIS_FARBLE_SEED__'", &format!("'{}'", seed_hex()))
 }
 
-/// The current anti-fingerprint level: `"off"` (default) | `"standard"` | `"strict"`.
-/// Reads `antiFingerprint` from the persisted settings, defaulting to `"off"` (opt-in).
-/// Unknown stored values are clamped to `"off"` so a corrupt/future setting is safe.
-/// Mirrors `settings::webrtc_policy`.
 pub fn level<R: Runtime>(app: &AppHandle<R>) -> String {
     let raw = crate::settings::anti_fingerprint(app);
     match raw.as_str() {
@@ -123,16 +72,9 @@ pub fn level<R: Runtime>(app: &AppHandle<R>) -> String {
     }
 }
 
-/// Android-only: the farble level the document-start shim getter reads. Seeded at boot and
-/// updated on settings change from the Rust side (the JNI getter has no `AppHandle` to
-/// read settings itself). Off Android this is unused — desktop bakes the level per-tab
-/// from settings directly in `adblock_inject::script`. Mirrors `webrtc_shim::ANDROID_POLICY`.
 #[cfg(any(target_os = "android", test))]
 static ANDROID_LEVEL: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
-/// Record the current farble level for the Android shim getter. Android-only: the JNI
-/// getter has no `AppHandle`, so the level is pushed here (seeded at boot, updated on
-/// settings change). Desktop reads settings directly. Mirrors `webrtc_shim::note_policy`.
 #[cfg(any(target_os = "android", test))]
 pub fn note_level(level: &str) {
     if let Ok(mut g) = ANDROID_LEVEL.write() {
@@ -140,7 +82,6 @@ pub fn note_level(level: &str) {
     }
 }
 
-/// Return the current farble level for Android (default `"off"`). Mirrors `webrtc_shim::android_policy`.
 #[cfg(any(target_os = "android", test))]
 pub fn android_level() -> String {
     let p = ANDROID_LEVEL.read().map(|g| g.clone()).unwrap_or_default();
@@ -151,17 +92,9 @@ pub fn android_level() -> String {
     }
 }
 
-/// Android-only: the fp-allowlist the document-start shim getter reads. Mirrors
-/// `FarbleState.allowlist` so the JNI getter (which has no `AppHandle`) can check whether
-/// a host is allowlisted without a Tauri runtime call. Seeded at boot from
-/// `seed_from_disk` and updated on every `fingerprint.toggleAllowlist` /
-/// `fingerprint.removeAllowlist` / `fingerprint.clearAllowlist` mutation.
 #[cfg(any(target_os = "android", test))]
 static ANDROID_FP_ALLOWLIST: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
-/// Push the current fp-allowlist hosts into the Android JNI global. Called after every
-/// reseed of `FarbleState` (boot + toggle/remove/clear) so new tabs pick up the
-/// change. Desktop reads `FarbleState` directly; the JNI getter reads this global.
 #[cfg(any(target_os = "android", test))]
 pub fn note_fp_allowlist(hosts: &[String]) {
     if let Ok(mut g) = ANDROID_FP_ALLOWLIST.write() {
@@ -169,10 +102,6 @@ pub fn note_fp_allowlist(hosts: &[String]) {
     }
 }
 
-/// Whether `host` is on the Android fp-allowlist — exact match or subdomain match.
-/// Allowlisting `example.com` also covers `www.example.com`. Mirrors the logic in
-/// `host_allowlisted` (the Tauri-path version) but reads from the process-global
-/// `ANDROID_FP_ALLOWLIST` instead of Tauri managed state.
 #[cfg(any(target_os = "android", test))]
 pub fn android_host_allowlisted(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
@@ -188,18 +117,6 @@ pub fn android_host_allowlisted(host: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// JNI bridge for Android's `NativeFarble.farbleScript(host)`. Returns the farble shim JS
-/// for the current level. The raw `android_level()` value is clamped here (standard/strict →
-/// pass through; anything else → "off") before calling `shim_for`, so a bogus stored value
-/// always produces a fail-open empty string rather than unexpected output.
-///
-/// **Per-site fp-allowlist:** the Kotlin caller passes the content host for the tab being
-/// created. `android_host_allowlisted` checks the `ANDROID_FP_ALLOWLIST` global (mirrored
-/// from `FarbleState` via `note_fp_allowlist`) for an exact or subdomain match. An
-/// allowlisted host receives no farble shim, matching desktop behavior.
-///
-/// Registered as a per-tab document-start script in `MainActivity.createTabWebView`.
-/// Returns null jstring on failure (Kotlin skips registration).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -226,13 +143,11 @@ pub extern "system" fn Java_com_aegis_browser_NativeFarble_farbleScript<'a>(
     }
 }
 
-/// The in-memory farble allowlist cache.
 #[derive(Default)]
 pub struct FarbleInner {
     pub allowlist: Vec<String>,
 }
 
-/// Managed state for the farble per-site allowlist (the fast in-memory cache).
 pub struct FarbleState(pub std::sync::Mutex<FarbleInner>);
 
 impl Default for FarbleState {
@@ -241,11 +156,6 @@ impl Default for FarbleState {
     }
 }
 
-/// Whether `host` is on the farble allowlist — exact match or subdomain match.
-/// Allowlisting `example.com` also covers `www.example.com`.
-/// `#[cfg_attr]` suppresses the dead-code lint on Android, where the JNI path
-/// reads `android_host_allowlisted` (a process-global) instead of this
-/// Tauri-state-backed function.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
@@ -263,18 +173,11 @@ pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     }
 }
 
-/// The form every fp-allowlist host is stored and compared in. A page's host is always
-/// lowercase with no trailing root dot, so a typed `Example.com` or `example.com.` used to be
-/// stored verbatim and then never matched anything — an escape hatch the user turned on that
-/// silently did nothing, and that toggling could not remove under the other spelling.
 fn normalize_fp_host(host: &str) -> String {
     let h = host.trim().to_ascii_lowercase();
     h.strip_suffix('.').map(str::to_string).unwrap_or(h)
 }
 
-/// The live farble-allowlisted hosts from the persisted store.
-///
-/// Normalized on read too, for entries that arrived by sync, import or an older build.
 fn load_fp_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for h in jsonstore::live_hosts(app, "fp-allowlist") {
@@ -286,7 +189,6 @@ fn load_fp_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     out
 }
 
-/// Tombstone every stored spelling of the (normalized) `host`.
 fn remove_every_fp_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     let raw: Vec<String> = jsonstore::live_hosts(app, "fp-allowlist")
         .into_iter()
@@ -301,24 +203,18 @@ fn remove_every_fp_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Resul
     Ok(())
 }
 
-/// Add a host to the fp-allowlist (revive a tombstone in place, or stamp a new record).
 fn add_fp_host<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     jsonstore::add_host(app, "fp-allowlist", host)
 }
 
-/// Tombstone a host in the fp-allowlist.
 fn remove_fp_host<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     jsonstore::remove_host(app, "fp-allowlist", host)
 }
 
-/// Tombstone every live fp-allowlist host (clear all).
 fn clear_fp_hosts<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     jsonstore::clear_hosts(app, "fp-allowlist")
 }
 
-/// Refresh the in-memory FarbleState.allowlist cache from the persisted store.
-/// On Android, also pushes the hosts into the `ANDROID_FP_ALLOWLIST` global so
-/// the JNI getter can check per-site allowlisting without a Tauri runtime call.
 fn reseed_fp_inner<R: Runtime>(app: &AppHandle<R>) {
     let hosts = load_fp_allowlist_hosts(app);
     if let Some(s) = app.try_state::<FarbleState>() {
@@ -328,30 +224,12 @@ fn reseed_fp_inner<R: Runtime>(app: &AppHandle<R>) {
     note_fp_allowlist(&hosts);
 }
 
-/// Seed the (already `.manage()`'d) FarbleState from disk at boot. Mirrors
-/// `adblock::seed_from_disk` for the farble allowlist store (`fp-allowlist`).
-///
-/// Also pushes the farble LEVEL into the app-free `ANDROID_LEVEL` global, because that is
-/// a second, independent thing boot has to seed and it is not part of `FarbleState` (the
-/// level lives in settings). `settings.rs` pushes the same global on `settings.set` and on
-/// `apply_synced`, but those only fire on a CHANGE — a launch that touches neither leaves
-/// the global at its `String::new()` default, which `android_level()` reports as "off". The
-/// `NativeFarble` document-start getter runs on a JNI thread with no `AppHandle`, so it has
-/// no other way to learn the level, and farbling would then be off for the whole session
-/// despite the setting reading "strict" in the UI and on disk.
-///
-/// Deliberately in `seed_from_disk` and NOT in `reseed_fp_inner`: reseeding the allowlist
-/// runs on every `fingerprint.*Allowlist` mutation, and an allowlist edit does not change
-/// the level. The push goes through the CLAMPED reader (`level`), not the raw file value, so
-/// it cannot disagree with `apply_synced` — which already pushes `level(app)`; only
-/// `settings.set` pushes the raw value, and the JNI getter clamps again regardless.
 pub fn seed_from_disk<R: Runtime>(app: &AppHandle<R>) {
     reseed_fp_inner(app);
     #[cfg(any(target_os = "android", test))]
     note_level(&level(app));
 }
 
-/// Build the JSON state object for `fingerprint.getState` (and after mutations).
 fn fp_state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     let lvl = level(app);
     match app.try_state::<FarbleState>() {
@@ -363,7 +241,6 @@ fn fp_state_json<R: Runtime>(app: &AppHandle<R>) -> Value {
     }
 }
 
-/// Handle `fingerprint.*` channels. Returns `None` if not a fingerprint channel.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -780,7 +657,6 @@ mod tests {
         });
     }
 
-    /// A legacy spelling (sync, import, older build) is read normalized and removable.
     #[test]
     fn a_legacy_fp_spelling_matches_and_toggles_off() {
         crate::test_support::with_tmp_app(|app| {

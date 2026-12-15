@@ -69,13 +69,6 @@ declare global {
 
 type Sheet = 'menu' | 'history' | 'saved' | 'downloads' | 'settings' | 'tabs' | 'favorites' | null;
 
-/** The mobile shell, wrapped in the surface registry.
- *
- *  `ChromeSurfaceProvider` has to be an ANCESTOR of everything that calls
- *  `useChromeSurface`, which means it cannot be a wrapper around just the returned
- *  JSX — `useChromeSurfaceCount` below runs during `MobileShell`'s own render. So
- *  the exported component is the provider and the body is the inner one. The
- *  desktop shell makes the same split via `ChromeSurfaceProvider` in `App.tsx`. */
 export function MobileApp() {
   return (
     <ChromeSurfaceProvider>

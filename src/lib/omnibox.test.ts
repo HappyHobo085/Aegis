@@ -1,9 +1,8 @@
-// src/lib/omnibox.test.ts
 import { describe, it, expect } from 'vitest';
 import { buildOmniboxSuggestions, normalizeForDedupe, OMNIBOX_LIMIT } from './omnibox';
 import type { Favorite, HistoryEntry, SavedItem } from '../../shared/types';
 
-const NOW = 1_800_000_000_000; // fixed clock so recency scoring is deterministic
+const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
 
 const hist = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -93,7 +92,6 @@ describe('buildOmniboxSuggestions', () => {
   });
 
   it('a favorites hit outranks an equally-good history hit', () => {
-    // Distinct URLs so URL-dedupe doesn't collapse the two rows before ranking.
     const rows = buildOmniboxSuggestions({
       ...base,
       query: 'example',
@@ -150,7 +148,6 @@ describe('buildOmniboxSuggestions', () => {
         hist({ id: 2, url: 'https://www.example.com/page' }),
       ],
     });
-    // different paths → two rows, but the bare host spelling is not duplicated
     const bare = rows.filter((r) => normalizeForDedupe(r.url) === 'example.com');
     expect(bare).toHaveLength(1);
   });
@@ -177,10 +174,6 @@ describe('buildOmniboxSuggestions', () => {
   });
 
   it('highlights the title only, when the title is the half that won the match', () => {
-    // Both halves match here, and the title wins the ranking. `OmniboxDropdown`
-    // renders <Highlighted> for the title AND for the url from the same row, so
-    // a row that keeps `urlMatches` populated highlights the query twice — once
-    // where the user searched and once where they did not.
     const rows = buildOmniboxSuggestions({
       ...base,
       query: 'example',
@@ -192,9 +185,6 @@ describe('buildOmniboxSuggestions', () => {
   });
 
   it('still highlights the url when the url is the half that won the match', () => {
-    // The counter-test: the empty array above must come from the title winning,
-    // not from urlMatches being abandoned. A query that occurs in the url and
-    // not in the title must light the url up.
     const rows = buildOmniboxSuggestions({
       ...base,
       query: 'example.com',

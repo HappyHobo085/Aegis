@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, Palette } from 'lucide-react';
 import type { Workspace } from '../../shared/types';
 
-/** Predefined workspace color palette — each maps to a CSS color. */
 const WORKSPACE_COLORS: { label: string; value: string }[] = [
   { label: 'Slate', value: '#64748b' },
   { label: 'Blue', value: '#3b82f6' },
@@ -25,7 +24,6 @@ export interface WorkspaceSwitcherProps {
   onReorder(ids: string[]): void;
 }
 
-/** Context-menu state for right-click on a workspace pill. */
 interface CtxMenu {
   wsId: string;
   x: number;

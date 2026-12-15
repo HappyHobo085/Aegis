@@ -1,4 +1,3 @@
-// src/lib/protectionSummary.test.ts
 import { describe, it, expect } from 'vitest';
 import type {
   FingerprintState,
@@ -12,8 +11,6 @@ import { protectionSummary } from './protectionSummary';
 const settings = { httpsOnly: true, webrtcPolicy: 'public-only' } as unknown as Settings;
 const fingerprint: FingerprintState = { level: 'standard', allowlistedHosts: [] };
 const proxy = { active: false, uri: null } as unknown as ProxyState;
-// Deliberately a DIFFERENT host set from the fingerprint allowlist, so a test cannot
-// pass by confusing the two lists — the same reasoning the SecurityTab test uses.
 const webrtc: WebrtcExemptState = { exemptHosts: ['exempt.example'] };
 
 const tab = (over: Partial<TabMeta> = {}): TabMeta =>
@@ -46,8 +43,6 @@ describe('protectionSummary', () => {
     ).toBe(false);
   });
 
-  // `activeTab?.private ?? false` — the `??` matters for a TabMeta whose `private`
-  // field is genuinely undefined, which is what a malformed IPC reply looks like.
   it('treats an active tab with no `private` field as not private', () => {
     const noFlag = { id: 1, url: 'https://example.com', title: 'Example' } as TabMeta;
     expect(
@@ -77,10 +72,6 @@ describe('protectionSummary', () => {
       ).toBe(false);
     });
 
-    // A NULL host is the `about:blank` / unparseable-URL case. Reporting "allowed"
-    // for it would show the user their host is exempt from farbling when there is no
-    // host at all — and `""` is a real allowlist-able value, so the null check has to
-    // be an explicit `!== null` rather than a truthiness test.
     it('is false when there is no browsed host at all', () => {
       expect(
         protectionSummary({ settings, fingerprint: allowlisted, webrtc, proxy, host: null })
@@ -95,16 +86,6 @@ describe('protectionSummary', () => {
       ).toBe(false);
     });
 
-    // THE CORE'S SCOPE IS EXACT-OR-SUBDOMAIN, and this must agree with it.
-    // `adblock::host_covered` (src-tauri/src/adblock.rs) is the ONE definition of
-    // the allowlist's scope, and it was written precisely because three renderers
-    // had each spelled the rule out separately and drifted — the engine's copy was
-    // an exact `HashSet` hit with no subdomain case at all. The BADGE was the
-    // remaining copy, and it is an exact `.includes()`, so allowlisting `a.com`
-    // exempts `www.a.com` in the core (no farbling, no WebRTC shim) while this
-    // badge reported "Fingerprint protection: standard" for the very page whose
-    // protection had been switched off. A privacy badge that disagrees with the
-    // privacy machinery about the same host is worse than no badge.
     it('covers a SUBDOMAIN of an allowlisted host, as the core does', () => {
       for (const sub of ['www.a.com', 'deep.sub.a.com']) {
         expect(
@@ -115,8 +96,6 @@ describe('protectionSummary', () => {
       }
     });
 
-    // The other direction, so the subdomain rule cannot degenerate into a
-    // suffix test: `nota.com` merely ENDS with the characters of `a.com`.
     it('does not suffix-match: a.com must not allow nota.com', () => {
       expect(
         protectionSummary({ settings, fingerprint: allowlisted, webrtc, proxy, host: 'nota.com' })

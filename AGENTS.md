@@ -1,5 +1,7 @@
 # Aegis — project guide
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 Aegis is a cross-platform, ad-blocking browser shell built on **Tauri 2** (a Rust
 core) with a **React 19 + TypeScript** UI. Targets: Linux, Windows, macOS, and
 Android (iOS is a future, macOS/Xcode-gated tier).
@@ -114,12 +116,12 @@ committed `coverage-baseline.json` (**recompute these, do not carry them forward
 
 | Metric     | Measured               | Gap |
 | ---------- | ---------------------- | --- |
-| lines      | 5016/5605 = **89.49%** | 589 |
-| statements | 6635/7586 = **87.46%** | 951 |
-| functions  | 1341/1525 = **87.93%** | 184 |
-| branches   | 4186/5126 = **81.66%** | 940 |
+| lines      | 5043/5624 = **89.66%** | 581 |
+| statements | 6667/7608 = **87.63%** | 941 |
+| functions  | 1347/1527 = **88.21%** | 180 |
+| branches   | 4209/5148 = **81.75%** | 939 |
 
-52 of the 133 measured files are at 100% statements. The 951 uncovered statements decompose
+52 of the 133 measured files are at 100% statements. The 951 uncovered statements of the previous baseline (before the comment-removal change; not yet recomputed) decomposed
 as:
 
 - **331 statements in 10 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
@@ -172,7 +174,7 @@ the 4 files the settings work added**, so the settings change accounts for 36% o
 appeared to create. Itemise it with `Object.keys(pre.files)` vs `Object.keys(post.files)`
 rather than attributing the whole delta.
 
-**Branches (81.66%, 940 uncovered) is the weakest metric and where the next effort belongs.**
+**Branches (81.75%, 939 uncovered) is the weakest metric and where the next effort belongs.**
 The Rust side has its own measured numbers and its own structural ceiling — see the
 coverage section of `src-tauri/AGENTS.md`.
 
@@ -284,7 +286,7 @@ in true global scope via indirect eval to catch this). Per-spawn: level/allowlis
 to newly created/reloaded tabs only. Honest limits: a same-world JS shim is detectable
 (default-off for this reason); per-frame-origin seeding (not Brave's per-top-eTLD+1).
 `vitest src/lib/farbleShim.test.ts` is authoritative for shim runtime behavior and passes
-(31 tests; the tree has 2099 tests in 134 files in total, verified on vitest
+(31 tests; the tree has 2113 tests in 134 files in total, verified on vitest
 4.1.11 — run `npm test` for the full count). Live farble-a-real-page verify + Android device verify + Win/macOS GUI verify
 are **PENDING** user. **Content-webview Proxy** (`proxy.rs`; sub-project M): routes
 browsed pages through a user-configured HTTP or SOCKS5 proxy. **This is a Proxy, not a
@@ -333,7 +335,7 @@ cover the config validation instead. Per-platform parity matrix:
 
 **Remaining roadmap features:** password-vault autofill (Phase B — the plumbing is live but
 inert: `vault_inject.js` is injected and the core answers `vault.*`, but the page has no
-bridge to ask while `withGlobalTauri` is off; see `vault.rs`'s header), anti-fingerprinting
+bridge to ask while `withGlobalTauri` is off; see `vault.rs` in `src-tauri/DESIGN-NOTES.md`), anti-fingerprinting
 runtime verifies, and content-webview proxy macOS tier. The roadmap that tracked these was
 deleted in commit 58d2c4b; `CHANGELOG.md` and the status sections of the per-folder
 `AGENTS.md` files are the current record of what is and is not done.

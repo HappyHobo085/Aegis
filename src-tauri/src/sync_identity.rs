@@ -1,9 +1,3 @@
-//! Stable per-install device node id for the HLC `node` field. Persisted in
-//! `sync-device.json` (a fresh v4 UUID on first run), cached in a `OnceLock`.
-//!
-//! NOTE (F2b coupling): when the Ed25519 device signing key lands (Phase 3), the node id
-//! should become that key's public-key fingerprint and live in THIS file — pick one owner
-//! so there aren't two device-id files. Today it's a plain UUID.
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -18,8 +12,6 @@ fn path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
         .map(|d| d.join("sync-device.json"))
 }
 
-/// This device's stable node id (read-or-create). The HLC `node` and (later) the sync
-/// device identity key off this.
 pub fn node_id<R: Runtime>(app: &AppHandle<R>) -> String {
     NODE_ID
         .get_or_init(|| {

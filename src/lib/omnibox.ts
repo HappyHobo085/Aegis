@@ -5,38 +5,27 @@ import { fuzzyMatch } from './fuzzySearch';
 export type OmniboxKind = 'navigate' | 'favorite' | 'saved' | 'history' | 'recent' | 'search';
 
 export interface OmniboxSuggestion {
-  /** Stable per-render key (also the listbox option id). */
   id: string;
   kind: OmniboxKind;
-  /** Primary label: page title, bookmark name, or the typed phrase. */
   title: string;
-  /** Secondary label: the URL (empty for a search row). */
   url: string;
-  /** Exactly what Enter navigates to — a concrete http(s) URL. */
   target: string;
-  /** Indices in `title` to emphasise; empty when the match came from the URL. */
   titleMatches: number[];
-  /** Indices in `url` to emphasise. */
   urlMatches: number[];
 }
 
-/** Rows shown at once. Chrome shows ~8; the list scrolls beyond that. */
 export const OMNIBOX_LIMIT = 8;
-/** Rows shown for an empty query (the "Recent" jump-back list). */
 export const OMNIBOX_RECENT_LIMIT = 6;
 
 const FAVORITE_WEIGHT = 30;
 const SAVED_WEIGHT = 14;
 const HISTORY_WEIGHT = 0;
-/** Most-recent history bonus, in score points, decaying to 0 after ~3 days. */
 const RECENCY_WEIGHT = 12;
 const RECENCY_HALF_LIFE_DAYS = 1.5;
-/** Bonus when the query IS the host of the candidate (a direct hit). */
 const HOST_MATCH_BONUS = 60;
 
 const DAY_MS = 86_400_000;
 
-/** Scheme + `www.` + trailing slash removed, so `https://A.com/` and `a.com` dedupe. */
 export function normalizeForDedupe(url: string): string {
   return url
     .trim()
@@ -54,7 +43,6 @@ function hostOf(url: string): string {
   }
 }
 
-/** Match quality of `query` against one candidate, as { score, title, url } matches. */
 function scoreCandidate(
   query: string,
   title: string,
@@ -81,9 +69,7 @@ export interface OmniboxInput {
   history: HistoryEntry[];
   favorites: Favorite[];
   saved: SavedItem[];
-  /** The active search template (`…?q=%s`) used for the "Search for …" row. */
   searchTemplate: string;
-  /** Injected for deterministic tests. */
   now?: number;
   limit?: number;
 }
@@ -98,12 +84,6 @@ interface Candidate {
   urlMatches: number[];
 }
 
-/**
- * Build the ranked suggestion list for `query`.
- *
- * An empty query returns the most recently visited pages (Chrome's "top sites"
- * behaviour on focus) so the dropdown is useful before a single keystroke.
- */
 export function buildOmniboxSuggestions(input: OmniboxInput): OmniboxSuggestion[] {
   const { history, favorites, saved, searchTemplate } = input;
   const now = input.now ?? Date.now();

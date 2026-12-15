@@ -1,11 +1,9 @@
-// src/components/Sidebar.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Sidebar } from './Sidebar';
 
 beforeEach(() => {
-  // The width is persisted to localStorage; isolate each test.
   localStorage.clear();
 });
 
@@ -148,8 +146,6 @@ describe('Sidebar', () => {
       await userEvent.keyboard('{End}');
       expect(panel()).toHaveStyle({ width: '240px' });
       await userEvent.keyboard('{Home}');
-      // Read the bound off the separator rather than hard-coding it: `maxWidth()` is
-      // derived from `window.innerWidth`, so the number is the window's, not ours.
       const widest = Number(handle().getAttribute('aria-valuemax'));
       expect(widest).toBeGreaterThan(240);
       expect(panel()).toHaveStyle({ width: `${widest}px` });
@@ -157,9 +153,6 @@ describe('Sidebar', () => {
     });
 
     it('falls back to the default width when localStorage is unavailable', () => {
-      // Real, not exotic: storage is denied in some private-browsing modes and when
-      // cookies are blocked, and `readStoredWidth` has a `catch` for exactly that. The
-      // write path has its own `try`, so a throwing read must not break the panel.
       const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
         throw new DOMException('denied', 'SecurityError');
       });
@@ -174,22 +167,10 @@ describe('Sidebar', () => {
   });
 });
 
-// The pointer drag and the rAF coalescing it feeds were entirely unexercised: the
-// keyboard tests reach the `immediate` branch of `reportWidth` only, so the queued
-// path, the pointer handlers, and the unmount cancel had zero coverage.
 describe('Sidebar pointer resize', () => {
   const panel = () => screen.getByRole('complementary', { name: /sidebar/i });
   const handle = () => screen.getByRole('separator', { name: /resize sidebar/i });
 
-  // jsdom implements NEITHER `PointerEvent` NOR the pointer-capture API. Both gaps
-  // have to be filled here, and each is silent if you miss it:
-  //  - `fireEvent.pointerDown(el, { pointerId })` DROPS the init, because there is no
-  //    `PointerEvent` constructor for it to build, so React reads `pointerId` as
-  //    `undefined`. The event is built here and the pointer fields put on it directly.
-  //  - `setPointerCapture` / `hasPointerCapture` / `releasePointerCapture` are all
-  //    `undefined` on a real element, and the component calls them unconditionally.
-  //    `hasPointerCapture` answers true only while a capture is held, which is what
-  //    `endDrag` asks before releasing it.
   function firePointer(el: HTMLElement, type: string, init: Record<string, unknown>): void {
     const ev = new Event(type, { bubbles: true, cancelable: true });
     for (const [k, v] of Object.entries(init)) {
@@ -214,16 +195,11 @@ describe('Sidebar pointer resize', () => {
     };
   }
 
-  // jsdom's rAF is a real ~16 ms timer, so a drag has to actually let a frame elapse
-  // for the coalesced report to fire.
   const nextFrame = (): Promise<void> =>
     act(async () => {
       await new Promise((r) => setTimeout(r, 40));
     });
 
-  // `reportWidth` runs on mount with `immediate = true`, so the prop has already been
-  // called once by the time a test body starts. Every assertion below is therefore a
-  // DELTA against this baseline, never an absolute count.
   const mounted = (onWidthChange: ReturnType<typeof vi.fn>): number =>
     onWidthChange.mock.calls.length;
 
@@ -235,13 +211,9 @@ describe('Sidebar pointer resize', () => {
     const base = mounted(onWidthChange);
 
     firePointer(handle(), 'pointerdown', { pointerId: 7 });
-    // `dragging` is observable as the modifier class, which is what switches
-    // `reportWidth` from the immediate branch to the queued one.
     expect(panel().className).toContain('sidebar__panel--dragging');
     expect(log).toContain('capture:7');
 
-    // The panel is anchored to the right edge, so its width is the gap from the
-    // pointer to the right edge of the window.
     firePointer(handle(), 'pointermove', {
       pointerId: 7,
       clientX: window.innerWidth - 500,
@@ -252,7 +224,6 @@ describe('Sidebar pointer resize', () => {
       clientX: window.innerWidth - 520,
     });
     expect(panel()).toHaveStyle({ width: '520px' });
-    // While dragging the report is COALESCED, so no per-pixel report is made.
     expect(mounted(onWidthChange)).toBe(base);
 
     await nextFrame();
@@ -272,8 +243,6 @@ describe('Sidebar pointer resize', () => {
     const base = mounted(onWidthChange);
     firePointer(handle(), 'pointerdown', { pointerId: 1 });
     firePointer(handle(), 'pointermove', { pointerId: 1, clientX: window.innerWidth - 400 });
-    // Ending the drag before the frame lands must still report, and must cancel the
-    // frame rather than let it fire a second, stale width afterwards.
     firePointer(handle(), 'pointerup', { pointerId: 1 });
     expect(onWidthChange).toHaveBeenLastCalledWith(400);
     expect(mounted(onWidthChange)).toBe(base + 1);
@@ -298,8 +267,6 @@ describe('Sidebar pointer resize', () => {
     expect(mounted(onWidthChange)).toBe(base);
     unmount();
     await nextFrame();
-    // The frame was queued but never ran. Tearing the app down must not resurrect it:
-    // it would call a callback owned by a component that no longer exists.
     expect(mounted(onWidthChange)).toBe(base);
     expect(onWidthChange).not.toHaveBeenCalledWith(450);
   });

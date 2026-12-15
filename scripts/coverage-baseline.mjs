@@ -1,13 +1,3 @@
-// Regenerate `coverage-baseline.json` from a coverage run.
-//
-//   node scripts/coverage-baseline.mjs
-//
-// Run it AFTER `vitest run --coverage` and ONLY when you intend to move the
-// committed bar. `coverage-ratchet.mjs` is what CI runs; this is the deliberate,
-// human-initiated way to raise the bar.
-//
-// The gate refuses a LOWERED baseline in the same commit as the change that
-// caused it, so a regression cannot be made invisible by relaxing the number.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

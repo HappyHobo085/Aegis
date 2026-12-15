@@ -1,55 +1,20 @@
-//! Per-device authentication for the sync server (F2b): short-lived Ed25519 signed tokens.
-//!
-//! Each device has its own signing key (derived per-install from the root — see
-//! `crypto::device_signing_seed`), so a lost device can be revoked without rotating the
-//! recovery phrase. A request carries `Authorization: AegisSig {accountId}.{tokenHex}.{sigHex}`
-//! where the token is a short-TTL claim signed by the device key. The server authorizes iff
-//! the signature verifies AND the device id is in the account's registered-pubkey set
-//! (registration happens at pairing). **v2: a token is bound to its request.** The signature
-//! covers the method, the route path, the raw query and a SHA-256 of the exact body bytes
-//! ([`RequestBinding`]), so a captured header authorizes only the request it came with and cannot
-//! be attached to another path or body (which matters on a mesh server, whose replay set is per
-//! node). The server refuses v1 tokens. Replay defense: each token carries a random per-token
-//! nonce, and the server records spent `(device, nonce)` pairs and rejects a repeat — so a
-//! captured `Authorization` header can't be replayed. For this to hold, the client mints a
-//! FRESH token per HTTP request (see `sync::sync_ns`), never reusing one across a GET+POST.
-//!
-//! Honest residuals: a stolen device key grants access until `removeDevice` revokes it; and the
-//! server's spent-nonce set is in-memory, so a server restart forgets it (a token captured
-//! pre-restart could replay within its ≤5-min TTL afterward).
-//!
-//! The signed bytes use a CANONICAL fixed-field-order encoding (NOT serde — serde's object
-//! key order isn't guaranteed); the reference server MUST reproduce `canonical()` byte-for-byte.
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::crypto::{hex, unhex};
 
-/// Default token lifetime (5 min) — long enough for a sync round, short enough to bound replay.
 pub const DEFAULT_TTL_MS: i64 = 300_000;
 
-/// A signed authentication claim. Serialized as JSON only for transport; the SIGNATURE is
-/// over `canonical()`, not the JSON.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct AuthToken {
     pub account_id: String,
-    /// hex of the Ed25519 public key — this device's identity (the server checks it's registered).
     pub device_id: String,
     pub issued_ms: i64,
     pub expires_ms: i64,
-    /// random per-token (replay defense).
     pub nonce: String,
 }
 
-/// The request a token authorizes, exactly as it goes on the wire. MUST match the server's
-/// `aegis_sync_core::auth::RequestBinding` (`sync-server/core/src/auth.rs`).
-///
-/// - `method`: `GET` / `POST`.
-/// - `path`: the ROUTE path (`/v1/records`): the URL path after the configured server URL's own
-///   path, so a server behind a reverse-proxy prefix (`https://host/sync`) still verifies.
-/// - `query`: the raw query string as sent, without the `?` (empty when none).
-/// - `body`: the exact body bytes sent (empty for none).
 #[derive(Clone, Copy, Debug)]
 pub struct RequestBinding<'a> {
     pub method: &'a str,
@@ -58,14 +23,10 @@ pub struct RequestBinding<'a> {
     pub body: &'a [u8],
 }
 
-/// Lower-case hex SHA-256 of `body`, which the token signs in place of the body itself.
 fn body_digest(body: &[u8]) -> String {
     hex(&Sha256::digest(body))
 }
 
-/// Deterministic, fixed-field-order bytes that get signed/verified: the token's fields, then the
-/// request it authorizes. A version tag prefix lets the scheme evolve. Fields are hex, ids,
-/// decimals and the parts of an HTTP request line — none can contain a newline.
 fn canonical(t: &AuthToken, req: &RequestBinding) -> Vec<u8> {
     format!(
         "aegis-auth-v2\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -82,8 +43,6 @@ fn canonical(t: &AuthToken, req: &RequestBinding) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Mint a token for `account_id` authorizing `req`, signed by the device key `seed`. Returns the
-/// token and its signature (hex). `now_ms` + `ttl_ms` set the validity window.
 pub fn mint(
     seed: &[u8; 32],
     account_id: &str,
@@ -106,19 +65,10 @@ pub fn mint(
     Ok((token, hex(&sig.to_bytes())))
 }
 
-/// This device's id (hex public key) for the given signing seed — what gets registered
-/// with the server and what `removeDevice` targets.
 pub fn device_id_for(seed: &[u8; 32]) -> String {
     hex(&SigningKey::from_bytes(seed).verifying_key().to_bytes())
 }
 
-/// Verify a token + signature at `now_ms`: not expired, not issued in the future (small
-/// skew allowance), signature valid under the key named by `device_id` (so a valid
-/// signature proves the holder owns `device_id`'s private key). Server-side authorization
-/// ALSO requires `device_id` ∈ the account's registered set (checked by the caller).
-///
-/// The CLIENT only mints; this is the SERVER's check (the reference axum server reuses it),
-/// so it's unused in the app build itself — hence the allow.
 #[allow(dead_code)]
 pub fn verify(
     token: &AuthToken,
@@ -172,10 +122,6 @@ mod tests {
         assert_eq!(token.device_id, device_id_for(&seed()));
     }
 
-    /// The signed byte shape MUST stay byte-for-byte identical to the server's `canonical()`
-    /// (`sync-server/core/src/auth.rs`, whose `canonical_is_stable` asserts the SAME literal for
-    /// the same token and request). A drift on either side silently breaks every sync auth, so
-    /// both are pinned. Keep them in lockstep — change one, change the other in the same commit.
     #[test]
     fn canonical_matches_the_documented_shape() {
         let t = AuthToken {

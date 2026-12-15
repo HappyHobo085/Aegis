@@ -4,7 +4,6 @@ import { aegis } from '../lib/ipcClient';
 import type { UseSync } from '../hooks/useSync';
 import { confirm, toast } from '../lib/toast';
 
-/** Friendly label for the raw sync-engine status enum. */
 function statusLabel(status: SyncState['status']): string {
   switch (status) {
     case 'idle':
@@ -20,7 +19,6 @@ function statusLabel(status: SyncState['status']): string {
   }
 }
 
-/** Friendly label for where the encryption keys are stored. */
 function vaultBackingLabel(backing: SyncState['vaultBacking']): string {
   switch (backing) {
     case 'keychain':
@@ -34,9 +32,6 @@ function vaultBackingLabel(backing: SyncState['vaultBacking']): string {
   }
 }
 
-/** True for a host that is genuinely loopback. Mirrors the Rust check in
- * `sync::validated_base` — used only to decide what to warn about, never to gate a
- * request (the core is the single enforcement point). */
 function isLoopbackHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h === '::1') return true;
@@ -46,10 +41,6 @@ function isLoopbackHost(host: string): boolean {
   return octets.every((o) => o <= 255) && octets[0] === 127;
 }
 
-/** True when the URL is a plaintext `http://` server that is NOT loopback — i.e. exactly
- * the case the core refuses unless the user waives it. Drives the warning copy; the
- * `URL` parser (not string splitting) means `http://localhost.evil.com` is correctly
- * classified as remote, matching the Rust side. */
 export function isInsecureRemoteUrl(url: string): boolean {
   let u: URL;
   try {
@@ -60,8 +51,6 @@ export function isInsecureRemoteUrl(url: string): boolean {
   return u.protocol === 'http:' && !isLoopbackHost(u.hostname);
 }
 
-/** The sync transport's TLS posture for the configured server, in one place so the setup
- * view and the running view never disagree. */
 function transportLabel(url: string): string {
   if (!url.trim()) return 'No server configured yet';
   let u: URL;
@@ -75,10 +64,6 @@ function transportLabel(url: string): string {
   return 'Unencrypted over the internet';
 }
 
-/** The transport-security section: the current posture, the risk spelled out, and the
- * opt-in waiver. Rendered in BOTH the setup view and the running view — the setup view is
- * where a user is about to enter an `http://` URL, and the running view is the only place
- * they can turn the waiver back off once it is in force. */
 function TransportSection({
   url,
   allowInsecure,

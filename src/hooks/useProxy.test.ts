@@ -1,9 +1,7 @@
-// src/hooks/useProxy.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { ProxyState } from '../../shared/types';
 
-// --- mock ipcClient ---
 const baseProxyState: ProxyState = {
   mode: 'off',
   scheme: 'http',
@@ -34,7 +32,6 @@ vi.mock('../lib/ipcClient', () => ({
   aegis: { proxy: mockProxy },
 }));
 
-// import after mock
 const { useProxy } = await import('./useProxy');
 
 describe('useProxy', () => {

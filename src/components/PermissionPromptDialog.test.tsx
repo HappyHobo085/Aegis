@@ -1,4 +1,3 @@
-// src/components/PermissionPromptDialog.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -78,7 +77,6 @@ describe('PermissionPromptDialog', () => {
   it('clicking inside the dialog card does NOT deny (no bubble to scrim)', async () => {
     const p = props({ prompt: prompt({ requestId: 9 }) });
     render(<PermissionPromptDialog {...p} />);
-    // Click the message text inside the card — must not trigger a scrim-deny.
     await userEvent.click(screen.getByText(/wants to use/i));
     expect(p.onResolve).not.toHaveBeenCalled();
   });

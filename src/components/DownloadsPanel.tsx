@@ -4,7 +4,6 @@ import type { DownloadEntry } from '../../shared/types';
 import { formatBytes, formatHost } from '../lib/format';
 import { confirm, toast } from '../lib/toast';
 
-/** How many rows show before the list folds into a "Show all" toggle. */
 const COLLAPSED_ROWS = 5;
 
 export interface DownloadsPanelProps {
@@ -16,7 +15,6 @@ export interface DownloadsPanelProps {
   cancel(id: number): Promise<void> | void;
 }
 
-/** Whole-percent received/total, clamped 0..100; 0 when total is unknown. */
 function percentOf(received: number, total: number): number {
   if (total <= 0) return 0;
   const pct = Math.round((received / total) * 100);
@@ -30,12 +28,10 @@ const STATE_LABELS: Record<DownloadEntry['state'], string> = {
   cancelled: 'Cancelled',
 };
 
-/** Friendly label for a raw download state. */
 function stateLabel(state: DownloadEntry['state']): string {
   return STATE_LABELS[state] ?? state;
 }
 
-/** True for states that should get the error styling treatment. */
 function isErrorState(state: DownloadEntry['state']): boolean {
   return state === 'interrupted' || state === 'cancelled';
 }

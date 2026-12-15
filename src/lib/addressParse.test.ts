@@ -1,4 +1,3 @@
-// src/lib/addressParse.test.ts
 import { describe, it, expect } from 'vitest';
 import { addressParse, normalizeSavedUrl, isUrlLikeInput } from './addressParse';
 
@@ -77,8 +76,6 @@ describe('addressParse', () => {
   });
 
   it('treats empty input as a no-op, not a search of the empty string', () => {
-    // A real browser does nothing on Enter in an empty omnibox. This used to fall through to
-    // the search template and navigate to `https://duckduckgo.com/?q=`.
     expect(addressParse('   ', ctx())).toEqual({ kind: 'noop' });
   });
 
@@ -150,14 +147,6 @@ describe('normalizeSavedUrl', () => {
   });
 });
 
-// A `host:port` is a host, not a scheme. RFC 3986 allows `.` and digits in a
-// scheme name, so `example.com:8080` matches the scheme regex and `new URL`
-// happily parses it with the protocol `example.com:` — which then fails the
-// http(s) allowlist. Every letter-leading host:port was therefore rejected with
-// "Aegis can only open web (http and https) addresses", a message that is
-// plainly false about a plainly-web address. Loopback additionally needs http:
-// a dev server on `localhost:3000` speaks plain HTTP, and prepending https://
-// to it produces a TLS error rather than a page.
 describe('a host:port is an address, not a scheme', () => {
   it('navigates a dotted host:port instead of rejecting it', () => {
     expect(addressParse('example.com:8080', ctx())).toEqual({
@@ -167,8 +156,6 @@ describe('a host:port is an address, not a scheme', () => {
   });
 
   it('navigates a loopback host:port over http', () => {
-    // A dev server on 127.0.0.1:3000 is plain HTTP; prepending https:// gives a
-    // TLS handshake failure, not a page.
     expect(addressParse('127.0.0.1:3000', ctx())).toEqual({
       kind: 'navigate',
       url: 'http://127.0.0.1:3000',
@@ -185,12 +172,6 @@ describe('a host:port is an address, not a scheme', () => {
   });
 
   it('still refuses a dotless name:port, which is indistinguishable from a scheme', () => {
-    // `wiki:8443` is shape-identical to `javascript:1`, and there is no way to
-    // tell them apart without a registry of every scheme ever registered. Refusal
-    // is the fail-safe answer and is deliberately UNCHANGED by this fix — a
-    // dotless `name:port` is the one case that stays refused. What changed is
-    // the case where the host is actually identifiable (dotted, `localhost`, or a
-    // bracketed IPv6 literal), which used to be refused in exactly the same way.
     expect(addressParse('wiki:8443', ctx()).kind).toBe('rejected');
     expect(normalizeSavedUrl('wiki:8443').ok).toBe(false);
   });
@@ -210,7 +191,6 @@ describe('a host:port is an address, not a scheme', () => {
   });
 
   it('still refuses a scheme whose tail merely looks numeric', () => {
-    // javascript:1 and a bare `scheme:` are schemes, not host:port pairs.
     expect(addressParse('javascript:alert(1)', ctx()).kind).toBe('rejected');
     expect(addressParse('javascript:1', ctx()).kind).toBe('rejected');
     expect(normalizeSavedUrl('javascript:1').ok).toBe(false);

@@ -22,10 +22,6 @@ describe('parseOmniboxPayload', () => {
     expect(got?.activeIndex).toBe(-1);
   });
 
-  // THE defect this validator exists for. The payload arrives as
-  // `{ [key: string]: unknown }` over the wire, so nothing has checked its shape, and the
-  // panel would otherwise index straight into it: `matches.filter` on a non-array is a
-  // TypeError, and a TypeError in the surface webview takes the whole popover down.
   it('drops a row whose match indices are not an array rather than rendering it', () => {
     const got = parseOmniboxPayload({
       suggestions: [ROW, { ...ROW, id: 'bad', titleMatches: 3 }],
@@ -67,8 +63,6 @@ describe('parseOmniboxPayload', () => {
     expect(got?.activeIndex).toBe(-1);
   });
 
-  // A payload is not trusted, and a surface that renders thousands of rows because something
-  // put them there is a denial of service on the popover surface.
   it('refuses more rows than any popover could plausibly declare', () => {
     const many = Array.from({ length: 5000 }, (_, i) => ({ ...ROW, id: `r${i}` }));
     expect(parseOmniboxPayload({ suggestions: many })).toBeNull();

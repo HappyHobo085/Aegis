@@ -1,8 +1,3 @@
-// Pure-logic tests for the Android versionCode gate. The logic used to live inline in
-// `check-android-versioncode.mjs`, which is a subprocess entry point: v8 earns no coverage
-// credit for it, and the one behaviour it got wrong — reading the wrong `version` string
-// out of the file — had no unit test of its own, only an end-to-end pass through
-// `cliGates.test.mjs`'s sandboxed `git`.
 import { describe, it, expect } from 'vitest';
 import { compareVersions, versionCodeOf, versionOf } from './versioncodeCheck.mjs';
 
@@ -12,9 +7,6 @@ describe('versionOf', () => {
   });
 
   it('is NOT fooled by a nested "version" key that comes first', () => {
-    // This is the whole reason the regex was replaced. `/"version"\s*:\s*"([^"]+)"/`
-    // matches the FIRST occurrence at ANY depth, so this file yielded "0.0.9" and the gate
-    // compared — and enforced — the wrong string, silently.
     const conf = '{"plugins":{"x":{"version":"0.0.9"}},"version":"1.2.3"}';
     expect(versionOf(conf).version).toBe('1.2.3');
   });
@@ -22,8 +14,6 @@ describe('versionOf', () => {
   it('reports a parse failure rather than inventing a version', () => {
     const bad = versionOf('{ not json');
     expect(bad.version).toBeUndefined();
-    // A CODE, not prose: the operator-facing wording lives in the CLI wrapper, which
-    // `cliGates.test.mjs` pins.
     expect(bad.problem).toBe('not-json');
     expect(bad.detail).toBeTruthy();
   });
@@ -37,8 +27,6 @@ describe('versionOf', () => {
   });
 
   it('reports a non-object document', () => {
-    // `null`, a bare array and a number all PARSE, so this is a different failure from a
-    // parse error and must not be reported as one.
     for (const conf of ['null', '[]', '42', '"1.2.3"']) {
       const r = versionOf(conf);
       expect(r.version).toBeUndefined();

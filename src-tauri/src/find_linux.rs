@@ -1,8 +1,6 @@
 use tauri::{AppHandle, Manager, Runtime};
 use webkit2gtk::{FindControllerExt, FindOptions, WebViewExt};
 
-/// Options bit-helper: returns the `u32` to pass to `search()`.
-/// Exported as `pub` so it can be unit-tested.
 pub fn options_bits(case_sensitive: bool) -> u32 {
     let mut opts = FindOptions::WRAP_AROUND;
     if !case_sensitive {
@@ -11,20 +9,6 @@ pub fn options_bits(case_sensitive: bool) -> u32 {
     opts.bits()
 }
 
-/// Install the `found-text` / `failed-to-find-text` signal handlers on this
-/// tab's WebKitFindController.
-///
-/// # MUST be called exactly once per content webview
-///
-/// This function connects two GLib signals and discards the returned
-/// `SignalHandlerId`s — there is no deduplication guard.  A second call on
-/// the same webview would stack duplicate handlers: every subsequent
-/// `found-text` signal would fire `find.state` N times (once per handler),
-/// producing incorrect match counts in the FindBar.
-///
-/// The contract is satisfied today: the only caller is `nav::spawn_tab`
-/// (Linux block, next to `connect_block_counter`), which runs exactly once
-/// per tab at webview creation time.  Do not add a second call site.
 pub fn install(app: &AppHandle, label: &str) {
     let Some(content) = app.get_webview(label) else {
         return;

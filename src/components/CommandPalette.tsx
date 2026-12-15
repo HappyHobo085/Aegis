@@ -15,7 +15,6 @@ import {
 import type { PaletteResult } from '../lib/commandPaletteData';
 import type { ViewId } from '../../shared/types';
 
-/** @deprecated Use PaletteResult from commandPaletteData.ts instead. */
 export interface CommandAction {
   id: string;
   title: string;
@@ -29,12 +28,7 @@ export interface CommandAction {
 
 export interface CommandPaletteProps {
   open: boolean;
-  /**
-   * The ACTIVE tab. Needed by `getActionResults`, whose ad-block action reads
-   * `adblock.getState` — a view-scoped, payload-deduped channel.
-   */
   viewId: ViewId;
-  /** @deprecated Pass nothing — results are fetched from commandPaletteData. */
   actions?: CommandAction[];
   onClose(): void;
 }
@@ -55,7 +49,6 @@ const SECTION_LABELS: Record<PaletteResult['category'], string> = {
   settings: 'Settings',
 };
 
-/** Render a string with fuzzy-matched characters wrapped in <mark>. */
 function HighlightedTitle({ text, matches }: { text: string; matches: number[] }) {
   if (matches.length === 0) return <>{text}</>;
   const matchSet = new Set(matches);
@@ -80,7 +73,6 @@ function HighlightedTitle({ text, matches }: { text: string; matches: number[] }
   return <>{parts}</>;
 }
 
-/** A row in the flat list — either a section header or a result item. */
 interface FlatRow {
   kind: 'header';
   label: string;

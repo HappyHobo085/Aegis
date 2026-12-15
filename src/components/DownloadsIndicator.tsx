@@ -1,9 +1,7 @@
 import { Download } from 'lucide-react';
 
 export interface DownloadsIndicatorProps {
-  /** Number of downloads currently in the `progressing` state. */
   activeCount: number;
-  /** Open the sidebar to the Downloads tab. */
   onOpen(): void;
 }
 

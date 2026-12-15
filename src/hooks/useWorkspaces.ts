@@ -18,16 +18,6 @@ export interface UseWorkspaces {
   reorder(ids: string[]): Promise<void>;
 }
 
-/**
- * Owns workspace state and exposes typed mutation methods. Follows the
- * one-hook-per-domain convention — kept separate from useTabs so each
- * hook stays focused.
- *
- * Seeds from `workspace.list()` on mount, subscribes to `workspace.state`
- * events, and exposes every workspace mutation. The Rust side filters
- * `tabs_state()` by active workspace, so `useTabs` already gets the
- * correct tab list — no workspace awareness needed there.
- */
 export function useWorkspaces(): UseWorkspaces {
   const [state, setState] = useState<WorkspaceState>(EMPTY);
 

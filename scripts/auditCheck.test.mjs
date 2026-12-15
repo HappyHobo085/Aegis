@@ -8,8 +8,6 @@ import {
   evaluateAudit,
 } from './auditCheck.mjs';
 
-// Realistic auditReportVersion-2 fixture: two high/critical advisories, one
-// moderate (ignored), and one purely-transitive string `via` (ignored).
 const REPORT = {
   auditReportVersion: 2,
   vulnerabilities: {
@@ -60,7 +58,7 @@ const REPORT = {
     transitive: {
       name: 'transitive',
       severity: 'high',
-      via: ['lodash'], // string pointer, not its own advisory
+      via: ['lodash'],
     },
   },
   metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 1, critical: 1, total: 3 } },
@@ -131,11 +129,6 @@ describe('evaluateAudit', () => {
   });
 });
 
-// The gate used to FAIL OPEN. `npm audit --json` writes a *valid JSON* error object
-// to stdout when it dies before auditing (a malformed `overrides` block did
-// exactly this), so `JSON.parse` succeeded, no `vulnerabilities` key was found, and
-// the CLI printed "OK — no blocking high/critical advisories" with exit 0. These
-// tests pin the shape check that makes it fail closed instead.
 describe('auditReportProblem', () => {
   it('accepts a real audit report, including a clean one with no vulnerabilities', () => {
     expect(auditReportProblem(REPORT)).toBeNull();
@@ -168,23 +161,14 @@ describe('auditReportProblem', () => {
   });
 });
 
-// ── the allowlist-read decision ────────────────────────────────────────────
-//
-// These two used to live inline in `check-npm-audit.mjs`, which is a subprocess entry point:
-// v8 earns no coverage credit for it, so a decision that can silently EMPTY the allowlist
-// had no unit test at all and only ever ran through `cliGates.test.mjs`'s sandboxed `npm` and
-// `git` shims. Moving them here is what makes each direction assertable on its own.
-
 describe('allowlistReadProblem', () => {
   it('treats a missing file as "nothing is allowed", the one benign read failure', () => {
-    // ENOENT is the ordinary case: the operator has not allowlisted anything.
     expect(allowlistReadProblem({ code: 'ENOENT' })).toBeNull();
     const enoent = Object.assign(new Error('no such file'), { code: 'ENOENT' });
     expect(allowlistReadProblem(enoent)).toBeNull();
   });
 
   it('refuses every OTHER read failure, because they are not an empty allowlist', () => {
-    // Each of these used to collapse into `{ allow: [] }`.
     for (const code of ['EACCES', 'EISDIR', 'ELOOP', 'EPERM']) {
       const problem = allowlistReadProblem(Object.assign(new Error(code), { code }));
       expect(problem).toBeTruthy();
@@ -204,25 +188,18 @@ describe('parseAllowlist', () => {
   });
 
   it('names the problem for a one-character typo instead of reading as empty', () => {
-    // A stray comma is the realistic case: it used to be read as "no advisories allowed".
     const bad = parseAllowlist('{"allow":[1,2,]}');
     expect(bad.value).toBeUndefined();
     expect(bad.problem).toBeTruthy();
   });
 
   it('reports a problem for a file that is not JSON at all', () => {
-    // `'null'` is deliberately NOT here: it is valid JSON, and the case below pins that it
-    // parses. Putting it in this list is how I wrote a test that contradicted the next one.
     for (const text of ['', 'not json', '[1,2', '{"allow":', '  ']) {
       expect(parseAllowlist(text).problem).toBeTruthy();
     }
   });
 
   it('does NOT treat a JSON null or an array as a usable allowlist without complaint', () => {
-    // These PARSE, so they are the caller's problem, not the parser's — but they must not
-    // silently look like an empty allowlist either. `evaluateAudit` copes with a missing
-    // `allow`, so this documents that the parse layer passes them through rather than
-    // inventing a shape of its own.
     expect(parseAllowlist('null')).toEqual({ value: null });
     expect(parseAllowlist('[]')).toEqual({ value: [] });
   });

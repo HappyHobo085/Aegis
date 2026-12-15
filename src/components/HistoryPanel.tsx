@@ -14,8 +14,6 @@ export interface HistoryPanelProps {
   onOpen(url: string): void;
 }
 
-/** Live-search debounce. Long enough to skip a burst of keystrokes, short enough
- *  that the list still feels like it is tracking the input. */
 const SEARCH_DEBOUNCE_MS = 200;
 
 export function HistoryPanel({

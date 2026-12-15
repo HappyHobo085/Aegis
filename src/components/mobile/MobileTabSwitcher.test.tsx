@@ -43,7 +43,7 @@ describe('MobileTabSwitcher', () => {
   it('renders a row per tab (title, or host fallback)', () => {
     setup();
     expect(screen.getByText('Example')).toBeInTheDocument();
-    expect(screen.getByText('news.test')).toBeInTheDocument(); // no title -> host
+    expect(screen.getByText('news.test')).toBeInTheDocument();
   });
   it('switches to a tab on row tap', () => {
     const p = setup();
@@ -89,7 +89,6 @@ describe('MobileTabSwitcher', () => {
       },
     ];
     setup({ tabs: privateTabs });
-    // The private row has the --private class
     const rows = document.querySelectorAll('.mobile-tabs__row');
     expect(rows[0]).toHaveClass('mobile-tabs__row--private');
     expect(rows[1]).not.toHaveClass('mobile-tabs__row--private');

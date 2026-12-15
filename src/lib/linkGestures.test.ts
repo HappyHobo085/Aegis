@@ -1,28 +1,3 @@
-// Runtime test of the SHIPPED link-gesture layer (src-tauri/src/link_gestures.js). The Rust
-// side `include_str!`s these exact bytes and injects them at document-start via
-// `initialization_script_for_all_frames` (desktop) / `WebViewCompat.addDocumentStartJavaScript`
-// (Android), i.e. into the CONTENT webview's MAIN world — the page's own JS world. So
-// executing the real bytes here is the only way to test what a page can do to the layer
-// before it runs. Mirrors findShim.test.ts / farbleShim.test.ts; runs in the vitest jsdom
-// project.
-//
-// The layer's whole observable is a TRUSTED pointer event, and `Event.isTrusted` cannot be
-// produced by jsdom — every event jsdom synthesises is untrusted, which is exactly the
-// property the layer defends against. So the handlers are captured off the real
-// `document.addEventListener` calls the layer makes and invoked directly with a hand-built
-// event object. That is honest about what is and is not proven here:
-//
-//   - PROVEN: the wiring (which events, capture phase, `document`), the `isTrusted` BRANCH,
-//     href resolution, the scheme filter, `preventDefault`, and that a refused popup
-//     degrades to navigating this tab.
-//   - NOT PROVEN HERE (a browser platform guarantee, not a jsdom one): that page script
-//     cannot set `isTrusted` true. A real engine sets it for real input and leaves it false
-//     for `dispatchEvent`, which is why the layer's forgery defence holds.
-//
-// The layer is installed ONCE for the whole file, because it stamps a non-configurable
-// idempotence marker on `window` — exactly as it must in a browser, where the injection also
-// happens once per document. That also makes the capture of `window.open` faithful: the
-// layer reads whatever `window.open` is at document-start and never touches it again.
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,9 +5,6 @@ import { join } from 'node:path';
 const read = (n: string) => readFileSync(join(process.cwd(), 'src-tauri/src', n), 'utf8');
 const SHIM = read('link_gestures.js');
 
-// The REAL pop-under guard, lifted out of adblock_inject.rs rather than re-typed here — a
-// hand-copied guard would let this file pass against a guard that no longer ships. It is what
-// the layer has to survive, so it has to be the shipped bytes.
 function popUpGuard(): string {
   const src = read('adblock_inject.rs');
   const m = src.match(/const POPUP_GUARD: &str = r#"([\s\S]*?)"#;/);
@@ -44,19 +16,8 @@ type Handler = (e: unknown) => void;
 const handlers = new Map<string, Handler>();
 const registrations: Array<{ type: string; capture: boolean }> = [];
 
-/** Every `window.open` call the layer (or the guard) routed to the "native" function. */
 const opened: Array<{ url: string; name: string; features: unknown }> = [];
 
-/**
- * What the captured native `window.open` returns.
- *
- * The DEFAULT IS `null`, and that is the whole point: it is the value a real engine returns
- * on the SUCCESSFUL path here (`noopener` in the features string makes it null by spec, and
- * Aegis denies the popup in `on_new_window`, so no WindowProxy is returned either way). An
- * earlier version of this stub returned a truthy object, which hid the double-navigation bug
- * completely — the layer branched on a success value that never occurs in production. Model
- * the real thing, not the convenient thing.
- */
 const nativeResult: { result: () => unknown } = { result: () => null };
 
 const NATIVE_OPEN = function nativeOpen(url: unknown, name: unknown, features: unknown) {
@@ -69,16 +30,11 @@ const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
 const originalOpen = window.open;
 
 beforeAll(() => {
-  // A deterministic base URL and a stubbed navigation target: assigning `location.href` in
-  // jsdom raises "Not implemented: navigation", which would drown the refused-popup
-  // assertion in noise. The real `location` descriptor is restored in afterAll.
   Object.defineProperty(globalThis, 'location', {
     value: { href: PAGE },
     writable: true,
     configurable: true,
   });
-  // Installed BEFORE the layer, because the layer's whole design is to capture whatever
-  // `window.open` is at document-start.
   window.open = NATIVE_OPEN as unknown as typeof window.open;
 
   const realAdd = document.addEventListener.bind(document);
@@ -88,7 +44,6 @@ beforeAll(() => {
     realAdd(type, fn as EventListener, capture);
   }) as typeof document.addEventListener;
 
-  // Indirect eval => TRUE global scope, the same trick the find/farble shim tests use.
   (0, eval)(SHIM);
 });
 
@@ -100,15 +55,12 @@ afterAll(() => {
 beforeEach(() => {
   opened.length = 0;
   nativeResult.result = () => null;
-  // The layer never re-reads window.open, so restoring it here only makes the file
-  // order-independent for the guard test, which installs the real guard over it.
   window.open = NATIVE_OPEN as unknown as typeof window.open;
   document.head.innerHTML = '';
   document.body.innerHTML = '';
   (globalThis as { location: { href: string } }).location.href = PAGE;
 });
 
-/** An anchor in the document, with an optional `href`/`target`/base context. */
 function anchor(href: string, target?: string): HTMLAnchorElement {
   const a = document.createElement('a');
   a.setAttribute('href', href);
@@ -131,12 +83,6 @@ type Gesture = {
   target?: EventTarget | null;
 };
 
-/**
- * Fire one of the layer's listeners with a hand-built event.
- * Returns whether the layer CALLED `preventDefault` — the observable that the original
- * navigation was cancelled — which is distinct from whether the event arrived already
- * handled (`gesture.prevented`), since that is an input, not an outcome.
- */
 function fire(g: Gesture): boolean {
   let preventedCall = false;
   const e = {
@@ -167,18 +113,13 @@ describe('link_gestures.js binds both gestures on the capture phase of `document
   });
 
   it('leaves window.open alone — the pop-under guard must keep owning it', () => {
-    // If the layer reassigned window.open, it would sit in front of the guard and the guard
-    // would never see a scripted popup again.
     expect(window.open).toBe(NATIVE_OPEN);
   });
 
   it('publishes nothing enumerable on the page window', () => {
-    // The captured native open must stay in the closure; a page-visible handle would be a
-    // cross-site super-cookie (the reason farble keeps its seed inside its closure).
     expect(Object.keys(window)).not.toContain('__aegis_link_gestures__');
     const marker = Object.getOwnPropertyDescriptor(window, '__aegis_link_gestures__');
     expect(marker?.enumerable).toBe(false);
-    // And a page cannot flip the marker to force a second, double-binding injection.
     expect(marker?.writable).toBe(false);
     expect(marker?.configurable).toBe(false);
   });
@@ -190,7 +131,6 @@ describe('a modifier-click on a link opens a new BACKGROUND tab instead of navig
     const prevented = fire({ ctrl: true, target: a });
     expect(targets()).toEqual(['https://other.example/page']);
     expect(prevented).toBe(true);
-    // Background tab, not a named window, and no opener handle for the new page.
     expect(opened[0].name).toBe('_blank');
     expect(opened[0].features).toBe('noopener');
   });
@@ -250,17 +190,12 @@ describe('everything that must NOT become a background tab', () => {
   });
 
   it('a click on an ordinary middle button event (click, not auxclick) does not open', () => {
-    // The engine never fires `click` for a middle button — which is exactly why the layer
-    // must bind auxclick. If a future refactor bound only `click`, this still passes while
-    // middle-click silently stops working, so the assertion is about the auxclick binding.
     const a = anchor('https://other.example/page');
     expect(fire({ type: 'click', button: 1, target: a })).toBe(false);
     expect(opened).toHaveLength(0);
   });
 
   it('a page-forged (untrusted) Ctrl+click opens nothing', () => {
-    // The security property: `isTrusted` is set by the engine and cannot be set by page
-    // script, so a site cannot mint tabs out of its own dispatchEvent calls.
     const a = anchor('https://other.example/page');
     expect(fire({ ctrl: true, trusted: false, target: a })).toBe(false);
     expect(opened).toHaveLength(0);
@@ -297,16 +232,6 @@ describe('everything that must NOT become a background tab', () => {
 });
 
 describe('this tab is NEVER navigated, whatever window.open returns', () => {
-  // THE REGRESSION. This layer used to read `window.open`'s return value and navigate this
-  // tab when it came back null. But null IS the success value here, for two independent
-  // reasons: `noopener` in the features string makes window.open return null by spec, and
-  // Aegis denies the popup in `on_new_window` (opening the background tab itself) so no
-  // WindowProxy is returned anyway. The fallback therefore fired on EVERY modifier-click,
-  // and a Ctrl+click both opened a new tab and replaced the page you were reading.
-  //
-  // Both return values are exercised, and neither may touch `location.href`. The stub's
-  // default is now null — the faithful value — which is what makes this suite able to catch
-  // the bug at all: the old stub returned a truthy object, so the null branch never ran.
   it.each([
     ['null (the faithful value: noopener + a denied popup)', null],
     ['a WindowProxy (the value an engine returns if it ever did create one)', { closed: false }],
@@ -314,9 +239,7 @@ describe('this tab is NEVER navigated, whatever window.open returns', () => {
     nativeResult.result = () => ret;
     const a = anchor('https://other.example/page');
     expect(fire({ ctrl: true, target: a })).toBe(true);
-    // The new tab is requested exactly once...
     expect(targets()).toEqual(['https://other.example/page']);
-    // ...and the page you were reading is still there. This is the assertion that failed.
     expect((globalThis as { location: { href: string } }).location.href).toBe(PAGE);
   });
 
@@ -325,8 +248,6 @@ describe('this tab is NEVER navigated, whatever window.open returns', () => {
     const a = anchor('https://other.example/page');
     fire({ ctrl: true, target: a });
     expect(opened).toHaveLength(1);
-    // 'noopener' so the opened page cannot reach back through window.opener. It is also why
-    // the return value is null on success — which is exactly why nothing may branch on it.
     expect(opened[0].features).toBe('noopener');
   });
 });
@@ -334,8 +255,6 @@ describe('this tab is NEVER navigated, whatever window.open returns', () => {
 describe('the pop-under guard stays armed for script while gestures keep working', () => {
   it('a Ctrl+click still opens when the real guard is installed after the layer', () => {
     const guard = popUpGuard();
-    // Composition order in Rust: gesture layer FIRST, then the guard — so reproduce exactly
-    // that, and prove the layer did not capture the guard's stub.
     window.open = NATIVE_OPEN as unknown as typeof window.open;
     (0, eval)(guard);
     expect(typeof window.open).toBe('function');
@@ -345,9 +264,6 @@ describe('the pop-under guard stays armed for script while gestures keep working
     expect(fire({ ctrl: true, target: a })).toBe(true);
     expect(targets()).toEqual(['https://other.example/page']);
 
-    // The guard is still armed: a SCRIPTED cross-origin popup is refused without ever
-    // reaching the native open. This is the assertion that would fail if the layer had
-    // replaced window.open instead of reading it.
     const stub = window.open('https://ad-network.example/burial', '_blank');
     expect((stub as unknown as { __aegisBlocked?: boolean })?.__aegisBlocked).toBe(true);
     expect(opened).toHaveLength(1);

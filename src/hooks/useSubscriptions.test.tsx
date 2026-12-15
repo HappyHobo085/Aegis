@@ -1,4 +1,3 @@
-// src/hooks/useSubscriptions.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { Subscription, ListUpdateResult } from '../../shared/types';
@@ -27,7 +26,6 @@ vi.mock('../lib/ipcClient', () => ({
   },
 }));
 
-/** Resolve the most recent onUpdateResult subscriber with `r` (simulate the core event). */
 function emitUpdateResult(r: ListUpdateResult): void {
   const cb = onUpdateResult.mock.calls.at(-1)?.[0] as (result: ListUpdateResult) => void;
   cb(r);
@@ -61,7 +59,6 @@ beforeEach(() => {
   onChanged.mockReturnValue(() => {});
 });
 
-/** Fire `subs.changed` the way `subs.rs:196` does, after the hook subscribed. */
 function emitSubsChanged(): void {
   const cb = onChanged.mock.calls.at(-1)?.[0] as (() => void) | undefined;
   if (!cb) throw new Error('useSubscriptions never subscribed to subs.changed');
@@ -124,8 +121,6 @@ describe('useSubscriptions', () => {
     let res: ListUpdateResult | undefined;
     await act(async () => {
       const p = result.current.updateNow();
-      // The hook kicked off the (non-blocking) core update and subscribed for the result;
-      // deliver it via the event → the promise resolves.
       emitUpdateResult({ perSource: [], lastUpdated: 123 });
       res = await p;
     });
@@ -146,15 +141,6 @@ describe('useSubscriptions', () => {
     expect(list).toHaveBeenCalledTimes(2);
     expect(result.current.subs.every((s) => s.lastUpdated === 9999)).toBe(true);
   });
-
-  // ---- subs.changed (added 2026-09-27) ----
-  //
-  // Until then this hook had NO `on(...)` subscription at all, which is why the core's
-  // `subs.changed` event reached nobody. `subs.add` and `subs.setEnabled` return the
-  // store as it is BEFORE their background fetch runs (`subs.rs:172` returns
-  // `jsonstore::live(items)` immediately, with `lastUpdated: null` for a new row at
-  // `subs.rs:338-343`); the core then rewrites the row on a spawned thread up to 25s
-  // later and emits at `subs.rs:196`. So the hook's copy was stale by design, forever.
 
   it('subscribes to subs.changed on mount', () => {
     renderHook(() => useSubscriptions());
@@ -179,10 +165,6 @@ describe('useSubscriptions', () => {
   });
 
   it('add() can land a row whose lastUpdated is still null, and subs.changed repairs it', async () => {
-    // `subs.rs:338-343` deliberately returns the PRE-fetch row, so a brand-new
-    // subscription comes back with `lastUpdated: null`. That intermediate state is the
-    // defect; the event is the repair. Both halves are asserted, because a test that only
-    // checked the final state would pass against code that never went stale.
     const pending = [
       ...seed,
       sub({ listId: 'custom', url: 'https://lists.example/custom.txt', lastUpdated: null }),

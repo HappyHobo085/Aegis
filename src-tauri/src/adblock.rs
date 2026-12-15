@@ -1,20 +1,3 @@
-//! Ad-block on/off + allowlist state, and the `adblock.*` IPC. On Linux,
-//! enabling re-installs the WebKit content filters (cached → fast) and disabling
-//! removes them.
-//!
-//! Every tier honours the per-host allowlist, which required a different mechanism in
-//! each because they block in genuinely different places:
-//!   - the matching engine (`adblock_engine`) just doesn't ask — `set_policy` mirrors the
-//!     hosts in, and `should_block` returns "allowed" for an allowlisted page host. This
-//!     is the tier Android's `shouldInterceptRequest` and the desktop pop-under check use.
-//!   - the declarative WebKit filters (Linux) have no such seam, so the allowlist is
-//!     compiled INTO the rules as `ignore-previous-rules` exemptions scoped by
-//!     `if-domain` (`adblock_convert::allowlist_exemptions`), and an allowlist change
-//!     rebuilds them (`after_allowlist_change`).
-//!   - the injected JS (`adblock_inject`) is not emitted at all for an allowlisted page.
-//!
-//! The allowlist doubles as the per-site WebRTC escape hatch ("trusted site"), and unlike
-//! the farbling allowlist it is SYNCABLE — see `sync_stores::SYNCABLE`.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -30,14 +13,10 @@ fn page_map() -> &'static Mutex<HashMap<u32, u32>> {
     PAGE_BLOCKED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Monotonic session total of ad/tracker requests blocked (for the badge + `getState`).
 pub fn session_blocked() -> u32 {
     SESSION_BLOCKED.load(Ordering::Relaxed)
 }
 
-/// Tab `id`'s current-page blocked count. `getState` returns this so the chrome recovers
-/// the count on mount / tab-switch — live `adblock.blockedCount` events emitted before the
-/// chrome subscribed (e.g. the restored boot page) would otherwise be lost.
 fn page_blocked_for(id: u32) -> u32 {
     page_map()
         .lock()
@@ -47,11 +26,6 @@ fn page_blocked_for(id: u32) -> u32 {
         .unwrap_or(0)
 }
 
-/// The tab a payload addresses, defaulting to the active one when it carries no `viewId`.
-/// Mirrors `find::dispatch`'s resolver, and exists for the same reason: the chrome asks
-/// about a SPECIFIC view, and answering with the active tab's count is wrong whenever the
-/// two disagree — which is exactly the window a tab switch opens (the registry's
-/// `active_id` and the renderer's view are updated by different round-trips).
 fn target_view<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> u32 {
     payload
         .get("viewId")
@@ -64,7 +38,6 @@ fn target_view<R: Runtime>(app: &AppHandle<R>, payload: &Value) -> u32 {
         })
 }
 
-/// The active tab's current-page blocked count, for callers that name no view.
 fn active_page_blocked<R: Runtime>(app: &AppHandle<R>) -> u32 {
     let id = app
         .try_state::<crate::tabs::Tabs>()
@@ -73,28 +46,11 @@ fn active_page_blocked<R: Runtime>(app: &AppHandle<R>) -> u32 {
     page_blocked_for(id)
 }
 
-/// Test-only reader for one tab's per-page count, so the close path can be asserted
-/// rather than assumed. `#[cfg(test)]` because production reads it through
-/// `page_blocked_for` — the same shape as `nav::tab_has_content`, added for the
-/// same reason.
 #[cfg(test)]
 pub fn test_page_blocked(id: u32) -> u32 {
     page_blocked_for(id)
 }
 
-/// Drop tab `id`'s per-page count entirely, rather than zeroing it.
-///
-/// `zero_page` is a RESET (the same tab navigated again); this is a REMOVAL, because the
-/// tab is gone. Without it `PAGE_BLOCKED` is the one process-global table in the crate that
-/// nothing ever removes an entry from, so it grows for the process lifetime — and, worse, a
-/// REUSED id inherits the dead tab's count. Reuse is reachable: 6(8) established that a
-/// hand-edited `tabs.json` or a restored backup can hand back an id that is not in the
-/// registry, because allocation only skips ids still present. The shield badge reads
-/// `active_page_blocked`, so a new tab would report blocks for a page the user never
-/// visited — the badge reporting something untrue.
-///
-/// Called from `tabs::forget_closed_tab`, the single definition both close paths already
-/// use, so this is cleaned on every platform by construction.
 pub fn forget_page_blocked(id: u32) {
     page_map()
         .lock()
@@ -102,10 +58,6 @@ pub fn forget_page_blocked(id: u32) {
         .remove(&id);
 }
 
-/// Pure counter update for one blocked subresource on tab `id`: bumps the monotonic
-/// session total and the tab's per-page count, returning `(session, page)`. Split out
-/// from `note_blocked` so the accumulation logic is unit-testable without a Tauri
-/// `AppHandle` (the emit half needs the app; this half does not).
 #[cfg_attr(any(target_os = "android", target_os = "macos"), allow(dead_code))]
 fn bump_blocked(id: u32) -> (u32, u32) {
     let session = SESSION_BLOCKED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -118,8 +70,6 @@ fn bump_blocked(id: u32) -> (u32, u32) {
     (session, page)
 }
 
-/// Pure per-page reset for tab `id` (zero its page count), returning the unchanged
-/// session total. Split out from `reset_page` for the same testability reason.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn zero_page(id: u32) -> u32 {
     page_map()
@@ -129,16 +79,6 @@ fn zero_page(id: u32) -> u32 {
     session_blocked()
 }
 
-/// Count one blocked subresource on tab `id` and push the running totals to the chrome
-/// badge via `adblock.blockedCount`. Called from each platform's request path: Linux's
-/// `resource-load-started` hook (`linux_layout::connect_block_counter`) and Windows'
-/// WebView2 `WebResourceRequested` handler (`adblock_win`). (Android keeps an equivalent
-/// counter in Kotlin — it has no `AppHandle` and no Tauri event bus on the content side —
-/// and pushes `window.__aegisBlockedCount` directly; see `MainActivity.kt`.)
-///
-/// macOS wires no hook either: WKWebView exposes no per-subresource-request callback, so
-/// there is nothing to count from and the shield badge stays at 0 there. Dead on Android
-/// and macOS; live (via the two call sites above) on Linux and Windows.
 #[cfg_attr(any(target_os = "android", target_os = "macos"), allow(dead_code))]
 pub fn note_blocked<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let (session, page) = bump_blocked(id);
@@ -149,8 +89,6 @@ pub fn note_blocked<R: Runtime>(app: &AppHandle<R>, id: u32) {
     );
 }
 
-/// Reset a tab's per-page blocked count on a new top-frame navigation, and refresh the
-/// badge (page → 0, session unchanged). Called from the desktop nav path (`nav.rs`).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn reset_page<R: Runtime>(app: &AppHandle<R>, id: u32) {
     let session = zero_page(id);
@@ -177,23 +115,6 @@ impl Default for AdblockState {
     }
 }
 
-/// The ONE definition of the ad-block allowlist's scope: whether `host` is an exact
-/// match for, or a subdomain of, one of `allowlist`'s entries. Allowlisting
-/// `example.com` therefore also covers `www.example.com` but NOT `notexample.com`.
-///
-/// Shared by every tier that cannot ask the engine whether to block (`adblock_engine`'s
-/// per-request veto, `adblock_inject`'s compose decision, and `host_allowlisted` below)
-/// because each of them previously spelled this out on its own and they had drifted: the
-/// engine's was an exact `HashSet` hit with no subdomain case at all, so an allowlisted
-/// site's subdomains stayed filtered there while the UI promised otherwise.
-///
-/// Byte-exact apart from one trailing root dot on `host`: callers normalise case first (the
-/// engine lowercases the URL host, entries are stored and read normalized, and
-/// `adblock_engine::set_policy` lowercases on store), so this stays a pure scope test.
-///
-/// Allocation-free on purpose — `adblock_engine::should_block` calls this for EVERY
-/// intercepted subresource, so the `ends_with(&format!(".{h}"))` idiom it replaces (a
-/// String per entry, per request) is not affordable there.
 pub fn host_covered(allowlist: &[String], host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
@@ -212,36 +133,6 @@ pub fn host_covered(allowlist: &[String], host: &str) -> bool {
     })
 }
 
-/// The WebView2 `COREWEBVIEW2_WEB_RESOURCE_CONTEXT` value -> the ad-block request-type
-/// string that type options (`$script`, `$image`, `$stylesheet`, `$xhr`, …) are matched
-/// against. The Windows tier used to pass the literal `"other"` for EVERY request, which
-/// silently disabled every type option in the bundled lists on Windows while the very same
-/// rules blocked everywhere else.
-///
-/// It lives here, and not in `adblock_win`, for the same reason `host_covered` lives here
-/// rather than in each tier: `adblock_win` is `#[cfg(target_os = "windows")]`, so a test for
-/// it can never run on the runner that gates this crate, and this table is pure data.
-///
-/// `context` is the enum's `i32` value, NOT a bitmask — WebView2 reports exactly ONE context
-/// per request, so this is a `match` and the fallthrough covers both `OTHER` and anything a
-/// future WebView2 release adds. `adblock_win::tests` reads these keys back as the real
-/// `COREWEBVIEW2_WEB_RESOURCE_CONTEXT_*` constants, which is the one check a Linux host cannot
-/// make by itself: the numbers here are plain integers, and a renumbering by WebView2 would
-/// otherwise re-type every request with no signal at all. That test runs on the Windows CI leg
-/// (the module is windows-gated) and is kept compiling everywhere by the
-/// `x86_64-pc-windows-gnu` cross-check. It cannot be a `const _: () = { assert!(…) }` block
-/// instead: comparing `&str` literals is not const-evaluable on the pinned stable toolchain
-/// (E0658, `PartialEq` is not yet a const trait).
-///
-/// Two folds are deliberate. `FETCH` and `XML_HTTP_REQUEST` both become `"xhr"`, because
-/// adblock-rs has no `Fetch` variant and `$xhr`/`$xmlhttprequest` are the type options that
-/// have to cover `fetch()`. `MANIFEST` is spelled out rather than left in the fallthrough
-/// even though adblock-rs folds `"web_manifest"` into `Other`, so a future adblock-rs that
-/// distinguishes it needs no change here.
-///
-/// Gated `any(windows, test)` rather than `allow(dead_code)`: the only production caller is
-/// the Windows tier, and a cfg gate keeps the lint on for every other platform while still
-/// letting a Linux test reach the table. Same shape as `adblock_engine::enabled()`.
 #[cfg(any(target_os = "windows", test))]
 pub const fn win_resource_type(context: i32) -> &'static str {
     match context {
@@ -260,9 +151,6 @@ pub const fn win_resource_type(context: i32) -> &'static str {
     }
 }
 
-/// Whether `host` is covered by the ad-block allowlist. Reused as the WebRTC per-site
-/// escape hatch: an allowlisted site is "trusted", so its WebRTC isn't filtered by the
-/// shim / native backstops.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     if host.is_empty() {
@@ -277,14 +165,6 @@ pub fn host_allowlisted<R: Runtime>(app: &AppHandle<R>, host: &str) -> bool {
     }
 }
 
-/// The live ad-block on/off toggle, for tiers that need to read it WITHOUT going through
-/// `dispatch` — chiefly `adblock_inject::script`, which composes the injected JS tier and
-/// previously consulted only the allowlist, so turning ad-blocking off left the whole
-/// fetch/XHR/cosmetic body plus the pop-under guard live in every new tab.
-///
-/// Defaults to `true` when the state is absent, matching both `AdblockState::default()`
-/// and `state_json`'s no-state branch: a tier that cannot read the policy must not decide
-/// to stop blocking.
 pub fn enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     match app.try_state::<AdblockState>() {
         Some(s) => s.0.lock().unwrap_or_else(|e| e.into_inner()).enabled,
@@ -292,17 +172,11 @@ pub fn enabled<R: Runtime>(app: &AppHandle<R>) -> bool {
     }
 }
 
-/// The live allowlisted hosts from the persisted store.
-/// Trim, lowercase and drop one trailing root dot: the form `host_covered` compares in.
 fn normalize_allowlist_host(host: &str) -> String {
     let h = host.trim().to_ascii_lowercase();
     h.strip_suffix('.').map(str::to_string).unwrap_or(h)
 }
 
-/// The live allowlist, normalized. Entries are normalized on READ as well as on write, because
-/// a host can reach the store without passing through the typed-input path: an older build, a
-/// synced record from a peer, or an imported backup. Without this a stored `Example.com.` never
-/// matched any page and could not be toggled off under the spelling the UI showed.
 pub fn load_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for h in jsonstore::live_hosts(app, "allowlist") {
@@ -314,8 +188,6 @@ pub fn load_allowlist_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     out
 }
 
-/// Tombstone every stored spelling of `host` (it is already normalized). A legacy entry stored
-/// as `Example.com.` is the same host as `example.com`, so removing one must remove both.
 fn remove_every_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     let raw: Vec<String> = jsonstore::live_hosts(app, "allowlist")
         .into_iter()
@@ -330,22 +202,18 @@ fn remove_every_spelling<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(
     Ok(())
 }
 
-/// Add a host (revive a tombstone in place, or stamp a new record).
 fn add_host<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     jsonstore::add_host(app, "allowlist", host)
 }
 
-/// Tombstone a host.
 fn remove_host<R: Runtime>(app: &AppHandle<R>, host: &str) -> Result<(), String> {
     jsonstore::remove_host(app, "allowlist", host)
 }
 
-/// Tombstone every live host (clear).
 fn clear_hosts<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     jsonstore::clear_hosts(app, "allowlist")
 }
 
-/// Refresh the in-memory Inner.allowlist cache from the persisted store.
 fn reseed_inner<R: Runtime>(app: &AppHandle<R>) {
     let hosts = load_allowlist_hosts(app);
     if let Some(s) = app.try_state::<AdblockState>() {
@@ -353,17 +221,11 @@ fn reseed_inner<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Seed the (already `.manage()`'d) AdblockState from disk at boot — MUTATE the managed
-/// state (it's managed before `setup()` runs, so it can't be constructed with data) — then
-/// mirror the policy into the engine. Fixes the restart-loses-allowlist bug on all platforms.
 pub fn seed_from_disk<R: Runtime>(app: &AppHandle<R>) {
     reseed_inner(app);
     sync_engine(app);
 }
 
-/// `view` names the tab whose `pageBlocked` this state reports (see `target_view`);
-/// `None` means the active tab, which is right for the policy mutators — they are global
-/// and the chrome only re-reads `enabled`/`allowlistedHosts` from their reply.
 fn state_json<R: Runtime>(app: &AppHandle<R>, view: Option<u32>) -> Value {
     let page = match view {
         Some(id) => page_blocked_for(id),
@@ -380,11 +242,6 @@ fn state_json<R: Runtime>(app: &AppHandle<R>, view: Option<u32>) -> Value {
     }
 }
 
-/// Mirror the ad-block policy (on/off + allowlist) into the matching engine. Android
-/// honors it in `shouldInterceptRequest`; Windows in its WebView2 interceptor; all
-/// desktops in `nav::on_new_window` (pop-under blocking). On Linux the page-resource
-/// blocking is the WebKit content filters (reconfigured directly above) — the engine
-/// is consulted only for pop-unders, but it still must honor the toggle + allowlist.
 fn sync_engine<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(any(desktop, target_os = "android", test))]
     if let Some(s) = app.try_state::<AdblockState>() {
@@ -395,16 +252,6 @@ fn sync_engine<R: Runtime>(app: &AppHandle<R>) {
     let _ = app;
 }
 
-/// Re-apply every tier that depends on the allowlist after it changed, then nudge sync.
-///
-/// The Linux rebuild is the step that used to be missing, and it is not optional. WebKit
-/// has no "reconfigure the installed filters" call, and the allowlist is compiled INTO the
-/// rules as `ignore-previous-rules` exemptions (`adblock_convert::allowlist_exemptions`),
-/// so the only way an allowlisted host stops being filtered is to reconvert and reload.
-/// Without it, toggling the allowlist did nothing at all on Linux — the tier that blocks
-/// every subresource on that platform. The cost is a full ~78k-rule conversion on a
-/// background thread, identical to what a filter-list edit already pays
-/// (`adblock_refresh::refresh`), and the result is hash-cached, so a repeat is cheap.
 fn after_allowlist_change<R: Runtime>(app: &AppHandle<R>) {
     reseed_inner(app);
     sync_engine(app);
@@ -413,7 +260,6 @@ fn after_allowlist_change<R: Runtime>(app: &AppHandle<R>) {
     crate::sync::nudge(app);
 }
 
-/// Handle `adblock.*` channels. Returns `None` if not an adblock channel.
 pub fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     channel: &str,
@@ -481,8 +327,6 @@ mod tests {
     use crate::test_support::with_tmp_app;
     use serde_json::Value;
 
-    // ── AppHandle-backed state-machine tests (use the mock harness) ──────────────
-
     #[test]
     fn default_state_is_enabled_with_empty_allowlist() {
         with_tmp_app(|app| {
@@ -543,9 +387,6 @@ mod tests {
         });
     }
 
-    /// An entry that reached the store WITHOUT the typed-input path (older build, peer sync,
-    /// import) is matched and removable under its normal spelling, and a fully-qualified page
-    /// host (`example.com.`) is covered by `example.com`.
     #[test]
     fn a_legacy_spelling_matches_and_toggles_off_and_a_root_dot_page_is_covered() {
         with_tmp_app(|app| {
@@ -571,7 +412,6 @@ mod tests {
     #[test]
     fn toggle_allowlist_adds_then_removes_and_persists() {
         with_tmp_app(|app| {
-            // toggle on
             let on = dispatch(
                 app,
                 "adblock.toggleAllowlist",
@@ -595,7 +435,6 @@ mod tests {
                 vec!["ads.example.com".to_string()],
                 "persisted store reflects the added host"
             );
-            // toggle off
             let off = dispatch(
                 app,
                 "adblock.toggleAllowlist",
@@ -617,21 +456,12 @@ mod tests {
         });
     }
 
-    // ── `host_covered`: the shared allowlist-scope predicate ──────────────────────
-    //
-    // Pure and global-state-free, so it needs no lock. It is the ONE definition every tier
-    // goes through, so these cases are the contract for all of them — the engine's
-    // per-request veto, the injected-JS compose decision, and `host_allowlisted` below.
     #[test]
     fn host_covered_is_exact_or_subdomain() {
         let al = vec!["example.com".to_string()];
-        // exact
         assert!(host_covered(&al, "example.com"));
-        // subdomains, at any depth
         assert!(host_covered(&al, "www.example.com"));
         assert!(host_covered(&al, "a.b.c.example.com"));
-        // NOT a suffix match: `notexample.com` and `example.com.evil.test` are unrelated
-        // hosts that merely end with (or contain) the entry.
         assert!(
             !host_covered(&al, "notexample.com"),
             "suffix, not substring"
@@ -640,15 +470,9 @@ mod tests {
             !host_covered(&al, "example.com.evil.test"),
             "must not match an entry that is only a PREFIX of the host"
         );
-        // a leading-dot entry (`host == entry` would be false, but the subdomain test
-        // must not accidentally match the bare host either)
         assert!(!host_covered(&al, "ample.com"));
-        // empty host never matches
         assert!(!host_covered(&al, ""));
-        // an empty entry must not match everything (the `host.len() > entry.len() + 1`
-        // arithmetic would underflow-then-pass on an empty entry if unguarded)
         assert!(!host_covered(&[String::new()], "example.com"));
-        // multiple entries, and the empty-host guard applies to the caller too
         let many = vec!["a.test".to_string(), "b.test".to_string()];
         assert!(host_covered(&many, "x.b.test"));
         assert!(!host_covered(&many, "c.test"));
@@ -658,16 +482,10 @@ mod tests {
         );
     }
 
-    /// The subdomain case is what the ENGINE tier was missing. `adblock_engine`'s veto used
-    /// to be an exact `HashSet` hit, so an allowlisted `example.com` still had requests from
-    /// `www.example.com` blocked while `adblock::host_allowlisted` (and the UI) said the
-    /// whole site was trusted. This drives the real engine, so it takes the process-global
-    /// lock (`adblock_engine`'s policy statics are process-wide — see that module's notes).
     #[test]
     fn engine_veto_covers_subdomains_of_an_allowlisted_host() {
         let _guard = crate::test_support::lock();
         crate::adblock_engine::set_policy(true, &["trusted.example".to_string()]);
-        // The shared predicate the engine now calls must agree with `host_allowlisted`.
         assert!(
             crate::adblock_engine::host_is_allowlisted("www.trusted.example"),
             "an allowlisted host must cover its subdomains at the engine tier, not just \
@@ -676,7 +494,6 @@ mod tests {
         assert!(!crate::adblock_engine::host_is_allowlisted(
             "untrusted.example"
         ));
-        // Reset so no other test sees a mutated engine.
         crate::adblock_engine::set_policy(true, &[]);
     }
 
@@ -736,7 +553,7 @@ mod tests {
     #[test]
     fn note_blocked_increments_session_and_page_counters() {
         with_tmp_app(|app| {
-            let tab_id = 9201u32; // disjoint from Plan G's tab ids
+            let tab_id = 9201u32;
             zero_page(tab_id);
             let before = session_blocked();
             note_blocked(app, tab_id);
@@ -746,7 +563,6 @@ mod tests {
                 before + 2,
                 "session total increments by 2 after two note_blocked calls"
             );
-            // reset_page zeroes per-page count; session total is unchanged.
             let session_after = session_blocked();
             reset_page(app, tab_id);
             assert_eq!(
@@ -766,15 +582,9 @@ mod tests {
         });
     }
 
-    /// The chrome asks `getState` about a SPECIFIC view, and during a tab switch the
-    /// registry's active id and the renderer's view are updated by different round-trips.
-    /// Answering with the active tab instead makes the shield show the previous tab's
-    /// count, which is exactly what a fast switch did.
     #[test]
     fn get_state_reports_the_requested_views_page_count_not_the_active_tabs() {
         with_tmp_app(|app| {
-            // Ask the registry which tab it considers active rather than assuming id 1 —
-            // the answer is the whole point of the second assertion.
             let active = app
                 .state::<crate::tabs::Tabs>()
                 .reg
@@ -816,14 +626,9 @@ mod tests {
         });
     }
 
-    // ── Pure counter tests (no AppHandle needed — Plan G) ────────────────────────
-
-    // SESSION_BLOCKED is process-global; these tests reset it and use disjoint tab ids
-    // so they don't interfere. They run single-threaded relative to each other only by
-    // not sharing tab ids — the session counter assertions read deltas, not absolutes.
     #[test]
     fn page_count_accumulates_per_tab_and_resets() {
-        let id = 9001; // a tab id no other test uses
+        let id = 9001;
         zero_page(id);
         let (_s1, p1) = bump_blocked(id);
         let (_s2, p2) = bump_blocked(id);
@@ -838,7 +643,6 @@ mod tests {
                 .copied(),
             Some(0)
         );
-        // zero_page returns the *session* total, which is monotonic and unaffected.
         let (s_after, p_after) = bump_blocked(id);
         assert_eq!(p_after, 1, "page count restarts at 1 after a reset");
         assert!(
@@ -858,24 +662,9 @@ mod tests {
         assert_eq!(pa, 1, "tab a's page count is independent");
         assert_eq!(pb, 1, "tab b's page count is independent");
         assert!(sb > sa, "session total advances across different tabs");
-        // SESSION_BLOCKED is global — other tests may interleave, so we assert
-        // deltas relative to `before` rather than exact values.
         assert!(sa > before, "sa advanced past before");
         assert!(sb >= before + 2, "sb advanced past sa");
     }
-    /// The Windows network tier handed the engine the literal `"other"` for every
-    /// intercepted request, so every `$script` / `$image` / `$stylesheet` / `$xhr` type
-    /// option in EasyList and EasyPrivacy was dead on Windows while working on every other
-    /// platform. `win_resource_type` is the fix; this is the table's own half.
-    ///
-    /// The keys here are plain integers, so on their own they mean nothing: it is
-    /// `adblock_win`'s own `mod tests` that pins each integer to the real
-    /// `COREWEBVIEW2_WEB_RESOURCE_CONTEXT_*` constant. That module only RUNS on the
-    /// Windows CI leg, but the gnu cross-check compiles it, and a `const _: () =`
-    /// compile-time proof is impossible here (E0658: `&str` equality is not yet a
-    /// const trait), which is why it is a test rather than an assertion in a
-    /// constant. These asserts are about the value -> adblock-type half; that module
-    /// is about the value -> WebView2-constant half. Neither is redundant.
     #[test]
     fn every_webview2_context_maps_to_the_adblock_type_that_can_match_it() {
         for (context, expected, name) in [
@@ -891,8 +680,6 @@ mod tests {
             (12, "web_manifest", "MANIFEST"),
             (14, "ping", "PING"),
             (15, "csp_report", "CSP_VIOLATION_REPORT"),
-            // The four WebView2 contexts adblock-rs has no type option for, plus its own
-            // catch-all. These are the ONLY ones allowed to answer "other".
             (0, "other", "ALL"),
             (9, "other", "TEXT_TRACK"),
             (10, "other", "EVENT_SOURCE"),
@@ -907,9 +694,6 @@ mod tests {
         }
     }
 
-    /// The defect in one assertion: a context a rule CAN name must never fall through to
-    /// `"other"`, because adblock-rs only consults a `$type` option when the request's type
-    /// matches it.
     #[test]
     fn no_context_a_filter_can_target_collapses_to_other() {
         for (context, name) in [
@@ -935,9 +719,6 @@ mod tests {
         }
     }
 
-    /// A future WebView2 that adds a context, or a corrupt value arriving through COM, must
-    /// answer `other` — the string the pre-fix code sent for everything — rather than
-    /// panic or fall into a neighbouring arm.
     #[test]
     fn an_unrecognised_context_is_reported_as_other_rather_than_guessed_at() {
         for context in [17, 18, 99, -1, i32::MAX, i32::MIN] {

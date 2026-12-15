@@ -2,12 +2,6 @@ const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
-/**
- * The host of a URL, without a leading `www.` — the only part of a URL worth
- * spending a row's width on. Returns '' for anything we can't parse or that
- * isn't http(s) (about:blank, data:, the Android bridge's internal pages), so
- * callers can simply omit the meta line when it's empty.
- */
 export function formatHost(url: string): string {
   try {
     const parsed = new URL(url);
@@ -18,7 +12,6 @@ export function formatHost(url: string): string {
   }
 }
 
-/** Calendar-day comparison in the viewer's local timezone. */
 function isSameDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&
@@ -34,19 +27,6 @@ function startOfDay(date: Date): number {
 const clockTime = (d: Date): string =>
   `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
-/**
- * Compact, scannable timestamps.
- *
- *  - under a minute: "just now"
- *  - under an hour: "12 min ago"
- *  - same calendar day: "3 h ago"
- *  - yesterday: "Yesterday, 14:32"
- *  - within the last week: "Tue, 09:12"
- *  - this year: "12 Mar"      (older: "12 Mar 2024")
- *
- * A timestamp in the future (clock skew, or a machine whose clock moved) falls
- * back to the same absolute form rather than printing a negative "-4 min ago".
- */
 export function formatRelativeTime(timestamp: number, now: number = Date.now()): string {
   if (!Number.isFinite(timestamp)) return '';
   const then = new Date(timestamp);
@@ -71,7 +51,6 @@ export function formatRelativeTime(timestamp: number, now: number = Date.now()):
   );
 }
 
-/** Buckets a timestamp for the history list's day-group headers. */
 export type DayBucket = 'today' | 'yesterday' | 'week' | 'older';
 
 export function dayBucket(timestamp: number, now: number = Date.now()): DayBucket {
@@ -93,11 +72,6 @@ export function dayBucketLabel(bucket: DayBucket): string {
   return DAY_BUCKET_LABELS[bucket];
 }
 
-/**
- * Groups entries (any order) into day buckets, newest first inside each group.
- * Group order is fixed (today → earlier) rather than derived from the data, so a
- * list can never render its groups out of order.
- */
 export function groupByDay<T>(
   items: readonly T[],
   stamp: (item: T) => number,
@@ -122,11 +96,6 @@ export function groupByDay<T>(
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 
-/**
- * Human byte counts for the downloads list: "0 B", "512 B", "1.2 KB", "4.5 MB".
- * One decimal below 10, none above — "1.2 MB" reads better than "1.24 MB", and
- * "1,204 MB" is worse than "1.2 GB".
- */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   let value = bytes;

@@ -70,7 +70,6 @@ import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
 import { FindBar } from './components/FindBar';
 import { MobileApp } from './components/mobile/MobileApp';
 
-/** Runtime check for mobile shell — safe against import reordering. */
 function getIsMobile(): boolean {
   return (
     typeof document !== 'undefined' && document.documentElement.classList.contains('aegis-mobile')
@@ -146,7 +145,6 @@ function DesktopApp() {
 
   const navigateFromChrome = (raw: string): void => {
     const fromOrigin = originOf(nav.state.url);
-    // BUG(F7): the guard below only checked that the ORIGIN was unchanged, never that this
     const ticket = ++chromeNavSeqRef.current;
     nav.navigate(raw);
     window.setTimeout(() => {
@@ -165,7 +163,6 @@ function DesktopApp() {
   useEffect(() => {
     const onToggleSidebar = () => setSidebarOpen((v) => !v);
     const onToggleFavoritesBar = () => setFavBarOpen((v) => !v);
-    // BUG(F27): `setSidebarInitialTab` had ZERO call sites, so the sidebar could only ever
     const onOpenSidebar = (e: Event) => {
       const tab = (e as CustomEvent<{ tab?: 'history' | 'saved' }>).detail?.tab;
       if (tab !== 'history' && tab !== 'saved') return;

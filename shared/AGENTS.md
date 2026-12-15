@@ -1,5 +1,7 @@
 # shared/ — the IPC contract
 
+> **Design notes:** the per-file knowledge that used to live in source comments (invariants, threading and safety rules, platform quirks, why an approach was chosen, what tests pin) is in [`DESIGN-NOTES.md`](DESIGN-NOTES.md), one `###` section per file. Update it in the same commit as the code.
+
 A single source of truth shared by the React renderer (`src/`) and consumed by both
 sides of the IPC boundary. **Changing `types.ts` is changing the contract** between
 the frontend and the Rust core — keep all three in sync (this file, the Rust
@@ -48,7 +50,7 @@ dispatcher in `src-tauri/src/lib.rs`, and `src/lib/ipcClient.ts`).
     - `find.close` (payload `{ viewId? }`) — end the session and clear all highlights.
     - `find.state` event (`evtFindState`, payload `FindState { viewId, query, matchCount, activeMatchIndex }`) — pushed by the Rust/Kotlin back-end whenever match counts change. On Android this is emitted via `window.__aegisFindState(...)`, matching the `pushNavState` / `__aegisNavState` bridge pattern.
   - **`sync.*` — the vault-sync opt-in** (see `src-tauri/src/sync_vault.rs` for the
-    wire format, which is deliberately NOT a plain `sync.ns` — read that header first):
+    wire format, which is deliberately NOT a plain `sync.ns` — read its entry in `src-tauri/DESIGN-NOTES.md` first):
     - `Settings.syncVault?: boolean` — **defaults to `false`**, and is a _separate_
       opt-in from configuring `syncServerUrl`. Configuring a server must never silently
       start uploading credentials, so nothing is synced until the user turns this on

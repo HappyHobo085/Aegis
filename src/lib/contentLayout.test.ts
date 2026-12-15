@@ -42,10 +42,6 @@ describe('computeContentLayout', () => {
     ).toEqual({ overlay: true, sidebar: false, width: 280 });
   });
 
-  // Chrome popovers (omnibox, site info, shield, zoom) are NOT part of this
-  // derivation any more: they inset the content top by their own measured height
-  // (useChromePopover) so the page stays visible behind them, instead of riding a
-  // boolean that blanks the whole content webview.
   it('knows nothing about popovers — only fullOverlay and sidebar reach the content layout', () => {
     expect(
       Object.keys(

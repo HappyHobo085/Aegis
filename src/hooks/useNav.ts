@@ -23,7 +23,6 @@ export function useNav(viewId: ViewId): {
   forward(): void;
   reloadOrStop(): void;
   home(): void;
-  /** The active search template, exposed for the omnibox's "Search for …" row. */
   searchTemplate: string;
 } {
   const [state, setState] = useState<NavState>(() => emptyState(viewId));
@@ -33,7 +32,6 @@ export function useNav(viewId: ViewId): {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch. `nav.onState` registers its backend listener
     let sawEvent = false;
     const unsubscribe = aegis.nav.onState((s) => {
       if (s.viewId !== viewId) return;

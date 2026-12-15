@@ -1,4 +1,3 @@
-// src/components/SavedPanel.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -139,7 +138,6 @@ describe('SavedPanel', () => {
 
     it('filters the list down to items carrying every active tag', () => {
       render(<SavedPanel {...props()} activeTags={['work']} />);
-      // Only Docs carries the "work" tag.
       expect(screen.getByText('Docs')).toBeInTheDocument();
       expect(
         screen.queryByRole('button', { name: /open https:\/\/blog\.example/i }),
@@ -212,7 +210,6 @@ describe('SavedPanel', () => {
       await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
       expect(p.add).not.toHaveBeenCalled();
       expect(screen.getByRole('alert')).toBeInTheDocument();
-      // The form stays open so the user can correct the input.
       expect(screen.getByRole('textbox', { name: /url to save/i })).toBeInTheDocument();
     });
 
@@ -310,14 +307,12 @@ describe('SavedPanel', () => {
       await userEvent.clear(input);
       await userEvent.type(input, 'Changed{Escape}');
       expect(p.update).not.toHaveBeenCalled();
-      // Back to the display row.
       expect(
         screen.getByRole('button', { name: /open https:\/\/docs\.example/i }),
       ).toBeInTheDocument();
     });
   });
 
-  // Editing a saved page's URL (added in da73789 with no test of its own).
   describe('edit url', () => {
     it('changing the URL and pressing Enter saves the normalized URL', async () => {
       const p = props();
@@ -403,7 +398,6 @@ describe('SavedPanel', () => {
       const picker = screen.getByRole('group', { name: /tag to manage/i });
       await userEvent.click(within(picker).getByRole('button', { name: 'work' }));
       expect(screen.getByRole('button', { name: /delete tag/i })).toBeEnabled();
-      // 'work' disappears from tagUnion via some other path (item edit/removal).
       rerender(<SavedPanel {...p} tagUnion={['reading', 'reference']} />);
       expect(screen.getByRole('button', { name: /delete tag/i })).toBeDisabled();
     });

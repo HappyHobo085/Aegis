@@ -19,7 +19,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     console.error('Aegis chrome error boundary caught:', error, info.componentStack);
   }
 
-  // BUG(F28): this used to be `this.setState({ error: null })`, which only re-renders the
   private handleReset = (): void => {
     location.reload();
   };

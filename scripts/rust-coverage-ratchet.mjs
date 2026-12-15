@@ -1,20 +1,3 @@
-// The RUST coverage RATCHET. This is the `rust` job's CI gate.
-//
-//   node scripts/rust-coverage-ratchet.mjs [path/to/llvmcov.json]
-//
-// It is deliberately the same gate as `coverage-ratchet.mjs` — same three
-// failure modes, same shared comparison logic from `coverageCheck.mjs` — because
-// "the ratchet may only go up" is a single promise, not one per language:
-//
-//   1. any metric below the committed baseline
-//   2. the baseline itself lowered in this commit (vs the version in the commit
-//      it descends from — NOT vs `HEAD`, which in a CI worktree is this very file;
-//      see `resolveBaselineBaseRef` in coverageCheck.mjs)
-//   3. a baseline file dropped out of the report (a new exclusion)
-//
-// The file argument exists so the gate can be re-run against an artifact without
-// re-instrumenting the crate, and so a reviewer can reproduce a CI failure from
-// the log alone.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -44,16 +27,6 @@ const BASELINE_REL = 'src-tauri/coverage-baseline.json';
 
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 
-/**
- * The baseline as recorded at `ref`, or null if that commit does not have one.
- *
- * Two different failures both mean "no comparison was made", and the caller
- * reports them, because the whole point of this fix is that a check which did
- * not run must not read as a check which passed. `ref` may be unresolvable (a
- * shallow clone, or a base ref that was never fetched) — the ratchet step in
- * ci.yml verifies it and only exports a ref that resolves, so this is a
- * belt-and-braces path.
- */
 function committedBaselineAt(ref) {
   try {
     return JSON.parse(
@@ -138,8 +111,6 @@ if (stale.length) {
   ]);
 }
 
-// The exclusions are printed with their REAL numbers every run, so a file can
-// never quietly stop being measured and nobody notices.
 console.log('rust coverage: excluded from the gate (unexecutable in a headless runner):');
 for (const e of excluded) {
   const l = e.summary?.lines;
@@ -169,13 +140,6 @@ if (improvements.length) {
   for (const l of improvements) console.log(`  + ${l}`);
 }
 if (regressions.length) {
-  // A total alone cannot be diagnosed. On CI run 36325245069 this step reported
-  // 11038/14750 against a 11175/14750 baseline, and the cause was a file-level drop
-  // that had to be reconstructed by hand (a local run with D-Bus unavailability
-  // reproduced it exactly). Name the file in one run instead.
-  // The computation AND the formatting live in the pure module: this file is a
-  // top-level script that no test imports, so v8 scores it 0% and every line added
-  // here would dilute the very ratio it reports.
   fail([...formatDeltas(perFileDeltas(baseline, current)), ...regressions]);
 }
 
@@ -214,7 +178,6 @@ if (lowered.length) {
   }
 }
 
-// Audit 6.9: an exclusion ADDED in this commit hides a file that is new in the same commit.
 const excludedNow = exclusionGate({
   ref: base.ref,
   root: ROOT,

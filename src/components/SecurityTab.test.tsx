@@ -5,10 +5,6 @@ import { SecurityTab } from './SecurityTab';
 import type { AdblockState } from '../../shared/types';
 import type { ProtectionSummary } from '../lib/protectionSummary';
 
-// The Overview tab. It renders the dashboard (covered on its own in
-// `SecurityDashboard.test.tsx`) plus the always-on malicious-site note, so what is
-// pinned HERE is that the summary is actually on this tab and that the note survived
-// the split out of the tab that used to carry it.
 const protection = {
   httpsOnly: true,
   webrtcPolicy: 'public-only',
@@ -38,8 +34,6 @@ describe('SecurityTab (Overview)', () => {
     expect(screen.getByText('Current protection')).toBeInTheDocument();
   });
 
-  // Malicious-site protection lost its `<h3>` sibling relationship when the tab split,
-  // but the user-visible text is unchanged and must stay on the Overview tab.
   it('shows malicious-site protection as on (always)', () => {
     renderSecurityTab();
     expect(screen.getByText(/malicious-site protection/i)).toBeInTheDocument();
@@ -55,8 +49,6 @@ describe('SecurityTab (Overview)', () => {
     expect(h.onOpenProxy).toHaveBeenCalledTimes(1);
   });
 
-  // The three concerns that left this tab must NOT still be here — otherwise the
-  // split only duplicated them. Each assertion names a control unique to its own tab.
   it('no longer renders the HTTPS, WebRTC or fingerprinting controls', () => {
     renderSecurityTab();
     expect(screen.queryByRole('combobox', { name: /webrtc policy/i })).toBeNull();

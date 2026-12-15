@@ -9,14 +9,10 @@ export interface PanelProps {
   shown: PopoverSurfacePayload;
 }
 
-/** Report a row the user clicked. `index` is what the chrome declared as `itemCount`, so a
- *  stale row index is refused in Rust before the chrome ever sees it. */
 export async function reportIndex(shown: PopoverSurfacePayload, index: number): Promise<void> {
   await picked({ id: shown.id, index });
 }
 
-/** Report a control inside a panel. The action name must be one the chrome declared in
- *  `actions`, or Rust drops the pick. */
 export async function reportAction(
   shown: PopoverSurfacePayload,
   action: string,
@@ -25,23 +21,10 @@ export async function reportAction(
   await picked({ id: shown.id, action, value });
 }
 
-/** Report the row the pointer is over, so the chrome's keyboard cursor follows the mouse.
- *
- * The index rides alongside the action rather than inside `value` on purpose: Rust
- * bounds-checks `index` against the `itemCount` the chrome declared, and a `value` is
- * unvalidated passthrough. This is a real behaviour, not a nicety — without it, hovering a
- * row and pressing Enter would open the keyboard-highlighted row instead of the one under
- * the pointer. `onMouseEnter` fires once per row entered rather than per mouse move, so this
- * is bounded by the row count without any throttling. */
 export async function reportHover(shown: PopoverSurfacePayload, index: number): Promise<void> {
   await picked({ id: shown.id, action: 'hover', index });
 }
 
-/** The Phase-2 gate panel: renders a payload as plain text so the surface can be proven to
- *  receive, lay out and paint something before any real popover has been moved onto it.
- *
- *  Each of the four real panels replaces this one in the registry below; nothing else in
- *  the surface changes when they do. */
 function TestPanel({ shown }: PanelProps): React.JSX.Element {
   return (
     <div className="popover popover--test" data-popover-id={shown.id}>
@@ -58,9 +41,6 @@ function TestPanel({ shown }: PanelProps): React.JSX.Element {
   );
 }
 
-/** The one place a payload's `kind` becomes a component. Adding a popover means adding a row
- *  here and nothing else — the chrome already sends the payload, and Rust already validates
- *  picks against it. */
 const PANELS: Record<string, (props: PanelProps) => React.JSX.Element | null> = {
   test: TestPanel,
   'address-omnibox': OmniboxPanel,

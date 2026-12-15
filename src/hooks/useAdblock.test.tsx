@@ -1,4 +1,3 @@
-// src/hooks/useAdblock.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
@@ -51,13 +50,6 @@ describe('useAdblock', () => {
   });
 
   it('asks the core about the VIEW it is mounted for, so a tab switch cannot show the old tab count', async () => {
-    // The defect this pins: the seed fetch was `aegis.adblock.getState()` with NO argument,
-    // so `dedupedCall` hashed it to ONE cache key shared by every tab for 300 ms. Switching
-    // tabs inside that window handed the new tab the PREVIOUS tab's `pageBlocked`, and
-    // nothing corrected it for the rest of the session (the only other writer is a live
-    // blockedCount event). Asserting the ARGUMENT is the load-bearing half — the values
-    // below differ per view, so a shared cache key would also fail, but an assertion on
-    // values alone would not prove the payload is what separates them.
     const pageFor = (viewId: number) => ({ ...baseState, pageBlocked: viewId * 10 });
     getState.mockImplementation(async (viewId: number) => pageFor(viewId));
 
@@ -68,7 +60,6 @@ describe('useAdblock', () => {
     await waitFor(() => expect(result.current.page).toBe(PRIMARY_VIEW_ID * 10));
     expect(getState).toHaveBeenLastCalledWith(PRIMARY_VIEW_ID);
 
-    // The switch happens immediately — well inside the 300 ms dedup window.
     rerender({ viewId: PRIMARY_VIEW_ID + 1 });
     await waitFor(() => expect(result.current.page).toBe((PRIMARY_VIEW_ID + 1) * 10));
     expect(getState).toHaveBeenLastCalledWith(PRIMARY_VIEW_ID + 1);
@@ -176,7 +167,6 @@ describe('useAdblock', () => {
     );
     expect(result.current.page).toBe(5);
     expect(result.current.state.sessionBlocked).toBe(50);
-    // The seed's NON-count fields still land: the event carries no allowlist.
     expect(result.current.state.allowlistedHosts).toEqual(['a.example']);
   });
 });

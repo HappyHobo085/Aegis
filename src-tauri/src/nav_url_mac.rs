@@ -1,18 +1,3 @@
-//! macOS: keep the address bar on the main-frame URL across same-document navigations
-//! — History API (`pushState`/`replaceState`) and hash changes — which wry's
-//! `WKNavigationDelegate` callbacks (behind `on_page_load`) don't report. We observe
-//! the WKWebView's `URL` property via KVO; it's the WKWebView analog of Linux's
-//! WebKitGTK `notify::uri` (`linux_layout::connect_url_tracker`) and Windows'
-//! `SourceChanged` (`nav_url_win.rs`). The observer object mirrors wry's own
-//! `DocumentTitleChangedObserver` (objc2 0.6 `define_class!` + KVO registration),
-//! changed from the `title` key path to `URL`.
-//!
-//! Also installs a KVO observer for the `title` key path that catches the element
-//! picker's `AEGISPICK:{json}` title sentinel and routes it to `picker::on_picked`.
-//!
-//! Reached via Tauri's `with_webview` -> `PlatformWebview::inner()` (the WKWebView).
-//! Compiles on macOS CI (macos-latest); runtime behavior needs a macOS desktop.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -38,7 +23,6 @@ define_class!(
     #[ivars = UrlObserverIvars]
     pub struct UrlObserver;
 
-    /// NSKeyValueObserving.
     impl UrlObserver {
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe_value_for_key_path(
@@ -109,7 +93,6 @@ define_class!(
     #[ivars = TitleObserverIvars]
     pub struct TitleObserver;
 
-    /// NSKeyValueObserving.
     impl TitleObserver {
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe_value_for_key_path(
@@ -167,8 +150,6 @@ impl Drop for TitleObserver {
     }
 }
 
-/// One tab's two observers. Each holds a strong `Retained<WKWebView>` (needed so `Drop` can
-/// call `removeObserver` on a live object), so whoever owns this owns the WebView too.
 struct TabObservers {
     _url: Retained<UrlObserver>,
     _title: Retained<TitleObserver>,
@@ -178,17 +159,10 @@ thread_local! {
     static OBSERVERS: RefCell<HashMap<u32, TabObservers>> = RefCell::new(HashMap::new());
 }
 
-/// Release tab `id`'s observers: their `Drop` unregisters KVO and drops the strong WebView
-/// reference. Called from `tabs::close_webview` (close AND discard). MAIN THREAD ONLY.
 pub fn uninstall(id: u32) {
     OBSERVERS.with(|m| m.borrow_mut().remove(&id));
 }
 
-/// Install a KVO observer on the content WKWebView that pushes top-frame URL changes
-/// to the chrome address bar (`nav.state`). Call inside
-/// `content.with_webview(|pw| nav_url_mac::install(&pw, app, id))`. The observers are kept in
-/// the per-tab registry until [`uninstall`] (tab close/discard); re-installing for the same id
-/// (a discarded tab re-spawned) replaces — and so releases — the previous pair.
 pub fn install(pw: &tauri::webview::PlatformWebview, app: AppHandle, id: u32) {
     let ptr = pw.inner() as *mut WKWebView;
     if ptr.is_null() {

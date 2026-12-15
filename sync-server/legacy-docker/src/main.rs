@@ -1,22 +1,3 @@
-//! Reference self-hosted sync server for Aegis.
-//!
-//! It stores OPAQUE CIPHERTEXT only — it cannot decrypt anything. Records are keyed by
-//! (accountId, namespace, uuid); the server applies HLC last-writer-wins on store using the
-//! CLEARTEXT hlc the client sends (it never sees the plaintext). Per-device Ed25519 signed
-//! tokens authenticate requests; a device self-registers on first contact (TOFU — the
-//! account secret is the recovery phrase, from which the accountId + device keys derive).
-//!
-//! This is a minimal in-memory reference (a real deployment swaps the maps for a DB). Run:
-//!   cargo run            # listens on 127.0.0.1:8787
-//!   AEGIS_SYNC_ADDR=0.0.0.0:8787 cargo run
-//! then set Aegis's Settings → Sync server URL to http://<host>:8787
-//!
-//! The protocol itself — the auth `canonical()` + token shape (which MUST match
-//! src-tauri/src/sync_auth.rs byte-for-byte; covered by the round-trip test), the wire record,
-//! its HLC keys and every request/response bound, batch canonicalisation and the paging core —
-//! lives in the pure `aegis-sync-core` crate (`core/`). This file is the native host: axum
-//! routes, the in-memory store and its snapshot, the stored owner map, the replay-nonce set, and
-//! the OS clock and entropy.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,9 +26,6 @@ use serde_json::{json, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout, Duration};
 
-// ----------------------------------------------------------------------------- auth
-
-/// The native host's [`Clock`]: the OS wall clock.
 struct SystemClock;
 
 impl Clock for SystemClock {
@@ -63,18 +41,6 @@ fn now_ms() -> i64 {
     SystemClock.now_ms()
 }
 
-/// Verify the `Authorization: AegisSig {accountId}.{tokenHex}.{sigHex}` header. Returns the
-/// authenticated (accountId, deviceId).
-///
-/// `admit` is the caller's authorization decision (registered device for the data endpoints,
-/// account-root proof for registration) and it runs AFTER the signature verifies but BEFORE the
-/// nonce is recorded. That order is the point: anyone can mint a device key and sign a token
-/// with it, so a nonce recorded for a caller who is about to be refused let a stranger fill the
-/// replay map (2 000 slots per throwaway key, unlimited keys) and 429 every real device.
-///
-/// The stateless checks (canonical ids, nonce shape, lifetime bounds, signature) are
-/// `aegis_sync_core::auth::check_token`; this wrapper owns the header parsing and the replay
-/// state, which is why it reads the clock and hands the instant in.
 fn verify_auth(
     headers: &HeaderMap,
     state: &AppState,
@@ -101,13 +67,6 @@ fn verify_auth(
     let now = state.clock.now_ms();
     check_token(&token, now, sig_hex).map_err(|_| StatusCode::UNAUTHORIZED)?;
     admit(&token.account_id, &token.device_id)?;
-    // Replay defense: a (device, nonce) pair is single-use. Recorded only AFTER the signature
-    // verifies AND the caller's `admit` decision passes — a valid signature alone proves nothing,
-    // since any caller can generate a device key — and bounded by the TTL —
-    // expired entries are swept (their tokens already fail the `now > expires_ms` check above).
-    // The client mints a FRESH nonce per request (sync.rs `sync_ns`), so a legitimate request is
-    // never rejected. Honest residual: the set is in-memory, so a server RESTART forgets spent
-    // nonces — a token captured before a restart could replay within its (≤5-min) TTL after it.
     {
         let mut seen = state.seen_nonces.lock().unwrap_or_else(|e| e.into_inner());
         seen.sweep(now);
@@ -115,14 +74,6 @@ fn verify_auth(
         if seen.contains(&key) {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        // Bound the map. `sweep` only drops EXPIRED entries, so a client that keeps minting
-        // valid tokens would otherwise grow this set forever. When a cap is hit we refuse the
-        // NEW nonce rather than evicting a live one: evicting a live entry would re-open a
-        // replay window, whereas refusing only costs an over-fast client a retry.
-        //
-        // The PER-DEVICE cap is checked first and is the one that matters in practice: it makes
-        // backpressure local, so a single high-rate or hostile device is refused on its own
-        // instead of filling a global map and 429-ing every other device on the server.
         if seen.device_count(&token.device_id) >= MAX_SEEN_NONCES_PER_DEVICE {
             eprintln!(
                 "[aegis-sync-server] WARN device {} at its replay-nonce cap \
@@ -143,25 +94,10 @@ fn verify_auth(
     Ok((token.account_id, token.device_id))
 }
 
-// ----------------------------------------------------------------------------- store
-
-/// A stored record's key: `(account, namespace, uuid)`. Aliased because it appears in several
-/// signatures and in the tombstone-grouping map below, where the spelled-out tuple tripped
-/// clippy's `type_complexity`.
 type RecordKey = (String, String, String);
 
-/// Tombstone keys grouped by `(account, ns)`, newest-first by HLC.
 type TombstonesByNs<'a> = HashMap<(&'a str, &'a str), Vec<&'a RecordKey>>;
 
-/// The native host's [`Entropy`]: OS randomness via `getrandom`.
-///
-/// It feeds exactly one thing, the separator `unique_uuid` draws when a synthesized record id is
-/// already taken (see `aegis_sync_core::canon::unique_uuid`). `getrandom` 0.2 is already in this
-/// crate's lockfile (via `ed25519-dalek`) and is the same line `src-tauri` uses for its own
-/// CSPRNG. The `expect` is deliberate and adds no new failure mode: the only way to reach it is
-/// an OS with no working entropy source, and that deserves a loud panic rather than a
-/// silently-repeating id — a repeating one would hand the caller a collision the id loop cannot
-/// escape, and a panicking request handler fails only its own task.
 struct OsEntropy;
 
 impl Entropy for OsEntropy {
@@ -178,59 +114,19 @@ struct Device {
     label: String,
     #[serde(rename = "lastSeenMs", default)]
     last_seen_ms: i64,
-    /// When the device was first registered (or first asked to be). Decides who inherits the
-    /// owner role when the owner signs itself out — the OLDEST remaining device. `0` on devices
-    /// written before this field existed; ties are broken by device id so the choice is total.
     #[serde(rename = "registeredMs", default)]
     registered_ms: i64,
 }
 
 #[derive(Default)]
 struct Store {
-    // (account, ns, uuid) -> record
     records: HashMap<RecordKey, WireRecord>,
-    // account -> deviceId -> device
     devices: HashMap<String, HashMap<String, Device>>,
-    // (account, deviceId) -> () for devices that were removed and may NOT register again.
-    //
-    // Without this, `remove_device` was theatre: `post_device` is the one endpoint that does NOT
-    // require registration (registration is self-bootstrapping), and it re-inserts
-    // unconditionally. A removed device still holds the account key — derived from the recovery
-    // phrase — so it passed `verify_account_root` and simply walked straight back in on its next
-    // sync. Removal has to be recorded somewhere the removed device cannot write, and the server
-    // is the only such place: the account key is a *shared* secret, so it cannot distinguish the
-    // owner from the device being kicked.
     revoked: HashSet<(String, String)>,
-    // account -> the deviceId that registered FIRST, i.e. the account owner.
-    //
-    // This is what makes removal an authorization decision rather than a free-for-all: previously
-    // `remove_device` called `require_registered` and then `set.remove(&body.device_id)`, so ANY
-    // paired device could evict ANY other (including the owner's) and take the account over.
-    // Only the owner may remove someone else; anyone may remove *themselves* (that is "sign out
-    // this device", and it correctly ends in revocation).
-    //
-    // The owner slot is set on first registration and is deliberately NOT cleared by
-    // `remove_device` — otherwise kicking the owner would hand the role to whoever acted next.
-    // RECOVERY: if the owner's device is lost, the operator (who owns the data file) deletes the
-    // account's entry from `owner` in `aegis-sync.json` and restarts. That is a deliberate trust
-    // anchor: for a self-hosted server, the operator IS the root of trust.
     owner: HashMap<String, String>,
-    // account -> deviceId -> device, for devices that asked to join an EXISTING account and are
-    // waiting for the owner to approve them. A pending device is not in `devices`, so every data
-    // endpoint refuses it (`require_registered`). Holding the recovery phrase is no longer enough
-    // to join an account on its own: the owner device has to say yes.
     pending: HashMap<String, HashMap<String, Device>>,
 }
 
-// On-disk shape. The live Store is keyed by tuples (which JSON can't use as map keys),
-// so we flatten to vectors for serialization and rebuild the maps on load.
-//
-// EVERY field on every one of these types defaults. An `aegis-sync.json` written by an older
-// build must always load: without `#[serde(default)]`, adding a single field to `WireRecord`
-// made every existing snapshot fail to deserialize, and `main` panics on that error — so
-// adding a field bricked the operator's server with their data on disk and no recovery path.
-// `v` is the same idea in explicit form: a schema version to migrate from, rather than one
-// inferred from a successful parse.
 #[derive(Serialize, Deserialize)]
 struct SnapRecord {
     #[serde(default)]
@@ -249,8 +145,6 @@ struct SnapDevice {
     device: Device,
 }
 
-/// A (account, deviceId) pair that may not register again. Flattened for the same reason
-/// `SnapRecord` is: JSON object keys cannot be tuples.
 #[derive(Serialize, Deserialize)]
 struct SnapRevoked {
     #[serde(default)]
@@ -259,7 +153,6 @@ struct SnapRevoked {
     device_id: String,
 }
 
-/// account -> owner deviceId, flattened into a list.
 #[derive(Serialize, Deserialize)]
 struct SnapOwner {
     #[serde(default)]
@@ -268,75 +161,32 @@ struct SnapOwner {
     device_id: String,
 }
 
-/// Current on-disk schema version. Bump when a field's MEANING changes (not merely when one is
-/// added — `#[serde(default)]` covers that). `0`/absent means "written before versioning", which
-/// is the same shape as v1.
 const SNAPSHOT_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Snapshot {
-    /// Schema version, so a future migration has something to branch on. Defaulted, so a
-    /// pre-versioning file still loads.
     #[serde(default)]
     v: u32,
     #[serde(default)]
     records: Vec<SnapRecord>,
     #[serde(default)]
     devices: Vec<SnapDevice>,
-    /// Persisted so a restart does not silently un-revoke every removed device. In-memory only
-    /// would make revocation a speed bump.
     #[serde(default)]
     revoked: Vec<SnapRevoked>,
-    /// Persisted for the same reason: the owner is an authorization fact, not a cache.
     #[serde(default)]
     owners: Vec<SnapOwner>,
-    /// Devices awaiting the owner's approval. Persisted so a restart does not silently drop a
-    /// request the owner has not seen yet.
     #[serde(default)]
     pending: Vec<SnapDevice>,
 }
 
-/// Tombstones retained per (account, namespace) when compacting the on-disk snapshot. A
-/// tombstone is what tells a device that was offline during a delete that the record is gone;
-/// once a device has synced past it, the tombstone is pure weight. We keep a generous number of
-/// the NEWEST ones rather than deleting all of them, because dropping every tombstone would let
-/// a long-offline device resurrect deleted records by re-pushing its stale copy.
 const TOMBSTONE_RETENTION_PER_NS: usize = 500;
 
-/// The other half of the retention rule: a tombstone younger than this is never evicted, however
-/// many newer ones a namespace has. A COUNT alone is not a safety property — one bulk delete
-/// ("clear all history", or the vault bulk delete, which the push path's own comment calls out as
-/// "hundreds of tombstones in one request") writes more than `TOMBSTONE_RETENTION_PER_NS`
-/// tombstones in a single namespace at once, and a pure count would evict the surplus while it
-/// is seconds old. Every device that was offline during that delete has then never been told, and
-/// re-pushes its stale copies on its next sync, resurrecting exactly the rows the user deleted.
-///
-/// 90 days is chosen against the client's own tombstone GC, which drops them at 30 days: the
-/// server deliberately outlives that so it can still answer a device that has been away longer
-/// than the client-side window, and it does not need to outlive it much further. This is a
-/// deliberate size/behaviour trade — a namespace may now hold more than
-/// `TOMBSTONE_RETENTION_PER_NS` tombstones for as long as they are younger than this.
 const TOMBSTONE_MIN_AGE_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
 
-/// Tombstone keys that are past the per-namespace retention window.
-///
-/// A tombstone is doomed only when it is past BOTH bounds (see [`TOMBSTONE_RETENTION_PER_NS`]
-/// and [`TOMBSTONE_MIN_AGE_MS`]), so retention per namespace is
-/// `max(newest-N, everything younger than the age floor)`.
-///
-/// The HLC ordering within each `(account, ns)` group decides *which* are the doomed ones, and it
-/// is the same ordering the on-disk compaction has always used — so pruning the live store and
-/// compacting the snapshot can never disagree about what should have been kept.
 fn tombstones_past_retention(store: &Store, only_ns: Option<&str>) -> HashSet<RecordKey> {
-    // Read the clock once, here, so the two bounds below are evaluated against a single instant
-    // rather than re-reading a possibly-ticking clock per candidate.
     let age_floor = now_ms().saturating_sub(TOMBSTONE_MIN_AGE_MS);
     let mut by_ns: TombstonesByNs<'_> = HashMap::new();
     for (key @ (account, ns, _), rec) in store.records.iter() {
-        // `only_ns` still costs a walk of `store.records` to skip the rest — it bounds the set
-        // built and the number of removals, not the scan. See `prune_tombstones_in` for why that
-        // is still worth it, and for why making the scan itself O(namespace) would need an
-        // index this store does not have.
         if rec.deleted && only_ns.is_none_or(|want| want == ns.as_str()) {
             by_ns.entry((account, ns)).or_default().push(key);
         }
@@ -346,7 +196,6 @@ fn tombstones_past_retention(store: &Store, only_ns: Option<&str>) -> HashSet<Re
         if keys.len() <= TOMBSTONE_RETENTION_PER_NS {
             continue;
         }
-        // Newest first.
         keys.sort_by(|a, b| {
             let ra = &store.records[*a];
             let rb = &store.records[*b];
@@ -355,43 +204,17 @@ fn tombstones_past_retention(store: &Store, only_ns: Option<&str>) -> HashSet<Re
         doomed.extend(
             keys.iter()
                 .skip(TOMBSTONE_RETENTION_PER_NS)
-                .filter(|k| {
-                    // Past the count window AND past the age floor. The age test is what stops a bulk
-                    // delete from evicting its own fresh tombstones — see TOMBSTONE_MIN_AGE_MS for why
-                    // that resurrects the rows the user just deleted.
-                    hlc_key(&store.records[*k].hlc).0 < age_floor
-                })
+                .filter(|k| hlc_key(&store.records[*k].hlc).0 < age_floor)
                 .map(|k| (*k).clone()),
         );
     }
     doomed
 }
 
-/// Reap tombstones past the retention window from the **live** store, returning how many went.
-///
-/// [`Snapshot::from_store_compacting`] already stopped these reaching the on-disk JSON, but the
-/// in-memory map kept every one of them forever, so a long-lived server grew without bound and
-/// re-compacted the same ever-growing set on every single write. Reaping here fixes the actual
-/// leak, and makes the snapshot pass cheap because there is nothing left for it to filter.
-///
-/// The retention window is deliberately generous (see [`TOMBSTONE_RETENTION_PER_NS`] and
-/// [`TOMBSTONE_MIN_AGE_MS`]): a device returning from a long offline stretch still needs the
-/// tombstones that predate its last sync. Dropping them from memory is only safe because the
-/// same two bounds, computed the same way, are what the snapshot already used — the two can
-/// never disagree.
 fn prune_tombstones(store: &mut Store) -> usize {
     prune_tombstones_in(store, None)
 }
 
-/// Reap, optionally restricted to a single namespace — see [`prune_tombstones`], and
-/// [`get_records`] for why the READ path passes one.
-///
-/// The restriction bounds the work that actually allocates and removes (the doomed set, the
-/// `HashSet` of cloned keys, the removals) to one namespace instead of every account's, which
-/// matters most at the documented `MAX_RECORDS_PER_ACCOUNT` of 50,000. It does **not** bound the
-/// scan of `store.records` itself, because the store has no index from namespace to its records.
-/// Removing that would mean maintaining a per-namespace index in `Store` and touching every
-/// insert/remove site — a structural change, deliberately not smuggled in beside a bug fix.
 fn prune_tombstones_in(store: &mut Store, only_ns: Option<&str>) -> usize {
     let doomed = tombstones_past_retention(store, only_ns);
     if doomed.is_empty() {
@@ -411,21 +234,6 @@ fn prune_tombstones_in(store: &mut Store, only_ns: Option<&str>) -> usize {
 }
 
 impl Snapshot {
-    /// Build the on-disk snapshot, DROPPING tombstones beyond the retention window.
-    ///
-    /// Deleted records must be stored (that is how a device that was offline during a delete
-    /// learns the record is gone), but they grow the file without bound. This filters them on the
-    /// way to disk only: the in-memory store is left untouched, so compaction can never change
-    /// what a client observes right now — it only shrinks the file.
-    ///
-    /// Retention is per (account, namespace) and keeps a tombstone when it is EITHER among the
-    /// NEWEST `TOMBSTONE_RETENTION_PER_NS` by HLC OR younger than `TOMBSTONE_MIN_AGE_MS`.
-    /// Per-namespace matters: with a global budget one chatty namespace would evict
-    /// another's tombstones, letting that namespace's deletions be resurrected. The age half
-    /// matters because a single bulk delete writes more tombstones at once than the count can
-    /// hold, and a count alone would evict its own freshest ones — see `TOMBSTONE_MIN_AGE_MS`.
-    /// Keeping a generous window rather than purging all of them is what makes this safe for a
-    /// device returning from a long offline stretch.
     fn from_store_compacting(store: &Store) -> Snapshot {
         let doomed = tombstones_past_retention(store, None);
         let dropped = doomed.len();
@@ -441,7 +249,6 @@ impl Snapshot {
         snap
     }
 
-    /// `Snapshot::from_store` with a per-key filter.
     fn from_store_filtered(
         store: &Store,
         keep: impl Fn(&(String, String, String), &WireRecord) -> bool,
@@ -466,13 +273,6 @@ impl Snapshot {
         }
     }
 
-    /// Clone a record for serialization with its `uuid` field forced to match its map key.
-    ///
-    /// `into_store` re-keys by `record.uuid`, so if the field ever disagreed with the key the
-    /// round trip would re-key (and, for a key that is not unique under the field, silently
-    /// COLLIDE) records — losing data purely because of how it was written to disk. Enforcing
-    /// the invariant here means it holds for every record that reaches the file, no matter what
-    /// the insert path did.
     fn sealed_record(key: &(String, String, String), record: &WireRecord) -> WireRecord {
         let mut out = record.clone();
         out.uuid = key.2.clone();
@@ -537,8 +337,6 @@ impl Snapshot {
                 device_id: device_id.clone(),
             })
             .collect();
-        // Deterministic order so a rewrite of an unchanged store produces an identical file
-        // (otherwise every mutation reshuffles the JSON and defeats eyeballing a diff).
         v.sort_by(|a, b| (&a.account, &a.device_id).cmp(&(&b.account, &b.device_id)));
         v
     }
@@ -588,12 +386,6 @@ impl Snapshot {
     }
 }
 
-/// Atomically write the snapshot to `path`: serialize to a sibling `.tmp`, fsync it, then
-/// rename over the target (atomic on the same filesystem). Callers must serialize concurrent
-/// writes externally (Task 3 wires this via the writer mutex); a fixed `.tmp` name is then
-/// safe because only one write can be in flight at a time.
-/// Test-only count of directory fsyncs `save_snapshot` performed (the one observable of a
-/// durability step a unit test cannot crash-test).
 #[cfg(test)]
 static DIR_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -609,10 +401,6 @@ fn save_snapshot(path: &Path, snap: &Snapshot) -> std::io::Result<()> {
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
-    // The rename is only durable once the DIRECTORY entry is on disk: without this, a power loss
-    // right after a handler answered `ok` can leave the previous file (or none) in place. Same
-    // pattern as `src-tauri/src/jsonstore.rs` `write_atomic`. Opening a directory as a `File`
-    // fails on Windows, which is why a failure here is swallowed rather than returned.
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
@@ -623,8 +411,6 @@ fn save_snapshot(path: &Path, snap: &Snapshot) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Load a store from `path`. A missing file is a fresh start (empty store); an unparseable
-/// file is a hard error so the operator fails loud rather than silently losing data.
 fn load_store(path: &Path) -> std::io::Result<Store> {
     match std::fs::read(path) {
         Ok(bytes) => {
@@ -639,33 +425,13 @@ fn load_store(path: &Path) -> std::io::Result<Store> {
 
 type Db = Arc<Mutex<Store>>;
 
-/// Spent auth-token nonces, indexed three ways so that the per-request cost is O(1) rather
-/// than O(live nonces).
-///
-/// This used to be a bare `HashMap<(device, nonce), expiry_ms>` that was swept with
-/// `retain(|_, exp| *exp > now)` on *every* authenticated request — so the cost of one request
-/// grew with the total number of live nonces (up to `MAX_SEEN_NONCES`), all under the mutex
-/// that every other authenticated request also needs. The defensive mechanism was itself the
-/// amplification factor: an authenticated client could make every other client's request
-/// proportionally slower.
-///
-/// `by_expiry` is the fix: second-aligned buckets, so expiring is a pop of whole buckets from
-/// a `BTreeMap` (O(log n) + O(expired)) instead of a full scan. `by_device` maintains reference
-/// counts so backpressure can be applied per device (see `MAX_SEEN_NONCES_PER_DEVICE`) instead
-/// of globally, which is what keeps one abusive device from wedging the whole server.
 #[derive(Default)]
 struct SeenNonces {
-    /// `(device_id, nonce)` -> the token's `expires_ms`. Authoritative membership set.
     by_key: HashMap<(String, String), i64>,
-    /// `device_id` -> how many entries that device currently holds in `by_key`.
     by_device: HashMap<String, usize>,
-    /// Second-aligned expiry bucket -> the keys expiring in it. Drives [`Self::sweep`].
     by_expiry: BTreeMap<i64, Vec<(String, String)>>,
 }
 
-/// Second-align an expiry so every key in a bucket shares one `BTreeMap` entry. Bucketing
-/// downward means an entry in bucket `b` expires somewhere in `[b, b+1000)`, so the whole
-/// bucket is provably dead once `b + 1000 <= now`.
 fn expiry_bucket(expires_ms: i64) -> i64 {
     expires_ms.div_euclid(1000) * 1000
 }
@@ -675,37 +441,24 @@ impl SeenNonces {
         self.by_key.len()
     }
 
-    /// Has this `(device, nonce)` already been spent?
     fn contains(&self, key: &(String, String)) -> bool {
         self.by_key.contains_key(key)
     }
 
-    /// How many live nonces this device currently holds (its share of the per-device cap).
     fn device_count(&self, device_id: &str) -> usize {
         self.by_device.get(device_id).copied().unwrap_or(0)
     }
 
-    /// Drop every entry whose token has expired, in time proportional to the number of
-    /// entries dropped rather than the number held.
-    ///
-    /// The comparison is `bucket + 1000 <= now`, which is deliberately one second conservative:
-    /// an entry can then live up to ~1s past its real expiry. That only ever keeps a replay
-    /// window *shut* for longer, which is the safe direction — and it lets the sweep use a
-    /// single integer comparison per bucket instead of re-checking each entry's own expiry.
     fn sweep(&mut self, now: i64) {
         while let Some((&bucket, _)) = self.by_expiry.iter().next() {
             if bucket + 1000 > now {
                 break;
             }
-            // Safe to `unwrap` the bucket's vec: it is removed from the map in the same step.
             let (_, keys) = self
                 .by_expiry
                 .pop_first()
                 .expect("peeked key must still be present");
             for key in keys {
-                // Only remove if the index still points at THIS expiry. A key cannot be
-                // re-inserted (a replay is rejected before insert), so this is belt-and-braces;
-                // it keeps the reference counts honest even if that invariant ever changes.
                 if self.by_key.remove(&key).is_some() {
                     let (device, _) = &key;
                     if let Some(n) = self.by_device.get_mut(device) {
@@ -719,7 +472,6 @@ impl SeenNonces {
         }
     }
 
-    /// Record a nonce as spent. Caller must have already checked `contains` and the caps.
     fn insert(&mut self, key: (String, String), expires_ms: i64) {
         let (device, _) = &key;
         *self.by_device.entry(device.clone()).or_insert(0) += 1;
@@ -731,40 +483,18 @@ impl SeenNonces {
     }
 }
 
-/// Shared request state: the in-memory store plus optional disk persistence. `writer`
-/// serializes atomic writes so two concurrent mutations never clobber each other's temp file.
 #[derive(Clone)]
 struct AppState {
     db: Db,
     data_path: Option<Arc<PathBuf>>,
     writer: Arc<Mutex<()>>,
-    // Spent auth-token nonces for replay defense, indexed for O(1) membership and an
-    // O(expired) sweep. Bounded by the token TTL. In-memory only — a restart forgets them
-    // (documented residual, bounded by the ≤5-min TTL).
     seen_nonces: Arc<Mutex<SeenNonces>>,
-    /// `AEGIS_SYNC_REGISTRATION_SECRET`: when set, creating a NEW account requires the caller to
-    /// present it in the `x-aegis-registration-secret` header. Joining an existing account does
-    /// not use it — that needs the owner's approval instead.
     registration_secret: Option<Arc<String>>,
-    /// Server-wide quotas. A field rather than constants only so a test can lower them.
     caps: Caps,
-    /// Set when a persist FAILED and cleared when one succeeds: the in-memory store is ahead of
-    /// the file. A mutation applies to memory before it is persisted, so a failed persist leaves
-    /// the change in memory — and the client's identical retry is then a no-op to LWW
-    /// (`changed == false`), which used to skip the persist and answer `ok` for data that never
-    /// reached disk. `persist_if` persists whenever this is set, whatever the request changed.
     dirty: Arc<std::sync::atomic::AtomicBool>,
-    /// The time every handler reads: auth lifetimes, the future-stamp bound on a push, and
-    /// `registeredMs`/`lastSeenMs`. [`SystemClock`] in production; a field so the contract-vector
-    /// harness can run the real router at the vectors' fixed instant. (Tombstone retention still
-    /// reads [`now_ms`] directly: it is store maintenance, not a request rule.)
     clock: Arc<dyn Clock + Send + Sync>,
 }
 
-/// Server-wide resource caps, on top of the per-account / per-request quotas.
-///
-/// The per-account caps bound one account, but registration was open: any caller could mint an
-/// account key, create an account and fill it, then do it again. These bound the whole process.
 #[derive(Clone, Copy)]
 struct Caps {
     max_accounts: usize,
@@ -798,55 +528,27 @@ impl AppState {
         }
     }
 
-    /// Run on `clock` instead of the OS clock (the contract-vector harness's fixed instant).
     #[cfg(test)]
     fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> AppState {
         self.clock = clock;
         self
     }
 
-    /// Require `secret` to create a new account. An empty string is treated as unset.
     fn with_registration_secret(mut self, secret: Option<String>) -> AppState {
         self.registration_secret = secret.filter(|s| !s.is_empty()).map(Arc::new);
         self
     }
 
-    /// Atomically write the current store to disk, holding the writer lock for the whole
-    /// snapshot-then-write so the two steps can never interleave with another persist.
-    /// No-op when persistence is disabled.
-    ///
-    /// The writer lock is taken FIRST, then the `db` lock for the snapshot, then `db` is
-    /// RELEASED before the actual serialize+fsync+rename. That last part matters and is why this
-    /// does not "hold up writers on fsync" as the previous ordering's doc comment claimed: `db`
-    /// is only ever held for the (in-memory) snapshot clone, so reads and other mutations are
-    /// never blocked by disk I/O. The only thing the ordering serializes is persist against
-    /// persist, which has to be serialized anyway — they share one `.tmp` file.
-    ///
-    /// Taking them the other way round loses data. If the snapshot were taken under `db` and
-    /// the lock released BEFORE the write, two concurrent persists interleave as
-    /// "A snapshots, B applies + fully persists SB, A then writes SA" — and the file ends up
-    /// holding SA, so B is gone from disk. The file is the only thing that survives a restart, so
-    /// a mutation that happened to be the last one is lost permanently; the old comment's
-    /// "the next persist re-writes current state" only holds if another mutation ever arrives,
-    /// which is exactly what a quiet server does not do. `persist_holds_the_writer_lock_before_
-    /// it_snapshots` pins the order.
     fn persist_blocking(&self) -> Result<(), String> {
         let Some(path) = self.data_path.clone() else {
             return Ok(());
         };
-        // Serialize against every other persist BEFORE reading the store, so the snapshot and
-        // the write that follows it are ordered as one unit.
         let _w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let snap = {
             let g = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            // COMPACT: drop tombstones past the per-namespace retention window so the on-disk
-            // JSON doesn't grow without bound. The in-memory store keeps every tombstone it is
-            // currently serving, so this only ever shrinks the file, never what a client sees.
             Snapshot::from_store_compacting(&g)
         };
         use std::sync::atomic::Ordering;
-        // Marked dirty BEFORE the write and cleared only after it succeeded, under the writer
-        // lock, so a failure can never be followed by a clear that a concurrent success raced in.
         self.dirty.store(true, Ordering::SeqCst);
         save_snapshot(&path, &snap).map_err(|e| {
             let msg = format!("failed to persist snapshot to {}: {e}", path.display());
@@ -857,7 +559,6 @@ impl AppState {
         Ok(())
     }
 
-    /// Persist if this request `changed` the store OR an earlier persist failed (see `dirty`).
     async fn persist_if(&self, changed: bool) -> Result<(), String> {
         if changed || self.dirty.load(std::sync::atomic::Ordering::SeqCst) {
             self.persist().await
@@ -866,10 +567,6 @@ impl AppState {
         }
     }
 
-    /// Async wrapper around [`Self::persist_blocking`]. The whole write (serialize + fsync +
-    /// rename) runs on `spawn_blocking` so it never parks a tokio worker thread, and a failure
-    /// is RETURNED rather than logged-and-dropped: a handler that reported `ok: true` for a
-    /// mutation that never reached disk would only discover the loss at the next restart.
     async fn persist(&self) -> Result<(), String> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || this.persist_blocking())
@@ -878,9 +575,6 @@ impl AppState {
     }
 }
 
-/// [`canon::canonicalize_body`] over the records this store already holds in `(account, ns)`,
-/// drawing any entropy from the OS. The repair rules (duplicate ids, empty ids, the cross-uuid
-/// counter-bump tie-break written to `ord`) and their rationale live in the core.
 fn canonicalize_body(
     records: Vec<WireRecord>,
     ns: &str,
@@ -895,22 +589,9 @@ fn canonicalize_body(
     canon::canonicalize_body(records, ns, existing, &mut OsEntropy)
 }
 
-/// The cap that used to bound the counter-bump loop in [`canonicalize_body`]. It is no longer
-/// used in the loop — only by the regression test that pins why the cap had to go.
-///
-/// The old doc claimed that past the cap "the record keeps the last counter it reached, which is
-/// still deterministic". Both halves of that were wrong. The counter it reached depended on
-/// `HashMap` iteration order, so it was not deterministic; and the counter it kept was one an
-/// earlier record in the same batch had already been assigned, so the ordering stopped being
-/// TOTAL — which is the single property the loop exists to provide. The loop is now bounded by
-/// the number of occupied counters in the bucket, not by a constant, and is total by
-/// construction.
 #[cfg(test)]
 const MAX_HLC_TIE_BREAKS: u64 = 64;
 
-/// A failed snapshot is a 500, NOT a silent success: reporting `ok: true` for a mutation that
-/// never reached disk means the loss only surfaces at the next restart, which is the exact
-/// opposite of this server's "fail loud" posture. The cause is already logged by `persist_blocking`.
 fn persist_err(e: String) -> StatusCode {
     eprintln!("[aegis-sync-server] ERROR mutation not durable: {e}");
     StatusCode::INTERNAL_SERVER_ERROR
@@ -924,18 +605,9 @@ fn require_registered(db: &Db, account: &str, device: &str) -> Result<(), Status
     }
 }
 
-// ----------------------------------------------------------------------------- quotas
-// The protocol bounds (`MAX_RECORDS_PER_REQUEST`, `MAX_CT_LEN`, `MAX_RESPONSE_*`, …) live in
-// `aegis_sync_core::wire` with their rationale. What stays here is native-host plumbing.
-/// Header carrying `AEGIS_SYNC_REGISTRATION_SECRET` on a new-account registration.
 const REGISTRATION_SECRET_HEADER: &str = "x-aegis-registration-secret";
-/// Concurrent requests allowed to be buffering/parsing at once. Bounds worst-case resident
-/// memory at roughly this x MAX_BODY_BYTES. See [`guard`].
 const MAX_INFLIGHT_REQUESTS: usize = 64;
-/// Wall-clock ceiling for one request. See [`guard`].
 const REQUEST_TIMEOUT_SECS: u64 = 30;
-
-// ----------------------------------------------------------------------------- handlers
 
 #[derive(Deserialize)]
 struct RecordsQuery {
@@ -944,30 +616,6 @@ struct RecordsQuery {
     limit: Option<usize>,
 }
 
-/// Serve one page of `(account, ns)` as `GET /v1/records` does, in uuid order, resuming after
-/// `cursor`.
-///
-/// Split out of the handler so the pagination is unit-testable without building requests. (It was
-/// split out when no test could drive the route at all: `tower` was not a dependency, so there
-/// was no `ServiceExt::oneshot`. It now is, as a dev-dependency, and the contract vectors in
-/// `vectors_native` drive the real router; the seam stays because these tests need a store far
-/// bigger than a vector should carry.) `admit` was extracted from the request-budget middleware
-/// for the same original reason.
-///
-/// Ordering is by uuid, which is what makes a cursor meaningful. The records live in a
-/// `HashMap`, so the previous version served them in a **non-deterministic order** — a
-/// `records` array whose contents and order changed between two identical requests.
-///
-/// A record that arrives mid-pagination with a uuid that sorts BEFORE the cursor is not served
-/// by this pass. That is transient, not a loss: the merge is LWW and idempotent, and the record
-/// is still there for the next sync. Holding the whole `db` lock across a 50 000-key sort is
-/// acceptable at that bound and is why the client, not the server, bounds the page count.
-///
-/// The cursor, the `limit` clamp and both response caps (`MAX_RESPONSE_RECORDS`,
-/// `MAX_RESPONSE_BYTES`) are `aegis_sync_core::page::page_sorted`; this only selects and sorts.
-/// The sort is by map key and the cursor compares `WireRecord.uuid`; the two are equal for every
-/// stored record (`post_records` sets `rec.uuid` from the key, `Snapshot::into_store` re-keys by
-/// `rec.uuid`).
 fn page_records(
     store: &Store,
     account: &str,
@@ -1003,21 +651,8 @@ async fn get_records(
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
     }
-    // The guard is scoped to a block so it is provably released before the `.await` below —
-    // `persist()` takes the same mutex, so holding it across an await would also deadlock.
     let (page, pruned) = {
         let mut g = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        // Reap before serving, so a pull never ships tombstones that are already past the
-        // retention window — they would cost the client bytes and quota to no end, since by
-        // definition every device has long since synced past them. Tombstones AT the edge of the
-        // window are kept, so a device returning from a long offline stretch still gets them.
-        //
-        // Scoped to THIS request's namespace. Reaping every namespace here was the audit finding:
-        // it made every pull of any namespace do work proportional to the whole store, under the
-        // single global `db` mutex, for tombstones this response cannot even ship. Nothing is
-        // lost by scoping — `post_records` reaps ALL namespaces on every push, so the only
-        // tombstones that can outlive a reap are ones created since the last push, and the next
-        // push (to any namespace) collects them.
         let pruned = prune_tombstones_in(&mut g, Some(&q.ns));
         (
             page_records(
@@ -1030,11 +665,7 @@ async fn get_records(
             pruned,
         )
     };
-    // Persisting a prune that happened on the READ path is deliberate: a reap that only lived in
-    // memory would come straight back on the next restart, loaded from the snapshot.
     state.persist_if(pruned > 0).await.map_err(persist_err)?;
-    // `next` is additive: a client that ignores it (an older build) still gets a valid page and
-    // stops, exactly as it did before pagination existed.
     Ok(Json(json!({ "records": page.records, "next": page.next })))
 }
 
@@ -1051,7 +682,6 @@ async fn post_records(
 ) -> Result<Json<Value>, StatusCode> {
     let (account, _device) =
         verify_auth(&headers, &state, |a, d| require_registered(&state.db, a, d))?;
-    // Quota: reject excessive / oversized input before touching the store.
     if body.ns.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -1067,21 +697,12 @@ async fn post_records(
         if !hlc_well_formed(&r.hlc) {
             return Err(StatusCode::BAD_REQUEST);
         }
-        // `ord` is the server's own ordering stamp (`canonicalize_body` writes it on a tie). A
-        // client-sent one was stored verbatim whenever no tie occurred, letting a peer choose how
-        // every other client orders its record. It is never the client's to set.
         r.ord = None;
     }
     let mut changed = false;
     {
         let mut g = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        // Reap tombstones past the retention window BEFORE merging, so a push is never weighed
-        // down by deletes every device synced past long ago. Pruning first also means the merge
-        // below sees the same store a fresh restart would, so a client's push is evaluated against
-        // a bounded history rather than an ever-growing one.
         prune_tombstones(&mut g);
-        // Per-account total cap: refuse to GROW an account past the cap (updates to existing
-        // records always pass — they don't add a key). Counts the new keys this request adds.
         let current = g.records.keys().filter(|(a, _, _)| a == &account).count();
         let incoming = canonicalize_body(
             reject_client_poisoning_stamps(body.records, state.clock.now_ms()),
@@ -1089,9 +710,6 @@ async fn post_records(
             &account,
             &g,
         );
-        // Per-account total cap: refuse to GROW an account past the cap (updates to existing
-        // records always pass — they don't add a key). Counted AFTER id repair so it reflects
-        // the keys that will actually be inserted.
         let new_keys = incoming
             .iter()
             .filter(|(uuid, _)| {
@@ -1102,14 +720,9 @@ async fn post_records(
         if current + new_keys > MAX_RECORDS_PER_ACCOUNT {
             return Err(StatusCode::INSUFFICIENT_STORAGE);
         }
-        // Server-wide caps (D1). The per-account cap bounds one account, but accounts are cheap
-        // to create, so the whole process needs its own ceiling. Records: only NEW keys grow the
-        // count. Bytes: only the growth of each record counts, so an update that shrinks or keeps
-        // its size always passes — a full server must still let users edit and delete.
         if g.records.len() + new_keys > state.caps.max_total_records {
             return Err(StatusCode::INSUFFICIENT_STORAGE);
         }
-        // `u64` like the cap itself: 4 GiB does not fit a 32-bit `usize` (see `MAX_TOTAL_CT_BYTES`).
         let growth: u64 = incoming
             .iter()
             .map(|(uuid, r)| {
@@ -1128,14 +741,6 @@ async fn post_records(
         }
         for (uuid, mut rec) in incoming {
             let key = (account.clone(), body.ns.clone(), uuid);
-            // HLC last-writer-wins: keep the incoming record only if it strictly dominates the
-            // stored one (a stale push from a lagging device can't roll the server back).
-            //
-            // This compares `hlc` to `hlc` and MUST NOT be switched to `ord_key`. Both `hlc`
-            // values are client-authenticated — the client sealed `ct` against the stored one, and
-            // it will open against whatever this gate keeps — so the two sides agree by
-            // construction. `ord` is server-chosen, and a genuine update would tie with the
-            // server's own reserved counter and be rejected as stale.
             let keep = match g.records.get(&key) {
                 Some(existing) => hlc_key(&rec.hlc) > hlc_key(&existing.hlc),
                 None => true,
@@ -1146,11 +751,6 @@ async fn post_records(
                 changed = true;
             }
         }
-        // …and again AFTER the merge, so tombstones this very push carried past the window are
-        // reaped immediately rather than lingering until some unrelated request happens to run.
-        // This is the case that matters most for the vault: a bulk delete pushes hundreds of
-        // tombstones in one request, and reaping them here is what actually returns the space
-        // (and removes the deleted credentials' ciphertext) instead of just deferring it.
         if prune_tombstones(&mut g) > 0 {
             changed = true;
         }
@@ -1166,17 +766,10 @@ struct RegisterDevice {
     #[serde(rename = "deviceId")]
     device_id: String,
     label: String,
-    /// Account-root signature over `aegis-register-v1\n{accountId}\n{deviceId}`.
     #[serde(rename = "accountSig")]
     account_sig: String,
 }
 
-/// Why a root-signed registration must be refused, or `None` to admit it.
-///
-/// Called TWICE: inside `verify_auth`'s `admit`, so a refused registration never spends a
-/// replay-nonce slot (anyone can mint device keys, so throwaway registrations used to fill the
-/// global nonce map), and again under the lock that performs the write, which is authoritative
-/// against a concurrent registration that filled a cap in between.
 fn registration_refusal(
     g: &Store,
     caps: &Caps,
@@ -1184,11 +777,6 @@ fn registration_refusal(
     device: &str,
     secret_ok: bool,
 ) -> Option<StatusCode> {
-    // REVOCATION. The account key is shared by every device on the account (both derive it from
-    // the recovery phrase), so `verify_account_root` cannot tell a device that was legitimately
-    // removed from one that is walking back in. The server's own deny-list is the only record of
-    // the decision that the removed device cannot overwrite — otherwise `remove_device` is
-    // reversible by the very device it removed.
     if g.revoked
         .contains(&(account.to_string(), device.to_string()))
     {
@@ -1196,12 +784,11 @@ fn registration_refusal(
     }
     let set = g.devices.get(account);
     if set.is_some_and(|set| set.contains_key(device)) {
-        return None; // already a member: a re-registration only refreshes the label
+        return None;
     }
     let account_exists = set.is_some_and(|set| !set.is_empty());
     let owner = g.owner.get(account);
     if account_exists && owner.is_some_and(|o| o != device) {
-        // Joining an existing account: bounded by the pending queue (D2).
         let pending = g.pending.get(account);
         let queued = pending.is_some_and(|p| p.contains_key(device));
         if !queued && pending.map_or(0, |p| p.len()) >= caps.max_pending_per_account {
@@ -1209,8 +796,6 @@ fn registration_refusal(
         }
         return None;
     }
-    // A NEW account (or the operator-recovery path, which re-uses an existing account, so
-    // neither gate applies to it): creating one is what the secret and the account cap gate (D1).
     if !account_exists {
         if !secret_ok {
             return Some(StatusCode::FORBIDDEN);
@@ -1228,12 +813,6 @@ async fn post_device(
     headers: HeaderMap,
     Json(body): Json<RegisterDevice>,
 ) -> Result<Json<Value>, StatusCode> {
-    // The device token proves possession of the DEVICE key; the body must name the same account
-    // + device, and carry the PROOF-OF-ROOT: registration must be signed by the account key (whose
-    // public half IS the account id). Without it, anyone who learned the public account id could
-    // self-register a rogue device into the victim's account. All of this runs inside
-    // `verify_auth`'s `admit` — the secret, the caps and revocation included
-    // (`registration_refusal`) — so a refused registration never spends a replay-nonce slot.
     let secret_ok = match &state.registration_secret {
         None => true,
         Some(secret) => headers
@@ -1270,16 +849,10 @@ async fn post_device(
             .get_mut(&account)
             .and_then(|set| set.get_mut(&device))
         {
-            // Already a member: a re-registration only refreshes the label and last-seen time.
             existing.label = body.label;
             existing.last_seen_ms = now;
             false
         } else if account_exists && owner.as_deref().is_some_and(|o| o != device) {
-            // JOINING AN EXISTING ACCOUNT needs the owner's approval (D2). Holding the recovery
-            // phrase proves the caller can derive the account key — which every device on the
-            // account, including one that was stolen or removed, can also do — so it cannot be the
-            // whole decision. The request waits in `pending` until the owner approves or rejects it.
-            // The pending cap was checked by `registration_refusal` under this same lock.
             let set = g.pending.entry(account.clone()).or_default();
             let registered_ms = set.get(&device).map_or(now, |d| d.registered_ms);
             set.insert(
@@ -1293,9 +866,6 @@ async fn post_device(
             );
             true
         } else {
-            // A NEW account (or one whose owner entry the operator deleted to recover a lost owner
-            // device — see `Store::owner`). The secret and the account cap (D1) were checked by
-            // `registration_refusal` under this same lock.
             g.devices.entry(account.clone()).or_default().insert(
                 device.clone(),
                 Device {
@@ -1305,8 +875,6 @@ async fn post_device(
                     registered_ms: now,
                 },
             );
-            // First device to register owns the account; see `Store::owner` for why that is the
-            // only way removal can be an authorization decision rather than a free-for-all.
             g.owner.entry(account).or_insert_with(|| device.clone());
             false
         }
@@ -1327,7 +895,6 @@ async fn get_devices(
         .get(&account)
         .map(|m| m.values().cloned().collect())
         .unwrap_or_default();
-    // Join requests waiting for the owner (D2). Additive: an older client reads only `devices`.
     let pending: Vec<Device> = g
         .pending
         .get(&account)
@@ -1352,16 +919,6 @@ async fn remove_device(
 ) -> Result<Json<Value>, StatusCode> {
     let (account, device) =
         verify_auth(&headers, &state, |a, d| require_registered(&state.db, a, d))?;
-    // AUTHORIZATION. Previously this was `require_registered` and then an unconditional
-    // `set.remove(&body.device_id)` — so ANY paired device could evict ANY other, including the
-    // owner's, and the account had no way to tell who was in charge. Two rules now:
-    //
-    //   * Removing someone ELSE requires being the account owner.
-    //   * Removing YOURSELF is always allowed — that is "sign out this device", and it correctly
-    //     ends in revocation so the device cannot come back on its own.
-    //
-    // A removed device is added to the deny-list (see `Store::revoked`), so unlike before, the
-    // action is not reversible by the device it acted on.
     let is_owner = {
         let g = state.db.lock().unwrap_or_else(|e| e.into_inner());
         g.owner.get(&account).map(String::as_str) == Some(device.as_str())
@@ -1372,9 +929,6 @@ async fn remove_device(
     let mut removed = false;
     {
         let mut g = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        // REJECTING A JOIN REQUEST. Only the owner reaches here for another device's id (checked
-        // above), and a rejection is a revocation like any other removal, so the same device
-        // cannot simply ask again.
         let rejected = g
             .pending
             .get_mut(&account)
@@ -1386,10 +940,6 @@ async fn remove_device(
             g.revoked.insert((account.clone(), body.device_id.clone()));
             removed = true;
         } else {
-            // LAST-DEVICE GUARD. Revocation is permanent by design, so removing the only registered
-            // device would lock the account out of its own server with no in-band recovery: the
-            // removed device cannot re-register, and no other device exists to remove anything. Refuse
-            // instead — the operator can still revoke from the data file, but that is a deliberate act.
             let remaining = g.devices.get(&account).map_or(0, HashMap::len);
             if remaining <= 1
                 && g.devices
@@ -1404,11 +954,6 @@ async fn remove_device(
                     g.revoked.insert((account.clone(), body.device_id.clone()));
                 }
             }
-            // OWNER SIGN-OUT (D5). The owner removing itself while other devices remain used to leave
-            // `owner` pointing at a revoked device — nobody could remove anyone else, and with owner
-            // approval for new devices (D2) nobody could ever join again. The role passes to the
-            // OLDEST remaining device (earliest `registered_ms`, device id as the tie-break so the
-            // choice is total). The last device cannot be removed (above), so someone always remains.
             if removed && g.owner.get(&account) == Some(&body.device_id) {
                 let heir = g.devices.get(&account).and_then(|set| {
                     set.values()
@@ -1433,9 +978,6 @@ struct ApproveDevice {
     device_id: String,
 }
 
-/// The owner admits a device that asked to join its account (D2). Only the owner may approve;
-/// anything not pending is a 404 rather than a silent `ok`, so a stale UI cannot believe it
-/// admitted a device that was never waiting.
 async fn approve_device(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1468,7 +1010,6 @@ async fn approve_device(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Unauthenticated liveness probe for Docker/reverse proxies. Returns no account data.
 async fn healthz() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
@@ -1480,12 +1021,7 @@ fn app(state: AppState) -> Router {
         .route("/v1/devices/remove", post(remove_device))
         .route("/v1/devices/approve", post(approve_device))
         .route("/healthz", get(healthz))
-        // Coarse pre-deserialization backstop on the request body (axum default is 2 MiB); the
-        // per-field / per-request quotas above do the fine-grained bounding.
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        // ...and the pre-extractor admission guard below, which bounds how MANY bodies can be
-        // in flight and how long one may take. `DefaultBodyLimit` alone still lets N concurrent
-        // clients each pin an 8 MiB buffer, all of it parsed before `verify_auth` ever runs.
         .layer(axum::middleware::from_fn_with_state(
             default_limits(),
             guard,
@@ -1493,26 +1029,12 @@ fn app(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Per-request resource bounds, applied before any handler runs.
-///
-/// axum runs middleware *before* a handler's extractors, which is the only place that can bound
-/// the work `Json<T>` does on the way in: buffering the body and deserializing it happen for
-/// every request, including ones that `verify_auth` is about to reject as unauthorized. So an
-/// unauthenticated caller could otherwise make the server hold N x 8 MiB of parsed JSON, or tie
-/// up a task with a slow body, before a single signature check ran.
 #[derive(Clone)]
 struct Limits {
-    /// Total request bodies that may be buffered/parsed at the same instant. A personal sync
-    /// server's real concurrency is a handful of devices polling every few minutes, so this is
-    /// deliberately generous; its job is to bound memory, not to shape throughput.
     inflight: Arc<Semaphore>,
-    /// Wall-clock ceiling for one request, after which the client gets a 504 rather than an
-    /// unbounded task. Covers a client that dribbles a body forever (slowloris).
     timeout: Duration,
 }
 
-/// Hand-rolled so `app()` needs no parameters and so the defaults live next to the type that
-/// documents them. Not a rate limiter on purpose — see the `guard` doc comment.
 fn default_limits() -> Limits {
     Limits {
         inflight: Arc::new(Semaphore::new(MAX_INFLIGHT_REQUESTS)),
@@ -1520,26 +1042,13 @@ fn default_limits() -> Limits {
     }
 }
 
-/// The admission decision, split out from the middleware so it is testable without a socket.
 fn admit(inflight: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, StatusCode> {
-    // `try_` not `acquire_`: queueing unboundedly behind a permit is the same denial of service
-    // as doing the work, just with more memory held. Refuse fast and let the client retry.
-    // `try_acquire_owned` takes `self: Arc<Self>`, so clone the handle — it is refcounted, not
-    // the semaphore state.
     inflight
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
-/// Bound the resources an unauthenticated request can pin before it is authenticated.
-///
-/// Deliberately NOT a rate limiter. A correct per-client rate limit needs a client-IP source, and
-/// this server has none wired up (no `ConnectInfo`, and behind a reverse proxy the socket address
-/// is the proxy anyway). A *global* token bucket would let one abusive caller throttle every
-/// other user of a shared deployment — the same failure shape as the global nonce 429 that the
-/// per-device cap in [`SeenNonces`] just fixed. The two bounds here are unconditional instead:
-/// they cap total concurrency and per-request time regardless of who is asking.
 async fn guard(State(limits): State<Limits>, req: Request, next: Next) -> Response {
     let Ok(permit) = admit(&limits.inflight) else {
         return (
@@ -1562,8 +1071,6 @@ async fn guard(State(limits): State<Limits>, req: Request, next: Next) -> Respon
                 .into_response()
         }
     };
-    // The permit must outlive `next.run(req)`, not the `await` of it: dropping it early would
-    // let N+1 bodies be buffered while the previous one is still being parsed.
     drop(permit);
     res
 }
@@ -1607,14 +1114,10 @@ mod tests {
     use aegis_sync_core::canon::{content_digest, unique_uuid, CONTENT_PASSES};
     use aegis_sync_core::wire::{ord_key, wire_bytes};
 
-    // ----------------------------------------------------------------- replay-nonce index
-
     fn key(device: &str, n: u32) -> (String, String) {
         (device.to_string(), format!("{n:032x}"))
     }
 
-    /// The sweep must drop an entry once its token is dead, and must not drop a live one.
-    /// `sweep` is conservative by up to one second, so drive `now` past the bucket boundary.
     #[test]
     fn sweeping_drops_expired_entries_and_keeps_live_ones() {
         let mut s = SeenNonces::default();
@@ -1622,22 +1125,18 @@ mod tests {
         s.insert(key("dev", 2), 90_000);
         assert_eq!(s.len(), 2);
 
-        // Well past entry 1's expiry but before entry 2's. Bucket 0 is popped (0+1000 <= 5_000),
-        // bucket 90_000 is not (90_000+1000 > 5_000).
         s.sweep(5_000);
         assert!(!s.contains(&key("dev", 1)), "expired entry must be gone");
         assert!(s.contains(&key("dev", 2)), "live entry must survive");
         assert_eq!(s.len(), 1);
     }
 
-    /// The reference counts in `by_device` must track `by_key` exactly, or the per-device cap
-    /// silently starts refusing long before its limit (or never fires at all).
     #[test]
     fn sweeping_keeps_the_per_device_reference_counts_exact() {
         let mut s = SeenNonces::default();
         for n in 0..5 {
-            s.insert(key("a", n), 1_000); // short-lived
-            s.insert(key("b", n), 90_000); // long-lived
+            s.insert(key("a", n), 1_000);
+            s.insert(key("b", n), 90_000);
         }
         assert_eq!(s.device_count("a"), 5);
         assert_eq!(s.device_count("b"), 5);
@@ -1646,19 +1145,13 @@ mod tests {
         assert_eq!(s.device_count("a"), 0, "all of a's entries expired");
         assert_eq!(s.device_count("b"), 5, "b is untouched");
 
-        // A device whose count fell to zero must be removed entirely, not left at 0, so
-        // `device_count` for a never-seen device and a fully-swept one read the same.
         assert_eq!(s.device_count("a"), 0);
         assert_eq!(s.len(), 5);
     }
 
-    /// The whole point of the per-device cap: one device at its limit must NOT consume the
-    /// budget that keeps everyone else working. Before this, a single high-rate device could
-    /// fill the global map and 429 every other device on the server.
     #[test]
     fn a_device_at_its_cap_does_not_consume_another_devices_budget() {
         let mut s = SeenNonces::default();
-        // "greedy" fills its per-device cap; "calm" stays well under both caps.
         for n in 0..MAX_SEEN_NONCES_PER_DEVICE as u32 {
             s.insert(key("greedy", n), 90_000);
         }
@@ -1668,9 +1161,7 @@ mod tests {
         assert!(s.device_count("greedy") >= MAX_SEEN_NONCES_PER_DEVICE);
         assert!(s.len() < MAX_SEEN_NONCES, "global cap not reached");
 
-        // The greedy device is refused...
         assert!(s.device_count("greedy") >= MAX_SEEN_NONCES_PER_DEVICE);
-        // ...while an unrelated device still has room, so `verify_auth` would let it through.
         assert!(
             s.device_count("calm") < MAX_SEEN_NONCES_PER_DEVICE,
             "one device's flood must not make another device look full"
@@ -1681,10 +1172,6 @@ mod tests {
         );
     }
 
-    /// A spent nonce must be reported as spent until it expires — that is the whole replay
-    /// defense. Re-inserting the identical key is impossible in production (the replay is
-    /// rejected before `insert`), so the expiry index cannot hold a stale duplicate entry for
-    /// it; assert the index stays consistent.
     #[test]
     fn a_spent_nonce_is_reported_spent_until_it_expires() {
         let mut s = SeenNonces::default();
@@ -1692,7 +1179,6 @@ mod tests {
         assert!(!s.contains(&k));
         s.insert(k.clone(), 90_000);
         assert!(s.contains(&k), "a replay must be caught");
-        // One second before expiry it is still spent.
         s.sweep(89_999);
         assert!(s.contains(&k), "must stay spent until the token dies");
         s.sweep(95_000);
@@ -1700,9 +1186,6 @@ mod tests {
         assert_eq!(s.device_count("dev"), 0);
     }
 
-    /// Expiry bucketing must be stable/deterministic: two entries in the same second share a
-    /// bucket, and `expiry_bucket` is monotonic, so the sweep's pop order can never skip a
-    /// bucket that still holds a live entry.
     #[test]
     fn expiry_buckets_are_monotonic_and_second_aligned() {
         assert_eq!(expiry_bucket(0), 0);
@@ -1714,14 +1197,11 @@ mod tests {
         assert!(expiry_bucket(1_001) <= expiry_bucket(2_000));
     }
 
-    /// Many entries across many buckets: the sweep must free exactly the dead ones and leave
-    /// the live ones, with no key lost or duplicated.
     #[test]
     fn a_bulk_sweep_frees_exactly_the_dead_entries() {
         let mut s = SeenNonces::default();
         let live: Vec<(String, String)> = (0..50u32).map(|n| key("d", n)).collect();
         for (i, k) in live.iter().enumerate() {
-            // Alternate dead (2s) and live (200s) so both populations span many buckets.
             let exp = if i % 2 == 0 { 2_000 } else { 200_000 };
             s.insert(k.clone(), exp);
         }
@@ -1736,8 +1216,6 @@ mod tests {
         assert_eq!(s.device_count("d"), 25);
     }
 
-    /// A record stamped absurdly in the future must be refused, not clamped: clamping would
-    /// rewrite the AEAD-bound `hlc` and re-create the undecryptable-forever state.
     #[test]
     fn far_future_records_are_rejected_not_rewritten() {
         let now = 1_700_000_000_000i64;
@@ -1750,16 +1228,12 @@ mod tests {
         let kept = reject_client_poisoning_stamps(recs, now);
         let ids: Vec<_> = kept.iter().map(|r| r.uuid.as_str()).collect();
         assert_eq!(ids, ["edge", "past"], "only in-window/past records survive");
-        // The survivors are byte-identical — proof the filter never rewrites `hlc`.
         assert_eq!(
             kept[0].hlc.get("wall_ms").and_then(Value::as_i64),
             Some(now + MAX_FUTURE_SKEW_MS)
         );
     }
 
-    /// A record with no parseable `wall_ms` must be left alone (the LWW default is 0, i.e.
-    /// the past, which is harmless) rather than dropped — dropping would silently discard
-    /// a record the rest of the pipeline is perfectly able to order.
     #[test]
     fn a_record_without_a_parseable_wall_is_kept() {
         let now = 1_700_000_000_000i64;
@@ -1775,20 +1249,6 @@ mod tests {
 
     use ed25519_dalek::{Signer, SigningKey};
 
-    /// The client's `Hlc.counter` is a `u32`, and `sync_envelope::from_value` deserializes it
-    /// with serde — which **errors** on an out-of-range integer rather than truncating it. So a
-    /// record whose `counter` exceeds `u32::MAX` is not "a high counter": it is a record no
-    /// client can ever open. `open_wire` bails at `from_value` before it even reaches the AEAD
-    /// check, so `ct` is irrelevant.
-    ///
-    /// That makes it a permanent, unrecoverable brick rather than a transient failure. The
-    /// record's `hlc` is AEAD-bound, so the server cannot rewrite the counter to bring it back
-    /// into range, and the per-uuid LWW gate (`hlc_key(&rec.hlc) > hlc_key(&existing.hlc)`)
-    /// means the legitimate record for that id can never displace it either: one push poisons
-    /// that uuid for every device, forever.
-    ///
-    /// `u32::MAX` itself is IN range for the client and must be accepted — the client now
-    /// carries into the wall instead of overflowing on it — so the bound is inclusive.
     #[test]
     fn a_counter_wider_than_u32_is_rejected_as_unopenable() {
         let now = 1_700_000_000_000i64;
@@ -1813,14 +1273,10 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    /// Build an `Authorization: AegisSig …` header for a device key. `nonce` is a readable label;
-    /// it is hex-encoded so the wire nonce has the shape a real client mints (`sync_auth::mint`
-    /// sends 16 random bytes as 32 hex chars) and distinct labels stay distinct nonces.
     fn signed(key: &SigningKey, account: &str, nonce: &str, expires_ms: i64) -> HeaderMap {
         signed_raw(key, account, &hex_bytes(nonce.as_bytes()), expires_ms)
     }
 
-    /// [`signed`] with the wire nonce passed through VERBATIM, for tests about the nonce itself.
     fn signed_raw(key: &SigningKey, account: &str, nonce: &str, expires_ms: i64) -> HeaderMap {
         let device_id = hex_bytes(&key.verifying_key().to_bytes());
         let token = AuthToken {
@@ -1842,10 +1298,8 @@ mod tests {
         h
     }
 
-    /// A fresh AppState with one device registered under `account`, returning the device key.
     fn registered(seed: u8) -> (AppState, SigningKey, String) {
         let key = SigningKey::from_bytes(&[seed; 32]);
-        // Hex, because `verify_auth` accepts only canonical lower-case hex ids.
         let account = hex_bytes(format!("acct-{seed}").as_bytes());
         let device_id = hex_bytes(&key.verifying_key().to_bytes());
         let state = AppState::new(Store::default(), None);
@@ -1884,7 +1338,6 @@ mod tests {
         let (state, key, account) = registered(20);
         let ttl = now_ms() + 300_000;
         let h1 = signed(&key, &account, "nonce-1", ttl);
-        // First use of a token: accepted.
         assert!(post_records(
             State(state.clone()),
             h1.clone(),
@@ -1895,7 +1348,6 @@ mod tests {
         )
         .await
         .is_ok());
-        // Replaying the EXACT same token (same nonce) must be rejected.
         let replay = post_records(
             State(state.clone()),
             h1,
@@ -1906,7 +1358,6 @@ mod tests {
         )
         .await;
         assert_eq!(replay.unwrap_err(), StatusCode::UNAUTHORIZED);
-        // A fresh token (distinct nonce) is accepted.
         let h2 = signed(&key, &account, "nonce-2", ttl);
         assert!(post_records(
             State(state),
@@ -1920,10 +1371,6 @@ mod tests {
         .is_ok());
     }
 
-    /// Audit 1.1: an UNREGISTERED caller must not be able to spend replay-nonce slots. Anyone can
-    /// mint a device key and sign a token with it, so recording the nonce before the
-    /// registration check let a stranger fill `MAX_SEEN_NONCES` (2 000 per throwaway device key,
-    /// unlimited keys) and 429 every legitimate device on the server.
     #[tokio::test]
     async fn an_unregistered_caller_spends_no_replay_nonce() {
         let (state, _key, account) = registered(21);
@@ -1969,9 +1416,6 @@ mod tests {
         );
     }
 
-    /// The registration endpoint is the one route an unregistered device may call, so it gates
-    /// on the account-root signature instead — and that check, too, must run before the nonce
-    /// is spent.
     #[tokio::test]
     async fn a_registration_without_a_valid_root_signature_spends_no_replay_nonce() {
         let state = AppState::new(Store::default(), None);
@@ -1989,8 +1433,6 @@ mod tests {
         assert_eq!(state.seen_nonces.lock().unwrap().len(), 0);
     }
 
-    /// The nonce is a caller-chosen string that is stored for the token's lifetime, so its size
-    /// is bounded: a real client sends 32 hex chars; anything over 64 or not hex is refused.
     #[tokio::test]
     async fn an_oversized_or_non_hex_nonce_is_refused() {
         let (state, key, account) = registered(22);
@@ -2027,16 +1469,6 @@ mod tests {
         assert_eq!(state.seen_nonces.lock().unwrap().len(), 1);
     }
 
-    /// A namespace holding MORE records than one response can carry must still be fully
-    /// pullable. `MAX_RECORDS_PER_ACCOUNT` (50 000) is ten times `MAX_RESPONSE_RECORDS` (5 000),
-    /// so a namespace can legitimately outgrow a single page — and before pagination, hitting
-    /// that ceiling returned `413` with no way to ask for "the rest", so **no client could ever
-    /// pull that namespace again**. A single oversized page was a permanent, silent sync
-    /// dead-end: the data was still stored, and still pushed, but never read back down.
-    ///
-    /// Driven through [`page_records`] rather than the route: the extracted seam is what the
-    /// handler calls, and it takes a store this size directly. (The route itself is driven by
-    /// the contract vectors, `vectors_native`, through `tower::ServiceExt::oneshot`.)
     #[test]
     fn a_namespace_larger_than_one_page_is_fully_pullable() {
         let total = MAX_RESPONSE_RECORDS + 250;
@@ -2048,7 +1480,6 @@ mod tests {
                 body_rec(&uuid, 1, 0, "ct"),
             );
         }
-        // A record in ANOTHER namespace and one in ANOTHER account must not leak into the pages.
         store.records.insert(
             ("acct".into(), "favorites".into(), "other-ns".into()),
             body_rec("other-ns", 1, 0, "ct"),
@@ -2058,7 +1489,6 @@ mod tests {
             body_rec("other-acct", 1, 0, "ct"),
         );
 
-        // Walk the cursor to exhaustion, exactly as the client does.
         let mut seen: Vec<String> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut pages = 0usize;
@@ -2079,8 +1509,6 @@ mod tests {
             seen.extend(page.records.iter().map(|r| r.uuid.clone()));
             match page.next {
                 Some(c) => {
-                    // The cursor must be the LAST record the page just served. Anything else
-                    // would either skip records or re-serve them on the next request.
                     assert_eq!(
                         Some(&c),
                         page.records.last().map(|w| &w.uuid),
@@ -2093,9 +1521,6 @@ mod tests {
             assert!(pages < 100, "pagination did not terminate");
         }
         assert_eq!(pages, 2, "5000 + 250 records should take two pages");
-        // Strictly increasing across the concatenation of all pages proves three things at once:
-        // the order is stable, no record is served twice, and each page starts after the
-        // previous page's end (so the cursor really does move forward).
         assert!(
             seen.windows(2).all(|w| w[0] < w[1]),
             "the served uuids must be strictly increasing across pages — a repeat or a \
@@ -2109,9 +1534,6 @@ mod tests {
         assert!(!seen.iter().any(|u| u == "other-ns" || u == "other-acct"));
     }
 
-    /// The page size is a QUOTA knob and is authenticated-but-untrusted input, so it is clamped
-    /// rather than obeyed: a client must not be able to ask for more than the cap, and a `limit`
-    /// of 0 must not be able to stall its own loop.
     #[test]
     fn the_requested_page_size_is_clamped_to_the_cap() {
         let mut store = Store::default();
@@ -2134,15 +1556,11 @@ mod tests {
             1,
             "a zero limit must still serve one record, or the client's cursor loop cannot advance"
         );
-        // And a small limit pages correctly.
         let p = page_records(&store, "acct", "bm", None, 10);
         assert_eq!(p.records.len(), 10);
         assert!(p.next.is_some());
     }
 
-    /// Two identical requests with no cursor must return the same records in the same order.
-    /// The records live in a `HashMap`, so iterating it directly made both the contents and the
-    /// order non-deterministic — which is what makes a cursor meaningful at all.
     #[test]
     fn pages_are_stable_across_identical_requests() {
         let mut store = Store::default();
@@ -2169,7 +1587,6 @@ mod tests {
     async fn oversized_or_excessive_records_rejected() {
         let (state, key, account) = registered(21);
         let ttl = now_ms() + 300_000;
-        // Oversized ciphertext → 413.
         let big = post_records(
             State(state.clone()),
             signed(&key, &account, "a1", ttl),
@@ -2180,7 +1597,6 @@ mod tests {
         )
         .await;
         assert_eq!(big.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
-        // Too many records in one request → 413.
         let many: Vec<WireRecord> = (0..=MAX_RECORDS_PER_REQUEST)
             .map(|i| rec(&format!("u{i}"), 1, "c"))
             .collect();
@@ -2194,7 +1610,6 @@ mod tests {
         )
         .await;
         assert_eq!(flood.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
-        // Oversized namespace → 413.
         let ns = post_records(
             State(state),
             signed(&key, &account, "a3", ttl),
@@ -2211,7 +1626,6 @@ mod tests {
     async fn per_account_record_cap_enforced_but_updates_allowed() {
         let (state, key, account) = registered(22);
         let ttl = now_ms() + 300_000;
-        // Fill the account to capacity directly.
         {
             let mut g = state.db.lock().unwrap();
             for i in 0..MAX_RECORDS_PER_ACCOUNT {
@@ -2221,7 +1635,6 @@ mod tests {
                 );
             }
         }
-        // A NEW record is refused (account full) → 507.
         let grow = post_records(
             State(state.clone()),
             signed(&key, &account, "b1", ttl),
@@ -2232,7 +1645,6 @@ mod tests {
         )
         .await;
         assert_eq!(grow.unwrap_err(), StatusCode::INSUFFICIENT_STORAGE);
-        // UPDATING an existing record (no growth) is still allowed.
         let update = post_records(
             State(state),
             signed(&key, &account, "b2", ttl),
@@ -2256,19 +1668,12 @@ mod tests {
                 account_id: account.clone(),
                 device_id,
                 label: "x".repeat(MAX_LABEL_LEN + 1),
-                account_sig: "00".into(), // never reached — the label is validated first
+                account_sig: "00".into(),
             }),
         )
         .await;
         assert_eq!(r.unwrap_err(), StatusCode::PAYLOAD_TOO_LARGE);
     }
-
-    // ------------------------------------------------------------------ device revocation
-    //
-    // `registered()` uses an `acct-{seed}` label, which is NOT 32-byte hex, so
-    // `verify_account_root` can never pass for it. Anything that exercises registration needs a
-    // real account: the account id IS the account signing key's public half (that is the whole
-    // point of the proof-of-root check), so the test supplies a real key pair.
 
     fn account_key() -> SigningKey {
         SigningKey::from_bytes(&[9u8; 32])
@@ -2278,7 +1683,6 @@ mod tests {
         hex_bytes(&key.verifying_key().to_bytes())
     }
 
-    /// A `RegisterDevice` body with a genuine proof-of-root signature.
     fn register_body(
         acct_key: &SigningKey,
         account: &str,
@@ -2295,9 +1699,6 @@ mod tests {
         }
     }
 
-    /// Register `devices` against one fresh account, in order, and return that `AppState`. The
-    /// FIRST device registered becomes the owner (`Store::owner`), so callers pass the intended
-    /// owner first; every later device asks to join and is approved BY that owner (D2).
     async fn account_with(
         acct_key: &SigningKey,
         account: &str,
@@ -2366,8 +1767,6 @@ mod tests {
         .await
     }
 
-    // ------------------------------------------------- audit 1.3: hlc / ord / ns bounds
-
     async fn push_as(
         state: &AppState,
         key: &SigningKey,
@@ -2387,9 +1786,6 @@ mod tests {
         .await
     }
 
-    /// `ord` is the SERVER's ordering stamp. A client-sent one used to be stored verbatim whenever
-    /// no tie forced the server to write its own, so a peer could pick how every other client
-    /// orders its record — and attach any JSON it liked, stored and served forever.
     #[tokio::test]
     async fn a_client_sent_ord_is_discarded() {
         let (state, key, account) = registered(70);
@@ -2406,10 +1802,6 @@ mod tests {
         assert!(stored.ord.is_none(), "the client must not choose `ord`");
     }
 
-    /// `hlc` is cleartext the server stores and serves to every peer, and it was an unbounded
-    /// `Value`. Its shape is now pinned: an object with only `wall_ms` / `counter` / `node`,
-    /// integers where integers belong, and a `node` of at most 64 chars. A MISSING field is still
-    /// fine (see `a_record_without_a_parseable_wall_is_kept`) — only a wrong one is refused.
     #[tokio::test]
     async fn a_malformed_hlc_is_refused_with_400() {
         let (state, key, account) = registered(71);
@@ -2462,9 +1854,6 @@ mod tests {
         assert_eq!(pulled.unwrap_err(), StatusCode::BAD_REQUEST);
     }
 
-    /// The response byte budget must count what is actually serialized. It used to add a flat
-    /// 128-byte allowance for `hlc` + `ord` + field names, so a record whose stamps were large (one
-    /// stored before `hlc` was bounded) was under-counted by however large they were.
     #[test]
     fn the_response_budget_counts_the_serialized_stamps() {
         let mut r = rec("u", 1, "aa");
@@ -2473,15 +1862,11 @@ mod tests {
         assert!(wire_bytes(&r) >= 20_000, "got {}", wire_bytes(&r));
     }
 
-    /// Audit 1.6: a push whose persist FAILED leaves the records in memory. The client retries
-    /// the identical push; HLC LWW sees an equal stamp, `changed` stays false, nothing is
-    /// persisted — and the retry answered `ok` for data that never reached disk.
     #[tokio::test]
     async fn a_retried_push_after_a_failed_persist_is_made_durable() {
         let dir = std::env::temp_dir().join(format!("aegis-sync-dirty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // The parent does not exist yet, so the first persist fails.
         let path = dir.join("missing").join("data.json");
         let (base, key, account) = registered(73);
         let store = std::mem::take(&mut *base.db.lock().unwrap());
@@ -2503,13 +1888,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Audit 1.7: `rename` is only durable once the DIRECTORY entry is flushed. Without a dir
-    /// fsync a power loss right after an `ok` can leave the old file (or none) in place. A crash is
-    /// not reproducible in a unit test, so the observable is that the save performs the flush.
-    ///
-    /// Unix only: a directory cannot be opened as a `File` on Windows, so `save_snapshot`
-    /// skips the flush there by design (see its comment) and the counter never moves. NTFS
-    /// journals the rename's metadata itself; the production deployment is Linux anyway.
     #[cfg(unix)]
     #[test]
     fn save_snapshot_flushes_the_directory_after_the_rename() {
@@ -2520,8 +1898,6 @@ mod tests {
         assert!(DIR_SYNCS.load(std::sync::atomic::Ordering::SeqCst) > before);
         std::fs::remove_dir_all(&dir).ok();
     }
-
-    // ------------------------------------------------- D1: registration secret + global caps
 
     #[tokio::test]
     async fn a_new_account_needs_the_registration_secret_when_one_is_configured() {
@@ -2551,15 +1927,10 @@ mod tests {
         assert!(is_registered(&state, &account, &dev));
     }
 
-    /// Security review of the audit push: only the account-root check ran inside `admit`, so a
-    /// registration refused for its SECRET, the ACCOUNT or PENDING cap, or REVOCATION still spent
-    /// a replay-nonce slot first. Anyone can mint device keys, so throwaway registrations could
-    /// fill the global nonce map and 429 every real device for the token TTL.
     #[tokio::test]
     async fn a_refused_registration_spends_no_replay_nonce() {
         let nonces = |s: &AppState| s.seen_nonces.lock().unwrap().len();
 
-        // No / wrong secret for a NEW account.
         let state =
             AppState::new(Store::default(), None).with_registration_secret(Some("s3cret".into()));
         let ak = account_key();
@@ -2569,14 +1940,12 @@ mod tests {
         assert_eq!(r.unwrap_err(), StatusCode::FORBIDDEN);
         assert_eq!(nonces(&state), 0, "secret refusal");
 
-        // Account cap.
         let mut state = AppState::new(Store::default(), None);
         state.caps.max_accounts = 0;
         let r = register(&state, &ak, &account, &dev, "a", None).await;
         assert_eq!(r.unwrap_err(), StatusCode::INSUFFICIENT_STORAGE);
         assert_eq!(nonces(&state), 0, "account-cap refusal");
 
-        // Pending cap on an existing account.
         let owner = SigningKey::from_bytes(&[33u8; 32]);
         let mut state = account_with(&ak, &account, std::slice::from_ref(&owner)).await;
         state.caps.max_pending_per_account = 0;
@@ -2586,7 +1955,6 @@ mod tests {
         assert_eq!(r.unwrap_err(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(nonces(&state), before, "pending-cap refusal");
 
-        // A revoked device walking back in.
         let kicked = SigningKey::from_bytes(&[35u8; 32]);
         let state = account_with(&ak, &account, &[owner.clone(), kicked.clone()]).await;
         let _ = remove_device(
@@ -2633,7 +2001,6 @@ mod tests {
                 .unwrap_err(),
             StatusCode::INSUFFICIENT_STORAGE
         );
-        // The existing account's own device can still re-register.
         assert!(register(&state, &ak1, &a1, &d1, "c", None).await.is_ok());
     }
 
@@ -2669,7 +2036,6 @@ mod tests {
                 .unwrap_err(),
             StatusCode::INSUFFICIENT_STORAGE
         );
-        // An update to an existing record does not grow the record count.
         assert!(push(state.clone(), "c", vec![rec("u1", 2, "dd")])
             .await
             .is_ok());
@@ -2687,8 +2053,6 @@ mod tests {
             .is_ok());
     }
 
-    // ------------------------------------------------------ D2: owner approval to join
-
     #[tokio::test]
     async fn a_new_device_on_an_existing_account_waits_for_the_owner() {
         let ak = account_key();
@@ -2697,15 +2061,12 @@ mod tests {
         let newcomer = SigningKey::from_bytes(&[41u8; 32]);
         let state = account_with(&ak, &account, std::slice::from_ref(&owner)).await;
 
-        // Even with a registration secret configured, joining an existing account does not need
-        // it — the owner's approval is the gate.
         let r = register(&state, &ak, &account, &newcomer, "join", None)
             .await
             .expect("a join request is accepted for review");
         assert_eq!(r.0["pending"], json!(true));
         assert!(!is_registered(&state, &account, &newcomer));
 
-        // While pending, every data endpoint refuses it.
         let pull = get_records(
             State(state.clone()),
             signed(&newcomer, &account, "pull", now_ms() + 300_000),
@@ -2718,7 +2079,6 @@ mod tests {
         .await;
         assert_eq!(pull.unwrap_err(), StatusCode::FORBIDDEN);
 
-        // The owner sees the request…
         let listed = get_devices(
             State(state.clone()),
             signed(&owner, &account, "list", now_ms() + 300_000),
@@ -2729,7 +2089,6 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["deviceId"], json!(id_of(&newcomer)));
 
-        // …and approves it.
         let _ = approve_device(
             State(state.clone()),
             signed(&owner, &account, "ok", now_ms() + 300_000),
@@ -2783,7 +2142,6 @@ mod tests {
         .await;
         assert_eq!(by_self.unwrap_err(), StatusCode::FORBIDDEN);
         assert!(!is_registered(&state, &account, &newcomer));
-        // Approving something that is not pending is a 404, not a silent ok.
         let none = approve_device(
             State(state.clone()),
             signed(&owner, &account, "o", now_ms() + 300_000),
@@ -2874,9 +2232,6 @@ mod tests {
         );
     }
 
-    /// Audit 1.4: `unhex` accepts upper-case hex, so `ABCD…` and `abcd…` decode to the SAME key
-    /// while being DIFFERENT strings in `revoked`. A revoked device could re-register by
-    /// upper-casing its own id (it holds the root, so it can sign the new spelling).
     #[tokio::test]
     async fn a_revoked_device_cannot_return_under_an_upper_case_spelling_of_its_id() {
         let ak = account_key();
@@ -2937,8 +2292,6 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------ D5: owner self-removal
-
     #[tokio::test]
     async fn an_owner_signing_out_hands_ownership_to_the_oldest_remaining_device() {
         let ak = account_key();
@@ -2953,7 +2306,6 @@ mod tests {
         )
         .await;
         {
-            // Make the registration order unambiguous regardless of clock resolution.
             let mut g = state.db.lock().unwrap();
             let set = g.devices.get_mut(&account).unwrap();
             set.get_mut(&id_of(&older)).unwrap().registered_ms = 1_000;
@@ -2972,7 +2324,6 @@ mod tests {
             state.db.lock().unwrap().owner.get(&account).cloned(),
             Some(id_of(&older))
         );
-        // The new owner can now act as owner.
         let r = remove_device(
             State(state.clone()),
             signed(&older, &account, "kick", now_ms() + 300_000),
@@ -2986,9 +2337,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_removed_device_cannot_re_register() {
-        // THE bug this fixes: `post_device` is the one endpoint that does not require
-        // registration, it re-inserted unconditionally, and the account key is derived from the
-        // recovery phrase the removed device still holds — so removal was fully reversible.
         let ak = account_key();
         let account = account_id_for(&ak);
         let owner = SigningKey::from_bytes(&[1u8; 32]);
@@ -2996,7 +2344,6 @@ mod tests {
         let state = account_with(&ak, &account, &[owner.clone(), kicked.clone()]).await;
         let kicked_id = hex_bytes(&kicked.verifying_key().to_bytes());
 
-        // Owner kicks the second device.
         let r = remove_device(
             State(state.clone()),
             signed(&owner, &account, "kick", now_ms() + 300_000),
@@ -3011,8 +2358,6 @@ mod tests {
             r.err()
         );
 
-        // The removed device tries to walk straight back in with a fresh token + a valid
-        // proof-of-root signature (it still holds the recovery phrase, so it can).
         let again = post_device(
             State(state.clone()),
             signed(&kicked, &account, "re-register", now_ms() + 300_000),
@@ -3039,7 +2384,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_non_owner_cannot_remove_another_device() {
-        // Previously ANY registered device could evict ANY other, including the owner's.
         let ak = account_key();
         let account = account_id_for(&ak);
         let owner = SigningKey::from_bytes(&[3u8; 32]);
@@ -3047,7 +2391,6 @@ mod tests {
         let state = account_with(&ak, &account, &[owner.clone(), other.clone()]).await;
         let owner_id = hex_bytes(&owner.verifying_key().to_bytes());
 
-        // `other` tries to remove the OWNER.
         let r = remove_device(
             State(state.clone()),
             signed(&other, &account, "evil", now_ms() + 300_000),
@@ -3071,7 +2414,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_can_remove_itself_but_not_the_last_one() {
-        // Self-removal is legitimate ("sign out this device") …
         let ak = account_key();
         let account = account_id_for(&ak);
         let owner = SigningKey::from_bytes(&[5u8; 32]);
@@ -3088,9 +2430,6 @@ mod tests {
         .await;
         assert!(self_rm.is_ok(), "a device must be able to sign itself out");
 
-        // … but once it is the only one left, removal is refused. Revocation is permanent by
-        // design, so allowing this would lock the account out of its own server with no in-band
-        // recovery.
         let last = remove_device(
             State(state.clone()),
             signed(&owner, &account, "last", now_ms() + 300_000),
@@ -3104,8 +2443,6 @@ mod tests {
 
     #[test]
     fn revocation_and_ownership_survive_a_snapshot_round_trip() {
-        // In-memory-only state would make revocation a speed bump: a server restart would
-        // silently un-revoke every removed device.
         let mut store = Store::default();
         store.devices.entry("acct".into()).or_default().insert(
             "dev-a".into(),
@@ -3132,7 +2469,6 @@ mod tests {
         let older = json!({ "wall_ms": 1, "counter": 0, "node": "a" });
         let newer = json!({ "wall_ms": 5, "counter": 0, "node": "a" });
         assert!(hlc_key(&newer) > hlc_key(&older));
-        // tie on wall+counter → node breaks it (consistent with the client's Hlc Ord).
         let a = json!({ "wall_ms": 1, "counter": 0, "node": "a" });
         let b = json!({ "wall_ms": 1, "counter": 0, "node": "b" });
         assert!(hlc_key(&b) > hlc_key(&a));
@@ -3157,7 +2493,7 @@ mod tests {
     fn unhex_round_trips() {
         assert_eq!(unhex("00ff10").unwrap(), vec![0x00, 0xff, 0x10]);
         assert!(unhex("xyz").is_none());
-        assert!(unhex("abc").is_none()); // odd length
+        assert!(unhex("abc").is_none());
     }
 
     #[test]
@@ -3167,21 +2503,17 @@ mod tests {
             b.iter().map(|x| format!("{x:02x}")).collect()
         }
         let account_key = SigningKey::from_bytes(&[7u8; 32]);
-        let account_id = hx(&account_key.verifying_key().to_bytes()); // id IS the pubkey
+        let account_id = hx(&account_key.verifying_key().to_bytes());
         let device_id = "deadbeef";
         let msg = format!("aegis-register-v1\n{account_id}\n{device_id}");
 
-        // A signature by the account key (i.e. a holder of the root) is accepted.
         let ok = hx(&account_key.sign(msg.as_bytes()).to_bytes());
         assert!(verify_account_root(&account_id, device_id, &ok));
 
-        // An attacker who only knows the PUBLIC account id (but not the root) signs with
-        // their own key → rejected: no rogue registration.
         let attacker = SigningKey::from_bytes(&[9u8; 32]);
         let forged = hx(&attacker.sign(msg.as_bytes()).to_bytes());
         assert!(!verify_account_root(&account_id, device_id, &forged));
 
-        // A signature for a different device_id doesn't transfer.
         assert!(!verify_account_root(&account_id, "other", &ok));
     }
 
@@ -3201,8 +2533,6 @@ mod tests {
                 registered_ms: 0,
             },
         );
-        // Also exercise a record through the disk path (devices alone wouldn't catch a
-        // broken SnapRecord (de)serialization).
         store.records.insert(
             ("acct".into(), "bm".into(), "u1".into()),
             WireRecord {
@@ -3259,8 +2589,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── tombstone compaction (deleted records are dropped from the on-disk JSON) ────────────
-
     fn tomb(uuid: &str, wall: i64) -> WireRecord {
         WireRecord {
             ord: None,
@@ -3292,38 +2620,10 @@ mod tests {
         assert_eq!(snap.records.len(), TOMBSTONE_RETENTION_PER_NS);
     }
 
-    // ── Live-store pruning ────────────────────────────────────────────────────
-    //
-    // `from_store_compacting` has always dropped over-retention tombstones, but only from the
-    // on-disk JSON. The in-memory `Store.records` kept every tombstone forever, so a long-lived
-    // server grew without bound AND re-compacted the same ever-growing set on every single
-    // write. `prune_tombstones` fixes the actual leak. These tests drive the LIVE store, which
-    // the pre-existing compaction tests above never did.
-
-    /// A tombstone is only evicted once it is BOTH outside the newest-N window AND older than
-    /// `TOMBSTONE_MIN_AGE_MS` — i.e. retention per namespace is
-    /// `max(TOMBSTONE_RETENTION_PER_NS, everything newer than the age floor)`.
-    ///
-    /// Without the age half, a single bulk delete destroys most of its own tombstones while
-    /// they are seconds old. "Clear all history" or the vault bulk delete push hundreds or
-    /// thousands of tombstones in one request, and a pure COUNT keeps the newest 500 and drops
-    /// the rest on the spot. A device that was offline when the delete happened has not seen
-    /// ANY of them, so it re-pushes its stale copies and the rows the user just deleted come
-    /// back — which is precisely the failure tombstones exist to prevent, and the retention doc
-    /// above ("dropping every tombstone would let a long-offline device resurrect deleted
-    /// records") already claims cannot happen.
-    ///
-    /// The cost is deliberate and is a size/behaviour trade, not a bug: a namespace can now
-    /// retain more than `TOMBSTONE_RETENTION_PER_NS` tombstones for as long as they are younger
-    /// than the floor. A 90-day floor against the client's own 30-day tombstone GC means any
-    /// device that has been offline longer than 30 days has no use for the survivors anyway, so
-    /// the window that is doing real work is the client's, not the server's.
     #[test]
     fn a_bulk_delete_inside_the_age_floor_keeps_every_tombstone() {
         let mut store = Store::default();
         let total = TOMBSTONE_RETENTION_PER_NS + 100;
-        // A minute ago: unambiguously inside any sane floor, and far enough from the boundary
-        // that the test cannot be decided by the wall clock ticking during the run.
         let fresh = now_ms() - 60_000;
         for i in 0..total {
             store.records.insert(
@@ -3341,9 +2641,6 @@ mod tests {
         assert_eq!(store.records.len(), total);
     }
 
-    /// The companion guard, so "the age floor keeps everything" cannot pass this suite: a
-    /// tombstone past BOTH bounds is still reaped. The count window alone is not sufficient
-    /// here — the survivors are chosen newest-first, so the `i`-th oldest must be among them.
     #[test]
     fn tombstones_past_both_bounds_are_still_reaped() {
         let mut store = Store::default();
@@ -3362,7 +2659,6 @@ mod tests {
              reaped, or the store leaks again"
         );
         assert_eq!(store.records.len(), TOMBSTONE_RETENTION_PER_NS);
-        // The survivors are the NEWEST 500, so `t500` (the oldest) is the first casualty.
         assert!(!store.records.contains_key(&(
             "a".to_string(),
             "ns".to_string(),
@@ -3393,10 +2689,8 @@ mod tests {
 
         let dropped = prune_tombstones(&mut store);
 
-        // The whole point: memory is actually released, not just the file.
         assert_eq!(dropped, 25);
         assert_eq!(store.records.len(), TOMBSTONE_RETENTION_PER_NS);
-        // The 25 OLDEST (lowest wall_ms) are the doomed ones; the newest survive.
         assert!(!store
             .records
             .contains_key(&("a".into(), "ns".into(), "t0".into())));
@@ -3414,7 +2708,6 @@ mod tests {
                 tomb(&format!("t{i}"), i as i64),
             );
         }
-        // A live record sharing the namespace must be untouched by a tombstone prune.
         store
             .records
             .insert(("a".into(), "ns".into(), "live1".into()), live("live1", 1));
@@ -3429,13 +2722,10 @@ mod tests {
             .records
             .contains_key(&("a".into(), "ns".into(), "live1".into())));
 
-        // Running it again must not drop anything more (it must not be off-by-one hungry).
         assert_eq!(prune_tombstones(&mut store), 0);
         assert_eq!(store.records.len(), TOMBSTONE_RETENTION_PER_NS + 1);
     }
 
-    /// Retention is per `(account, namespace)`. A namespace that churns hard must not evict
-    /// another namespace's tombstones, and must not evict another ACCOUNT's.
     #[test]
     fn pruning_is_scoped_per_account_and_namespace() {
         let mut store = Store::default();
@@ -3446,7 +2736,6 @@ mod tests {
                 tomb(&format!("t{i}"), i as i64),
             );
         }
-        // A quiet namespace, and a second account's chatty namespace, both well under the window.
         for i in 0..10 {
             store.records.insert(
                 ("a".into(), "quiet".into(), format!("q{i}")),
@@ -3491,7 +2780,6 @@ mod tests {
         }
         let snap = Snapshot::from_store_compacting(&store);
         assert_eq!(snap.records.len(), TOMBSTONE_RETENTION_PER_NS);
-        // The 25 OLDEST (lowest wall_ms) are gone; the newest survive.
         assert!(!snap.records.iter().any(|r| r.record.uuid == "t0"));
         assert!(snap
             .records
@@ -3522,14 +2810,12 @@ mod tests {
     #[test]
     fn compaction_is_per_namespace_so_one_ns_cannot_evict_anothers_tombstones() {
         let mut store = Store::default();
-        // A single namespace well over the window...
         for i in 0..(TOMBSTONE_RETENTION_PER_NS + 40) {
             store.records.insert(
                 ("a".into(), "noisy".into(), format!("n{i}")),
                 tomb(&format!("n{i}"), i as i64),
             );
         }
-        // ...must not cost a quiet namespace any of its tombstones.
         for i in 0..10 {
             store.records.insert(
                 ("a".into(), "quiet".into(), format!("q{i}")),
@@ -3558,8 +2844,6 @@ mod tests {
             "compaction must only shrink the file"
         );
     }
-
-    // ── id / counter canonicalization (no two different items share an id or counter) ─────────
 
     fn body_rec(uuid: &str, wall: i64, counter: u64, ct: &str) -> WireRecord {
         WireRecord {
@@ -3620,33 +2904,18 @@ mod tests {
         assert_ne!(out[0].0, "taken");
     }
 
-    // ── the work a caller can force in `unique_uuid` ──────────────────────────────────────────
-
-    /// Reads and resets this thread's `CONTENT_PASSES` instrument.
     fn take_content_passes() -> usize {
         CONTENT_PASSES.with(|c| c.replace(0))
     }
 
-    /// How many probes an attacker who has pre-stored N of a record's digests costs the server.
-    ///
-    /// Each pre-stored id is one CHEAP record on the attacker's side (a client `uuid` is stored
-    /// verbatim, so an attacker may store any string it likes), and each one used to cost the
-    /// server a full pass over the victim's ciphertext — up to `MAX_CT_LEN` bytes, up to
-    /// `MAX_RECORDS_PER_REQUEST` records, all inside the synchronous `db` lock where the request
-    /// timeout cannot fire. The victim records carry `ct` of their own; here `"victim"` stands in
-    /// for that, since the instrument counts passes, not bytes.
     const PRECOMPUTED_IDS: u32 = 64;
 
     #[test]
     fn precomputed_digest_collisions_cost_one_pass_over_the_content_not_one_per_taken_id() {
         let victim = body_rec("", 10, 0, "victim");
-        // Exactly the ids the old salt walk would have walked through: the digest of salt 0, of
-        // salt 1, ... A client can hold all of these, because it may store `uuid` verbatim.
         let taken: HashSet<String> = (0..PRECOMPUTED_IDS)
             .map(|salt| content_digest(&["ns", &victim.nonce, &victim.ct, &salt.to_string()]))
             .collect();
-        // The ids a peer can actually hold: `post_records` stores a client `uuid` verbatim, so any
-        // string at all is reachable — these included.
         assert_eq!(
             taken.len(),
             PRECOMPUTED_IDS as usize,
@@ -3667,8 +2936,6 @@ mod tests {
         );
     }
 
-    /// The uncontested case must be unchanged, so an id an earlier build derived is still the same
-    /// id — a store written by the old walk does not re-key itself under the new code.
     #[test]
     fn an_uncontested_synthesized_id_is_the_same_id_the_salt_walk_produced() {
         let rec = body_rec("", 10, 0, "alpha");
@@ -3678,8 +2945,6 @@ mod tests {
         );
     }
 
-    /// The entropy path has to stay both live and terminating: 256 records with IDENTICAL content
-    /// (the only case that reaches it) must each get their own id, and none may wedge the loop.
     #[test]
     fn identical_content_still_yields_one_id_per_record() {
         let rec = body_rec("", 10, 0, "same");
@@ -3697,16 +2962,9 @@ mod tests {
         assert_eq!(ids.len(), 256);
     }
 
-    /// The tie-break must make ordering total WITHOUT touching the AEAD-bound `hlc`.
-    ///
-    /// This is the regression guard for the record-brick bug: `canonicalize_body` used to write
-    /// the bumped counter back into `hlc` without re-sealing `ct`, so the record could never be
-    /// opened again by any client and could never be rewritten either (its retry lost the per-uuid
-    /// LWW gate). The bump now lands in `ord`, which is in no AAD.
     #[test]
     fn identical_hlc_on_different_ids_is_broken_so_lww_is_total() {
         let empty = Store::default();
-        // Three DIFFERENT items that (wrongly) all carry counter 0 at the same wall time.
         let recs = vec![
             body_rec("a", 500, 0, "one"),
             body_rec("b", 500, 0, "two"),
@@ -3714,11 +2972,9 @@ mod tests {
         ];
         let out = canonicalize_body(recs, "ns", "acct", &empty);
         assert_eq!(out.len(), 3);
-        // Ordering is total: no two records end up on the same effective stamp.
         let counters: HashSet<u64> = out.iter().map(|(_, r)| ord_key(r).1).collect();
         assert_eq!(counters.len(), 3, "counters collided: {counters:?}");
         for (_, r) in &out {
-            // `hlc` is what the client sealed `ct` against. It must come back byte-identical.
             assert_eq!(
                 hlc_key(&r.hlc),
                 (500, 0, "n"),
@@ -3749,20 +3005,6 @@ mod tests {
         );
     }
 
-    /// The tie-break must be a FUNCTION of the body, not of hash iteration order.
-    ///
-    /// `canonicalize_body` collects the batch into a `HashMap<String, WireRecord>` and then
-    /// iterates it to hand out reserved `ord` counters. `HashMap` iteration order is seeded per
-    /// instance from `RandomState`, so it differs between calls AND between server processes.
-    /// The first record to arrive in that order keeps the client's original counter and the rest
-    /// are bumped to +1, +2, … — so the SAME body produced DIFFERENT `ord` values on different
-    /// runs, and two servers replaying the same batch would hand clients different orderings for
-    /// identical content. The existing `identical_hlc_on_different_ids_…` test only asserts the
-    /// counters come out *distinct*, never *which record gets which*, which is why this went
-    /// unnoticed.
-    ///
-    /// 32 identical calls, all required to agree. Under hash-order-dependent assignment the chance
-    /// of 32 agreeing permutations is 1/6^31, i.e. this cannot pass by luck.
     #[test]
     fn the_tie_break_is_a_function_of_the_body_not_of_hash_order() {
         let empty = Store::default();
@@ -3773,7 +3015,6 @@ mod tests {
                 body_rec("c", 500, 0, "three"),
             ]
         };
-        // uuid -> the counter it was assigned, from the first call.
         let first: HashMap<String, u64> = canonicalize_body(build(), "ns", "acct", &empty)
             .into_iter()
             .map(|(u, r)| (u, ord_key(&r).1))
@@ -3789,9 +3030,6 @@ mod tests {
                  tie-break is following hash iteration order"
             );
         }
-        // And the assignment is pinned, not merely self-consistent: the lexically smallest uuid
-        // keeps the client's own counter and the rest ascend from there. That is the only
-        // ordering every device can recompute from replicated fields alone.
         assert_eq!(
             first.get("a").copied(),
             Some(0),
@@ -3801,11 +3039,6 @@ mod tests {
         assert_eq!(first.get("c").copied(), Some(2));
     }
 
-    /// `MAX_HLC_TIE_BREAKS` capped the upward walk, so a cluster larger than the cap exhausted
-    /// the loop and left the remaining records sitting on the client's original counter — which
-    /// is already claimed. Ordering was non-total again for exactly the hostile batch the walk
-    /// exists to defend against. A body may carry up to `MAX_RECORDS_PER_REQUEST` (1000)
-    /// records, so the cap was reachable.
     #[test]
     fn a_cluster_larger_than_the_old_bump_cap_still_gets_a_total_order() {
         let empty = Store::default();
@@ -3823,7 +3056,6 @@ mod tests {
              the rest colliding on the client's original counter",
             counters.len()
         );
-        // `hlc` still untouched, for every one of them.
         for (_, r) in &out {
             assert_eq!(
                 hlc_key(&r.hlc),
@@ -3833,9 +3065,6 @@ mod tests {
         }
     }
 
-    /// The bump must key off the record's OWN previous version being on the same tuple, not off
-    /// that version merely existing. An ordinary update would otherwise be mistaken for a clash
-    /// and get a reserved counter on every single write.
     #[test]
     fn updating_a_record_is_not_mistaken_for_a_cross_uuid_tie() {
         let mut store = Store::default();
@@ -3843,7 +3072,6 @@ mod tests {
             ("acct".into(), "ns".into(), "a".into()),
             body_rec("a", 700, 4, "old"),
         );
-        // `a` is re-pushed at a strictly newer wall time — no tie with anything.
         let out = canonicalize_body(vec![body_rec("a", 800, 0, "new")], "ns", "acct", &store);
         assert!(
             out[0].1.ord.is_none(),
@@ -3865,7 +3093,6 @@ mod tests {
 
     #[test]
     fn canonicalized_records_round_trip_through_post_and_get() {
-        // End-to-end: the repaired uuid is what gets stored AND returned to a client.
         let mut store = Store::default();
         let recs = vec![body_rec("", 10, 0, "alpha"), body_rec("", 20, 0, "beta")];
         let out = canonicalize_body(recs, "ns", "acct", &store);
@@ -3876,50 +3103,16 @@ mod tests {
         assert_eq!(store.records.len(), 2);
         let ids: HashSet<&String> = store.records.keys().map(|(_, _, u)| u).collect();
         assert_eq!(ids.len(), 2, "two different items must not share an id");
-        // Reloading from the snapshot must not resurrect a collision.
         let snap = Snapshot::from_store_compacting(&store);
         let reloaded = snap.into_store();
         assert_eq!(reloaded.records.len(), 2);
     }
 
-    // ── auth token lifetime bounds ────────────────────────────────────────────────────────────
-
     #[test]
     fn max_ttl_matches_the_clients_default_so_honest_tokens_pass() {
-        // src-tauri/src/sync_auth.rs DEFAULT_TTL_MS. If a client ever mints a longer token this
-        // test is the tripwire that tells us to raise MAX_TTL_MS rather than silently 401.
         assert_eq!(MAX_TTL_MS, 300_000);
     }
 
-    /// A persist must hold the WRITER lock before it takes its snapshot, not after.
-    ///
-    /// The two locks are acquired in the wrong order today: the snapshot is taken under `db` and
-    /// the `db` lock is RELEASED, and only then is the write done under the separate `writer` lock.
-    /// Two concurrent persists can therefore interleave like this:
-    ///
-    /// ```text
-    /// A: snapshot SA ──release db────────────────── write SA ──┐
-    /// B:               apply SB ──snapshot SB ──write SB ──┐   │
-    ///                                                    └───┴── disk = SA; SB is GONE
-    /// ```
-    ///
-    /// and because the on-disk file is the only thing that survives a restart, a mutation that
-    /// happens to be the last one before the process stops is lost PERMANENTLY. The old doc
-    /// comment claimed "the next persist re-writes current state" — true only if another mutation
-    /// ever arrives, which is exactly what a quiet server does not do.
-    ///
-    /// The fix is to take `writer` first, which does **not** hold `db` across the fsync: `db` is
-    /// still released before the write, so reads and other mutations are never blocked by disk
-    /// I/O. What it buys is that every snapshot and every write are ordered against every other
-    /// persist, so the last write always contains at least everything an earlier snapshot did.
-    ///
-    /// Testing the interleaving directly is impossible here: `std::sync::Mutex` is not
-    /// FIFO-guaranteed, so a test cannot choose which of two threads wins `writer` and the
-    /// outcome is a coin flip. This test therefore pins the LOCK ORDER the fix makes
-    /// deterministic — hold `db` so the persist cannot get its snapshot, then assert it is
-    /// ALREADY holding `writer`. Unfixed it is queued on `db` holding nothing, so the probe
-    /// below acquires `writer` at once; fixed it took `writer` on the way in and is now stuck
-    /// behind `db`, so the probe blocks.
     #[test]
     fn persist_holds_the_writer_lock_before_it_snapshots() {
         let dir = std::env::temp_dir().join(format!("aegis-sync-order-{}", std::process::id()));
@@ -3929,7 +3122,6 @@ mod tests {
         let db = state.db.lock().unwrap();
         let s = state.clone();
         let worker = std::thread::spawn(move || s.persist_blocking());
-        // Give it time to reach whichever lock it wants first.
         std::thread::sleep(std::time::Duration::from_millis(150));
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3993,23 +3185,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A push that reaps tombstones but applies NO new record must not leave a reap that a
-    /// restart can undo — i.e. the tombstones a reap drops must never have reached the file in
-    /// the first place.
-    ///
-    /// This is the assertion behind the audit's 3(4) finding, which claimed the push path's
-    /// first `prune_tombstones` throws its count away (so `changed` stays false and no persist
-    /// runs) and that "a restart re-loads the tombstones from the snapshot".
-    ///
-    /// It cannot, because EVERY write to the snapshot goes through `from_store_compacting`,
-    /// which evaluates the identical `tombstones_past_retention` predicate. A tombstone a reap
-    /// would drop is therefore already absent from the file: the in-memory store is a superset of
-    /// the file by construction, and a reap only moves memory toward the file, never away from
-    /// it. Skipping the persist changes nothing observable, which the byte comparison below pins.
-    ///
-    /// This is the audit finding I did NOT "fix". The one-line change would be harmless but would
-    /// also buy nothing, and a test that can only pass because both paths agree stops meaning
-    /// anything — so the finding is reported instead of patched.
     #[tokio::test]
     async fn a_reap_cannot_be_undone_by_a_restart_because_it_never_reached_the_file() {
         let dir = std::env::temp_dir().join(format!("aegis-sync-reap-{}", std::process::id()));
@@ -4048,8 +3223,6 @@ mod tests {
              — which is the whole reason 3(4) is not a defect"
         );
 
-        // A push that changes nothing: an empty body, so no record can be applied and `changed`
-        // can only ever become true via the prunes.
         let pushed = post_records(
             State(state.clone()),
             signed(&key, &account, "reap-nonce", now_ms() + 300_000),
@@ -4061,20 +3234,17 @@ mod tests {
         .await;
         assert!(pushed.is_ok(), "an empty push must be accepted: {pushed:?}");
 
-        // The in-memory store HAS been reaped…
         assert_eq!(
             state.db.lock().unwrap().records.len(),
             TOMBSTONE_RETENTION_PER_NS,
             "the push's prune must have dropped the surplus from memory"
         );
-        // …and the file is byte-identical, so the missing persist cost nothing observable.
         assert_eq!(
             std::fs::read(&path).unwrap(),
             before,
             "not persisting after a reap must not change the file: every write already compacts \
              with the same predicate, so the reaped tombstones were never in it"
         );
-        // And a restart genuinely has nothing to resurrect.
         let mut reloaded = load_store(&path).unwrap();
         assert_eq!(
             prune_tombstones(&mut reloaded),
@@ -4085,19 +3255,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The read path's reap is scoped to the namespace the request actually serves, so a pull is
-    /// O(the namespace it asked for) rather than O(the entire store — across every account.
-    ///
-    /// `prune_tombstones` walks all of `store.records`, and it used to run on the READ path too,
-    /// so every pull of any namespace re-examined every record on the server under the single
-    /// global `db` mutex. That is the audit finding this test witnesses. The observable
-    /// consequence of scoping is what is asserted here: pulling `zz` must leave `bm`'s tombstones
-    /// exactly where they were, because a reap is only *needed* for what this response can ship.
-    ///
-    /// Nothing is lost by scoping. The WRITE path still reaps every namespace on every push
-    /// (pinned by [`a_push_still_reaps_every_namespace`]), so the only tombstones that can ever
-    /// outlive a reap are ones created since the last push, and the next push — to any namespace —
-    /// collects them.
     #[tokio::test]
     async fn a_read_reaps_only_the_namespace_it_serves() {
         let (state, key, account) = registered(31);
@@ -4105,7 +3262,6 @@ mod tests {
         {
             let mut g = state.db.lock().unwrap_or_else(|e| e.into_inner());
             for i in 0..seeded {
-                // Ancient wall_ms: past the count window AND the age floor.
                 let t = tomb(&format!("bm{i}"), i as i64);
                 g.records
                     .insert((account.clone(), "bm".into(), t.uuid.clone()), t);
@@ -4122,7 +3278,6 @@ mod tests {
                 },
             );
         }
-        // Pull a DIFFERENT namespace. This is the request that must not pay for `bm`.
         let served = get_records(
             State(state.clone()),
             signed(&key, &account, "read-other-ns", now_ms() + 300_000),
@@ -4156,9 +3311,6 @@ mod tests {
         );
     }
 
-    /// The other half of the scoping contract, and the guard against an over-broad "fix" that
-    /// simply stops reaping on reads. Pulling the namespace itself must still reap it, or
-    /// tombstones past the window would be served forever.
     #[tokio::test]
     async fn a_read_still_reaps_the_namespace_it_serves() {
         let (state, key, account) = registered(32);
@@ -4201,9 +3353,6 @@ mod tests {
         );
     }
 
-    /// The write path must keep reaping EVERY namespace, which is what makes the read-path
-    /// scoping above safe rather than a leak. A push to one namespace collects the tombstones
-    /// another namespace left behind, so nothing can accumulate between pushes.
     #[tokio::test]
     async fn a_push_still_reaps_every_namespace() {
         let (state, key, account) = registered(33);
@@ -4216,8 +3365,6 @@ mod tests {
                     .insert((account.clone(), "bm".into(), t.uuid.clone()), t);
             }
         }
-        // Push an unrelated namespace. Nothing in `bm` is touched by the merge, so the only
-        // thing that can drop its tombstones is the write path's own global reap.
         let ok = post_records(
             State(state.clone()),
             signed(&key, &account, "push-other-ns", now_ms() + 300_000),
@@ -4295,8 +3442,6 @@ mod tests {
         );
     }
 
-    /// M11: the concurrency bound is real, and it is released — a refused request must not
-    /// permanently consume a permit, or the server would wedge itself after N requests.
     #[tokio::test]
     async fn admit_refuses_once_every_permit_is_held_and_recovers_when_one_is_released() {
         let inflight = Arc::new(Semaphore::new(3));
@@ -4304,21 +3449,13 @@ mod tests {
             .map(|_| admit(&inflight).expect("permit available while under the cap"))
             .collect();
         assert_eq!(held.len(), 3);
-        // Cap reached: a new request is refused fast (503), not queued behind the others.
-        // Compare only the error side — `OwnedSemaphorePermit` has no `PartialEq`.
         let refused = |s: &Arc<Semaphore>| admit(s).err();
         assert_eq!(refused(&inflight), Some(StatusCode::SERVICE_UNAVAILABLE));
-        // Releasing one permit must make exactly one more request admissible again. This is the
-        // half a cap test usually omits, and it is the half that decides whether the server
-        // recovers at all.
         drop(held.remove(0));
         let _recovered = admit(&inflight).expect("a released permit is reusable");
         assert_eq!(refused(&inflight), Some(StatusCode::SERVICE_UNAVAILABLE));
     }
 
-    /// M11: the timeout must actually fire and yield the 504, not just be configured. Uses a
-    /// budget far below `REQUEST_TIMEOUT_SECS` so the test stays fast while exercising the same
-    /// `timeout(...).await` path the middleware uses.
     #[tokio::test]
     async fn a_request_that_outlives_its_budget_is_cancelled() {
         let budget = Duration::from_millis(30);
@@ -4328,8 +3465,6 @@ mod tests {
             outcome.is_err(),
             "the sleep must not have finished inside the budget"
         );
-        // `timeout` returns as soon as the budget elapses; it does not wait out the inner
-        // future, so the elapsed time must be near the budget, not 30s.
         assert!(
             now_ms() - started < 5_000,
             "timeout() should cancel at the budget, not wait for the inner future"

@@ -1,13 +1,3 @@
-// src/hooks/useOmnibox.test.ts
-//
-// Covers the hook's three jobs: the debounced history query, the MONOTONIC seq guard
-// that keeps a slow earlier response from overwriting a fast later one, and the
-// arrow-key cursor. The ranking itself is `lib/omnibox.ts`'s job and is unit-tested
-// there — these tests run the real ranker and assert only the hook's own behaviour.
-//
-// FAKE TIMERS THROUGHOUT. The debounce is 90 ms; with real timers a 120 ms wait is
-// marginal (measured: the second query had not fired at 120 ms and needed ~400 ms),
-// so every timing assertion here would be a flake waiting for a loaded CI runner.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { HistoryEntry } from '../../shared/types';
@@ -15,8 +5,6 @@ import type { HistoryEntry } from '../../shared/types';
 const historySearch = vi.fn();
 const historyList = vi.fn();
 
-// The popover surface reports a row the user pressed by name and index. The handlers are
-// captured so a test can deliver one the way the backend would.
 const pickHandlers: Array<(p: any) => void> = [];
 const onPicked = vi.fn((cb: (p: any) => void) => {
   pickHandlers.push(cb);
@@ -36,7 +24,6 @@ vi.mock('../lib/ipcClient', () => ({
   },
 }));
 
-/** Deliver `popover.picked` to every live subscriber, as the backend would. */
 function emitPick(p: unknown): void {
   act(() => {
     pickHandlers.forEach((cb) => cb(p));
@@ -67,7 +54,6 @@ const args = (over: Partial<UseOmniboxArgs> = {}): UseOmniboxArgs => ({
   ...over,
 });
 
-/** A promise plus its settle handles, for ordering two in-flight requests. */
 function deferred<T>() {
   let resolve!: (v: T) => void;
   let reject!: (e: unknown) => void;
@@ -75,13 +61,10 @@ function deferred<T>() {
     resolve = res;
     reject = rej;
   });
-  // Nothing in the hook ever awaits this handle directly, so a rejection the hook
-  // guards against would surface as an unhandled rejection and fail the FILE.
   promise.catch(() => {});
   return { promise, resolve, reject };
 }
 
-/** Advance past the debounce and let the resulting microtasks settle. */
 async function settle(ms = DEBOUNCE + 10) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -94,8 +77,6 @@ const titles = (result: { current: { suggestions: Array<{ title: string }> } }) 
   result.current.suggestions.map((s) => s.title);
 
 beforeEach(() => {
-  // mockReset, NOT clearAllMocks: clearAllMocks leaves the `mockReturnValueOnce` queue
-  // intact, so an unconsumed "once" value silently leaks into the NEXT test.
   historySearch.mockReset();
   historyList.mockReset();
   historySearch.mockResolvedValue([]);
@@ -171,9 +152,6 @@ describe('useOmnibox — history query', () => {
     expect(titles(result).slice(0, 2)).toEqual(['Newer', 'Older']);
   });
 
-  // A non-array reply means the IPC boundary handed back something that never
-  // deserialized (the raw `{}` of a failed invoke). The ranker indexes and sorts it,
-  // so an unguarded `setHistory(entries)` would throw inside the memo.
   it('tolerates a non-array IPC reply instead of feeding it to the ranker', async () => {
     historySearch.mockResolvedValue({} as never);
     const { result } = renderHook(() => useOmnibox(args({ query: 'example' })));
@@ -199,7 +177,6 @@ describe('useOmnibox — history query', () => {
 });
 
 describe('useOmnibox — the monotonic seq guard', () => {
-  /** Mount with `query`, let the debounce issue the first request, then swap the text. */
   async function mountTwoInFlight() {
     const slow = deferred<HistoryEntry[]>();
     const fast = deferred<HistoryEntry[]>();
@@ -209,9 +186,6 @@ describe('useOmnibox — the monotonic seq guard', () => {
     });
     await settle();
     expect(historySearch).toHaveBeenCalledTimes(1);
-    // The rerender and the clock advance MUST be separate act() blocks: doing both in
-    // one advances the clock before React has committed the rerender's effect, so the
-    // new debounce timer is armed after the advance has already passed it.
     await act(async () => {
       rendered.rerender({ query: 'exam' });
     });
@@ -220,15 +194,9 @@ describe('useOmnibox — the monotonic seq guard', () => {
     return { ...rendered, slow, fast };
   }
 
-  // Both fixtures must MATCH the 'exam' query or the ranker drops them and the
-  // assertion would pass for the wrong reason (an empty history looks identical to a
-  // dropped one). Distinct URLs, so both would appear if the guard did not work.
   const FRESH = entry({ id: 2, title: 'Exam Fresh', url: 'https://exam-fresh.test/' });
   const STALE = entry({ id: 1, title: 'Exam Stale', url: 'https://exam-stale.test/' });
 
-  // THE bug this guards: the user types "exa" (slow reply) then "exam" (fast reply).
-  // Without the guard, the stale "exa" reply lands last and the dropdown shows results
-  // for text the user has already moved on from.
   it('drops an EARLIER request that resolves after a LATER one', async () => {
     const { result, slow, fast } = await mountTwoInFlight();
     await act(async () => {
@@ -265,9 +233,6 @@ describe('useOmnibox — the monotonic seq guard', () => {
     expect(titles(result)).toContain('Exam Fresh');
   });
 
-  // Re-rendering with the SAME query must not cancel a request already in flight —
-  // otherwise a parent re-render mid-flight would silently discard the results. The
-  // cleanup's `if (mine === seq.current)` guard is what makes this safe.
   it('does not invalidate an in-flight request when the query is unchanged', async () => {
     const d = deferred<HistoryEntry[]>();
     historySearch.mockReset().mockReturnValue(d.promise);
@@ -294,33 +259,12 @@ describe('useOmnibox — the monotonic seq guard', () => {
   });
 
   it('discards an in-flight result that lands after the effect is torn down', async () => {
-    // This REPLACED a test that could not fail: it called `unmount()` and resolved the
-    // promise, with only a comment saying it "would warn/throw if the guard were absent"
-    // and NO assertion of any kind. It passed identically whether or not the hook guarded
-    // anything.
-    //
-    // Two things make a real assertion possible here. First, the observable is the
-    // sequence token's CONSEQUENCE — a result that lands after the effect stopped owning it
-    // must not reach state — rather than a post-unmount warning: React 18 REMOVED the
-    // "can't perform a state update on an unmounted component" warning entirely, so
-    // spying `console.error` would see nothing even against a hook with no guard at all.
-    // Second, `active: false` tears the effect down the same way `unmount` does (React runs
-    // the previous cleanup, which invalidates the token, before the new effect body
-    // early-returns) — and unlike unmount, it leaves the hook's state READABLE.
-    //
-    // This is the missing half of the two cases above it: `does not invalidate an
-    // in-flight request when the query is unchanged` proves a token survives a re-run that
-    // should NOT invalidate it, and `cancels the pending debounce when the input loses
-    // focus mid-type` proves no NEW request is issued. Neither shows what happens to a
-    // result already in flight when the owner is torn down.
     const d = deferred<HistoryEntry[]>();
     historySearch.mockReset().mockReturnValue(d.promise);
     const { result, rerender } = renderHook(({ active }) => useOmnibox(args({ active })), {
       initialProps: { active: true },
     });
     await settle();
-    // Precondition: the request really is in flight, so a later "not present" cannot be
-    // vacuously true because nothing was ever issued.
     expect(historySearch).toHaveBeenCalled();
     rerender({ active: false });
     await act(async () => {
@@ -337,7 +281,6 @@ describe('useOmnibox — open/closed', () => {
     expect(result.current.open).toBe(false);
   });
 
-  // Escape/blur closes the list but KEEPS the text, and the next keystroke re-opens it.
   it('stays closed while dismissed, even when focused with rows', async () => {
     historySearch.mockResolvedValue([entry()]);
     const { result, rerender } = renderHook(
@@ -361,7 +304,6 @@ describe('useOmnibox — open/closed', () => {
 });
 
 describe('useOmnibox — the arrow-key cursor', () => {
-  /** Mount focused on a query that yields several store rows plus the search row. */
   function mountWithRows() {
     historySearch.mockResolvedValue([
       entry({ id: 1, title: 'Example One', url: 'https://one.test/' }),
@@ -370,8 +312,6 @@ describe('useOmnibox — the arrow-key cursor', () => {
     return renderHook(() => useOmnibox(args({ query: 'example' })));
   }
 
-  /** A truly empty list needs an EMPTY query and no history (a non-empty query always
-   *  yields at least the "Search for …" row). */
   function mountWithNoRows() {
     return renderHook(() => useOmnibox(args({ query: '' })));
   }
@@ -394,7 +334,6 @@ describe('useOmnibox — the arrow-key cursor', () => {
     expect(result.current.activeIndex).toBe(result.current.suggestions.length - 1);
   });
 
-  // From "nothing" (-1), `n` presses land on n-1, so it takes n+1 to come back round.
   it('wraps past the end back to the first row', async () => {
     const { result } = mountWithRows();
     await settle();
@@ -446,7 +385,6 @@ describe('useOmnibox — the arrow-key cursor', () => {
     const last = result.current.suggestions.length - 1;
     act(() => result.current.setActiveIndex(last));
     expect(result.current.activeIndex).toBe(last);
-    // Narrow the query so the two-row list collapses to the single search row.
     await act(async () => {
       rerender({ query: 'examplezzz' });
       await vi.advanceTimersByTimeAsync(DEBOUNCE + 10);
@@ -466,8 +404,6 @@ describe('useOmnibox — the arrow-key cursor', () => {
     expect(result.current.activeIndex).toBeLessThanOrEqual(result.current.suggestions.length - 1);
   });
 
-  // A background history refresh returning the same NUMBER of rows must not throw away
-  // the user's arrow-key position — that is what the clamp is keyed on.
   it('preserves the cursor across a refresh that keeps the same row count', async () => {
     const { result } = mountWithRows();
     await settle();
@@ -496,7 +432,6 @@ describe('useOmnibox — picks reported by the popover surface', () => {
     ]);
   });
 
-  /** Mounted with rows loaded, so an index refers to a real suggestion. */
   async function mounted(over: Partial<UseOmniboxArgs> = {}) {
     const onPickSuggestion = vi.fn();
     const r = renderHook(() => useOmnibox(args({ onPickSuggestion, ...over })));
@@ -513,8 +448,6 @@ describe('useOmnibox — picks reported by the popover surface', () => {
     expect(rows.length).toBeGreaterThan(1);
     emitPick({ id: 'address-omnibox', index: 0 });
     expect(onPickSuggestion).toHaveBeenCalledTimes(1);
-    // Object identity, not a deep equal: the point is that the chrome picked from its own
-    // array, so a poisoned title on the surface cannot become the thing that is navigated to.
     expect(onPickSuggestion.mock.calls[0][0]).toBe(rows[0]);
   });
 
@@ -542,8 +475,6 @@ describe('useOmnibox — picks reported by the popover surface', () => {
     expect(onPickSuggestion).not.toHaveBeenCalled();
   });
 
-  // Hover is a real behaviour, not a nicety: without it, hovering a row on the surface and
-  // pressing Enter would open the keyboard-highlighted row instead of the one under the pointer.
   it('moves the keyboard cursor when the surface reports a hover', async () => {
     const { result } = await mounted();
     emitPick({ id: 'address-omnibox', action: 'hover', index: 1 });
@@ -605,8 +536,6 @@ describe('useOmnibox — picks reported by the popover surface', () => {
       vi.advanceTimersByTime(200);
     });
     await act(async () => {});
-    // The query CHANGES, so the rows genuinely change: a stale closure would hand back the
-    // first query's suggestion for an index that now means something else.
     historySearch.mockResolvedValue([
       entry({ id: 2, title: 'Second', url: 'https://second.test/' }),
     ]);
@@ -620,7 +549,6 @@ describe('useOmnibox — picks reported by the popover surface', () => {
 
     emitPick({ id: 'address-omnibox', index: 0 });
     expect(onPickSuggestion).toHaveBeenCalledTimes(1);
-    // Object identity against the CURRENT array — a stale ref would fail this exactly.
     expect(onPickSuggestion.mock.calls[0][0]).toBe(live[0]);
   });
 });

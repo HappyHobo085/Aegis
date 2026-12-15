@@ -1,4 +1,3 @@
-// src/components/AdblockShield.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -48,7 +47,6 @@ describe('AdblockShield', () => {
   it('hides the page-count badge entirely when the count is 0', () => {
     const { container } = render(<AdblockShield {...props({ page: 0 })} />);
     expect(container.querySelector('.adblock-shield__badge')).toBeNull();
-    // The accessible name is the bare label — no count suffix.
     const btn = screen.getByRole('button', { name: 'Ad blocking' });
     expect(btn).not.toHaveTextContent('0');
   });
@@ -105,12 +103,6 @@ describe('AdblockShield', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  // The WebRTC row used to report the page's POLICY and nothing about whether that
-  // policy actually applied. For a host on the per-site WebRTC exemption list no shim
-  // is injected and the native backstops are skipped, so the row showed
-  // "WebRTC IP protection: Public only" in GREEN for exactly the page a script can
-  // read the machine's real local IPs from. The badge is the one place the user looks
-  // to answer "am I protected here?", so it has to know about the exemption.
   describe('WebRTC row', () => {
     const protection = (over: Partial<ProtectionSummary> = {}): ProtectionSummary =>
       ({
@@ -125,10 +117,6 @@ describe('AdblockShield', () => {
         ...over,
       }) as ProtectionSummary;
 
-    // The row is `div.adblock-shield__protection-row` holding an icon span (which
-    // carries the `--good` class), a label span and a value span. So the VALUE is a
-    // SIBLING of the label, not the label's own text — reading `label.textContent`
-    // would only ever yield "WebRTC IP protection" and pass vacuously.
     const openWebrtcRow = async (
       p: ProtectionSummary,
     ): Promise<{ value: string; row: HTMLElement }> => {
@@ -145,14 +133,7 @@ describe('AdblockShield', () => {
       expect(value).toBe('Off here');
     });
 
-    // The anti-over-fix halves, each in its OWN `it`: `openWebrtcRow` calls `render`,
-    // so calling it twice in one test leaves two shields mounted and every
-    // `getByText` after the first becomes an ambiguous match. (This is the second
-    // time this session that mistake produced a failure I had to diagnose as my own
-    // rather than as a defect.)
     it('still reports the real policy for a host that is NOT exempt', async () => {
-      // The exemption must not swallow the policy display, or every page would read
-      // "Off here".
       const { value } = await openWebrtcRow(protection({ webrtcExempt: false }));
       expect(value).toBe('Public only');
     });
@@ -170,7 +151,6 @@ describe('AdblockShield', () => {
     });
 
     it('still marks a non-exempt protected host as good', async () => {
-      // The other anti-over-fix half: without it, a blanket removal of the tick passes.
       const { row } = await openWebrtcRow(protection({ webrtcExempt: false }));
       expect(row.querySelector('.adblock-shield__protection-icon--good')).not.toBeNull();
     });
@@ -221,11 +201,6 @@ describe('AdblockShield', () => {
   });
 
   it('reports blocking as OFF for a subdomain of an allowlisted host, not just the exact host', async () => {
-    // The core's allowlist scope is exact-OR-subdomain (`adblock::host_covered`), so
-    // `example.com` on the list exempts `www.example.com` from EVERY blocking tier. The
-    // toolbar button and the popover must therefore agree, in the same render. They used to
-    // disagree: the popover said "allowlisted here" while the button's title said "Ad
-    // blocking is active" and drew a filled shield over a page nothing was blocking on.
     const p = props({
       state: { ...baseState, allowlistedHosts: ['example.com'] },
       host: 'www.example.com',
@@ -237,15 +212,10 @@ describe('AdblockShield', () => {
     expect(btn.className).not.toContain('adblock-shield__button--active');
     await userEvent.click(btn);
     expect(within(screen.getByRole('dialog')).getByText(/allowlisted here/i)).toBeInTheDocument();
-    // The page count is the core's, untouched: this is a scope question, not a counter one.
     expect(btn).toHaveTextContent('12');
   });
 
   it('still reports blocking as active for hosts the entry only looks like it covers', () => {
-    // The controls around the fix. `example.com.evil.test` has the entry as a PREFIX and
-    // `notexample.com` has it as a raw suffix; neither is a subdomain of it, so both must
-    // still report blocking as active. Without these, widening the check to a suffix match
-    // (or a bare `endsWith`) would pass the test above while exempting real third parties.
     for (const host of ['example.com.evil.test', 'notexample.com']) {
       const { unmount } = render(
         <AdblockShield
@@ -275,13 +245,6 @@ describe('AdblockShield', () => {
   });
 
   it('refuses to un-allow a subdomain whose PARENT entry is what allows it, and says why', async () => {
-    // The core WRITES the allowlist by EXACT equality — `adblock::dispatch`'s toggleAllowlist
-    // arm asks `load_allowlist_hosts(app).iter().any(|h| h == &host)` — while this popover
-    // READS it with subdomain scope. So un-checking here used to send `www.example.com`, the
-    // core saw "not listed" and ADDED it, the store ended up holding both entries,
-    // `hostCovered` stayed true, and the checkbox snapped straight back on. `allowlist` is
-    // SYNCABLE, so the redundant entry spread to every paired device as well. Un-checking
-    // genuinely cannot work from here, so the control says so rather than pretending.
     const p = props({
       state: { ...baseState, allowlistedHosts: ['example.com'] },
       host: 'www.example.com',
@@ -290,14 +253,11 @@ describe('AdblockShield', () => {
     await userEvent.click(screen.getByRole('button', { name: /ad blocking/i }));
     const dialog = within(screen.getByRole('dialog'));
     const checkbox = screen.getByRole('checkbox', { name: /allow ads on www\.example\.com/i });
-    // It reads as ON, because it IS on — the parent entry is what is doing it.
     expect(checkbox).toBeChecked();
     expect(checkbox).toBeDisabled();
     expect(
       dialog.getByText(/because example\.com is in the allowlist\. Remove it to block/i),
     ).toBeInTheDocument();
-    // The STORE is what matters, not the DOM: no write happened, so there is no redundant
-    // entry left behind for the next sync pass to spread.
     expect(p.toggleAllowlist).not.toHaveBeenCalled();
     expect(p.state.allowlistedHosts).toEqual(['example.com']);
   });
@@ -319,8 +279,6 @@ describe('AdblockShield', () => {
   });
 
   it('still allows un-checking the exact entry when it is the only one covering the host', async () => {
-    // The control for the control: disabling every checked box would be a worse bug than the
-    // one being fixed. The exact host, listed exactly once, is the case removal CAN handle.
     const p = props({
       state: { ...baseState, allowlistedHosts: ['www.example.com'] },
       host: 'www.example.com',
@@ -337,10 +295,6 @@ describe('AdblockShield', () => {
   });
 
   it('refuses and names BOTH entries when the host and its parent are both listed', async () => {
-    // A store that already holds both — grown by a peer under the old behaviour, or restored
-    // from a backup. Removing the exact entry would leave the parent still covering the host,
-    // so un-checking still could not work; and naming only ONE entry would send the user to
-    // remove the wrong one and watch nothing change.
     const p = props({
       state: { ...baseState, allowlistedHosts: ['example.com', 'www.example.com'] },
       host: 'www.example.com',
@@ -380,19 +334,6 @@ describe('AdblockShield', () => {
   });
 });
 
-/**
- * The count this badge shows is NOT "requests we stopped", and on Linux it is
- * provably the opposite for the requests it does count.
- *
- * `linux_layout::block_counter_tx` is fed by a `resource-load-started` signal
- * that fires only for requests the CAPPED declarative content filter ALLOWED;
- * the thread then asks the full engine, and counts the ones it flags. So the
- * requests Linux counts got through the filter. The vast majority of real
- * blocks on Linux are filter-cancelled BEFORE that signal and are never counted
- * at all — the number is a LOWER BOUND, and on Windows/Android the same number
- * is a genuine "we stopped these". One string cannot be true for all three
- * without saying "caught" rather than "blocked".
- */
 describe('AdblockShield count honesty', () => {
   it('does not claim the page count is a number of blocked requests', () => {
     render(<AdblockShield {...props({ page: 12 })} />);
@@ -405,7 +346,6 @@ describe('AdblockShield count honesty', () => {
     render(<AdblockShield {...props({ page: 12 })} />);
     await userEvent.click(screen.getByRole('button', { name: /ad blocking/i }));
     const popover = within(screen.getByRole('dialog'));
-    // The per-page AND per-session lines both assert "blocked" today.
     expect(popover.getByText(/^ads caught here:/i)).toBeInTheDocument();
     expect(popover.getByText(/^ads caught this session:/i)).toBeInTheDocument();
     expect(popover.queryByText(/blocked here/i)).toBeNull();
@@ -448,7 +388,6 @@ describe('AdblockShield — picks reported by the popover surface', () => {
     emitPick({ id: 'adblock-shield', action: 'toggle-enabled' });
     emitPick({ id: 'adblock-shield', action: 'toggle-allowlist' });
     emitPick({ id: 'adblock-shield', action: 'reload' });
-    // The toggle is the chrome's own negation of its own state, not a level from the payload.
     expect(setEnabled).toHaveBeenCalledWith(!props().state.enabled);
     expect(toggleAllowlist).toHaveBeenCalledTimes(1);
     expect(onReload).toHaveBeenCalledTimes(1);
@@ -463,16 +402,10 @@ describe('AdblockShield — picks reported by the popover surface', () => {
   });
 
   it('sends the allowlist asymmetry as DATA, so the surface cannot re-derive it wrongly', () => {
-    // jsdom has NO LAYOUT, so every rect is 0x0 — which makes `usePopoverSurface` treat the
-    // popover as unmeasurable and send NOTHING at all. Without this stub the whole payload path
-    // is unexercised while the suite stays green.
     const rect = vi
       .spyOn(Element.prototype, 'getBoundingClientRect')
       .mockReturnValue({ x: 8, y: 40, width: 300, height: 380 } as DOMRect);
     try {
-      // `www.example.com` is covered by a PARENT entry, so unchecking cannot be expressed
-      // through the control at all. If the surface derived this itself it would offer a checkbox
-      // that silently adds a redundant (syncable) entry — the bug the rule exists to prevent.
       render(
         <AdblockShield
           {...props()}
@@ -481,9 +414,6 @@ describe('AdblockShield — picks reported by the popover surface', () => {
         />,
       );
       fireEvent.click(screen.getByRole('button', { name: /ad blocking/i }));
-      // Read the ENVELOPE's nested `payload`. This is exactly the shape mismatch that shipped in
-      // Phase 2 (`width`/`height` read off the envelope instead of off `rect`), so a test that
-      // reaches into the wrong level reads `undefined` and looks like a product failure.
       const envelope = vi
         .mocked(invoke)
         .mock.calls.map(

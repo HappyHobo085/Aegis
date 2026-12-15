@@ -13,29 +13,14 @@ import { hostCovered } from '../lib/url';
 export interface AdblockShieldProps {
   state: AdblockState;
   page: number;
-  /** The current page's hostname, or null when the URL has no parseable host. */
   host: string | null;
   setEnabled(enabled: boolean): void;
   toggleAllowlist(): void;
-  /** Notified when the popover opens/closes. The desktop compositor never needed this; the
-   *  mobile shell still uses it to lower its native content view — and on mobile there is no
-   *  surface, so the chrome's own copy is the visible popover. */
   onOpenChange?(open: boolean): void;
-  /** When provided, the popover shows a "Reload to apply" button next to the
-   *  "Applies on reload" copy. The coordinator (App) wires this to reload the
-   *  active tab so an ad-block change takes effect immediately. Omit to hide it. */
   onReload?(): void;
   protection?: ProtectionSummary;
 }
 
-/**
- * The protection rows, as a pure function of the summary.
- *
- * EXPORTED because the popover surface renders the same list from the same payload: it needs
- * the `LucideIcon` components, which cannot cross the IPC boundary, so the only way both
- * documents agree on these rows is to run this ONE function twice rather than to serialise
- * rows (which would need an icon-name table that can drift from the imports above).
- */
 export function protectionRows(protection: ProtectionSummary): Array<{
   key: string;
   label: string;
@@ -230,8 +215,6 @@ function Popover({
   );
 }
 
-/** The only actions the shield surface may report. Module-level so `usePopoverSurface` does
- *  not re-send on every render. */
 const SHIELD_ACTIONS: readonly string[] = ['toggle-enabled', 'toggle-allowlist', 'reload'];
 
 export function AdblockShield(props: AdblockShieldProps) {

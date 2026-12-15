@@ -1,4 +1,3 @@
-// src/components/DownloadsPanel.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -53,7 +52,6 @@ describe('DownloadsPanel', () => {
   it('lists each download by filename with its host', () => {
     render(<DownloadsPanel {...props({ downloads: [entry()] })} />);
     expect(screen.getByText('file.zip')).toBeInTheDocument();
-    // The host, not the full URL — the filename and size carry the detail.
     expect(screen.getByText('example.com')).toBeInTheDocument();
   });
 
@@ -79,7 +77,6 @@ describe('DownloadsPanel', () => {
     const many = Array.from({ length: 8 }, (_, i) => entry({ id: i + 1, filename: `f${i}.zip` }));
     render(<DownloadsPanel {...props({ downloads: many })} />);
     expect(screen.getByRole('button', { name: /show all 8 downloads/i })).toBeInTheDocument();
-    // Only the first five rows are rendered while folded.
     expect(screen.getByText('f4.zip')).toBeInTheDocument();
     expect(screen.queryByText('f5.zip')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /show all 8 downloads/i }));
@@ -132,7 +129,6 @@ describe('DownloadsPanel', () => {
     for (const [state, label] of cases) {
       const { unmount } = render(<DownloadsPanel {...props({ downloads: [entry({ state })] })} />);
       expect(screen.getByText(label)).toBeInTheDocument();
-      // Never the raw enum value.
       expect(screen.queryByText(state)).not.toBeInTheDocument();
       unmount();
     }
@@ -151,7 +147,6 @@ describe('DownloadsPanel', () => {
     expect(cancelled.container.querySelector('.downloads-panel__state--error')).toBeTruthy();
     cancelled.unmount();
 
-    // A completed download is NOT an error.
     const ok = render(
       <DownloadsPanel {...props({ downloads: [entry({ state: 'completed' })] })} />,
     );

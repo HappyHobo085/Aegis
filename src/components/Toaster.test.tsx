@@ -1,4 +1,3 @@
-// src/components/Toaster.test.tsx
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, act, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';

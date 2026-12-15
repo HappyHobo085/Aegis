@@ -47,13 +47,6 @@ describe('FingerprintTab', () => {
     expect(update).toHaveBeenCalledWith({ antiFingerprint: 'standard' });
   });
 
-  /**
-   * The farbling seed is generated per TAB SPAWN, not per session: the Rust side
-   * bakes a fresh seed into the document-start script for each newly created or
-   * reloaded tab. So changing the level mid-session leaves every already-open tab
-   * on its old seed — and the UI used to claim "regenerated each session", which
-   * tells the user a reload is unnecessary when a reload is exactly what is needed.
-   */
   it('states the per-spawn limit, not a per-session one', () => {
     renderFingerprintTab();
     expect(screen.getByText(/only (takes effect|applies) (on|in)/i)).toBeInTheDocument();
@@ -104,7 +97,6 @@ describe('FingerprintTab', () => {
     const btn = screen.getByRole('button', { name: /add host to fingerprint allowlist/i });
     await userEvent.type(input, 'already.com');
     await userEvent.click(btn);
-    // It's already on the allowlist — Add must be a no-op, NOT toggle it back off.
     expect(toggleFingerprintAllowlist).not.toHaveBeenCalled();
     expect(input).toHaveValue('');
   });
@@ -122,7 +114,6 @@ describe('FingerprintTab', () => {
       .querySelector('option[value="standard"]');
     expect(standardOption).toBeTruthy();
     expect(standardOption?.textContent ?? '').not.toMatch(/webgl/i);
-    // The Strict option is where WebGL belongs.
     const strictOption = screen
       .getByRole('combobox', { name: /anti-fingerprinting level/i })
       .querySelector('option[value="strict"]');
@@ -131,17 +122,10 @@ describe('FingerprintTab', () => {
 
   it('the explanatory copy attributes WebGL to Strict, not Standard, and drops dev jargon', () => {
     renderFingerprintTab();
-    // Plain-language reword: no raw "CSPRNG" / "farbling" / "per frame origin" jargon.
     expect(screen.queryByText(/CSPRNG/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/farbling/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/per frame origin/i)).not.toBeInTheDocument();
-    // Plain-language explanation present.
     expect(screen.getByText(/randomized noise/i)).toBeInTheDocument();
-    // The seed is per-SPAWN (per tab), not per session. This assertion was
-    // `getByText(/regenerated each session/i)`, which asserted the copy was TRUE when
-    // it was false: the seed is baked in when a tab is created, so a level change does
-    // not reach already-open tabs. It told the user no reload was needed when a reload
-    // is exactly what is needed. It is now the drift guard for the honest wording.
     expect(screen.getByText(/only takes effect in tabs/i)).toBeInTheDocument();
     expect(screen.queryByText(/regenerated each session/i)).toBeNull();
   });

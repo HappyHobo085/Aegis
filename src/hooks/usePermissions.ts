@@ -22,7 +22,6 @@ export function usePermissions(): {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch. `permissions.onPrompt` registers its backend
     const unsubscribe = aegis.permissions.onPrompt((p: PermissionPrompt) => {
       setQueue((q) => (q.some((x) => x.requestId === p.requestId) ? q : [...q, p]));
     });

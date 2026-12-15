@@ -1,4 +1,3 @@
-// src/lib/schemes.test.ts
 import { describe, it, expect } from 'vitest';
 import { isAllowedNavigationUrl } from './schemes';
 
@@ -46,20 +45,16 @@ describe('isAllowedNavigationUrl', () => {
   it('rejects invalid / unparsable input', () => {
     expect(isAllowedNavigationUrl('not a url')).toBe(false);
     expect(isAllowedNavigationUrl('')).toBe(false);
-    expect(isAllowedNavigationUrl('example.com')).toBe(false); // no scheme
+    expect(isAllowedNavigationUrl('example.com')).toBe(false);
   });
 
-  // Additional security-critical cases required by task spec
-
   it('handles scheme case-insensitivity (URL parsing lowercases)', () => {
-    // The URL constructor normalises the scheme to lowercase, so these must pass.
     expect(isAllowedNavigationUrl('HTTPS://example.com')).toBe(true);
     expect(isAllowedNavigationUrl('HTTP://example.com')).toBe(true);
     expect(isAllowedNavigationUrl('Https://example.com')).toBe(true);
   });
 
   it('rejects javascript: with odd casing (must not bypass the check)', () => {
-    // The URL constructor also lowercases these, so they must all be rejected.
     expect(isAllowedNavigationUrl('Javascript:alert(1)')).toBe(false);
     expect(isAllowedNavigationUrl('JAVASCRIPT:alert(1)')).toBe(false);
     expect(isAllowedNavigationUrl('jAvAsCrIpT:alert(1)')).toBe(false);

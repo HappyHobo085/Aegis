@@ -1,26 +1,9 @@
-//! The sync seed at rest (F2b).
-//!
-//! Per the product decision, the primary store is the OS keychain (desktop `keyring` /
-//! Android hardware Keystore), with a passphrase-wrapped file as the fallback when no
-//! keychain is available (headless/CI, or no secret-service daemon). The unwrapped
-//! `RootSecret` lives in memory only while sync is unlocked.
-//!
-//! Two persisted, NEVER-exported files: `sync-vault.json` (the passphrase-wrapped root, only
-//! when that backing is used) and `sync-device-salt.json` (the per-install salt that makes
-//! this device's signing key distinct — see crypto::device_signing_seed).
-//!
-//! NOTE: desktop uses the `keyring` crate; Android up-calls the Kotlin `AegisKeystore` over JNI
-//! (the JavaVM is captured in `JNI_OnLoad` — Tauri doesn't run ndk-glue, so `ndk_context` is
-//! never initialized — and the `AegisKeystore` class itself is handed over from
-//! `MainActivity.onCreate`, because `FindClass` can't see app classes from a native thread).
-//! Either path falls back to the passphrase-wrapped file, or in-memory-only
-//! if no passphrase is set, on any error.
 use crate::crypto::{hex, unhex, RootSecret};
 #[cfg(test)]
 use std::cell::RefCell;
-use tauri::{AppHandle, Runtime};
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use tauri::Manager;
+use tauri::{AppHandle, Runtime};
 use zeroize::Zeroize;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use zeroize::Zeroizing;
@@ -30,18 +13,10 @@ const KEYRING_SERVICE: &str = "com.aegis.browser";
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 const KEYRING_USER: &str = "sync-root";
 
-/// Managed-state override for the keyring entry's user field.
-///
-/// The production entry (`KEYRING_USER`) is a single, fixed, global slot, so anything that
-/// exercises `store_root`/`load_root` against it collides with every other such caller —
-/// and with the developer's real, live sync seed. `with_tmp_app` manages one of these with
-/// a unique user per test app so the suite never touches the real entry. Nothing in the
-/// shipped app manages it, so `keyring_user` always returns `KEYRING_USER` in production.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[derive(Clone, Debug)]
 pub struct KeyringSlot(pub String);
 
-/// The keyring `user` this app instance reads and writes.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn keyring_user<R: Runtime>(app: &AppHandle<R>) -> String {
     app.try_state::<KeyringSlot>()
@@ -49,13 +24,6 @@ fn keyring_user<R: Runtime>(app: &AppHandle<R>) -> String {
         .unwrap_or_else(|| KEYRING_USER.to_string())
 }
 
-/// Route this app instance at a private keyring entry (tests only). A no-op on platforms
-/// without an OS keychain so callers need no `cfg` of their own.
-///
-/// `#[cfg(test)]` because the only caller is `test_support`, which is itself `#![cfg(test)]` —
-/// without this gate the release lib build sees the function as dead code and
-/// `clippy -D warnings` fails the build. `KeyringSlot` itself stays unconditional because
-/// `keyring_user` reads it via `try_state` in every build.
 #[cfg(test)]
 pub fn manage_test_slot<R: Runtime>(app: &AppHandle<R>, id: usize) {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -64,7 +32,6 @@ pub fn manage_test_slot<R: Runtime>(app: &AppHandle<R>, id: usize) {
     let _ = (app, id);
 }
 
-/// Where the seed ended up (mirrors `SyncState.vaultBacking` in the UI).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VaultBacking {
     Keychain,
@@ -82,12 +49,6 @@ impl VaultBacking {
     }
 }
 
-/// Wrap the root with a passphrase: Argon2id(passphrase, random salt) → KEK, then
-/// XChaCha20-Poly1305-seal the root. Returns a JSON blob `{v, kdf, salt, nonce, ct}` (hex).
-///
-/// `kdf` records the Argon2id parameters (`crypto::KdfParams`). New blobs are always
-/// `KdfParams::V2` (64 MiB, t=3); a blob without `kdf` was written under V1 (the argon2
-/// defaults, 19 MiB, t=2) and is re-wrapped as V2 on its first successful unlock (D7).
 pub fn wrap_with_passphrase(root: &RootSecret, passphrase: &str) -> Result<String, String> {
     let mut salt = [0u8; 16];
     getrandom::getrandom(&mut salt).map_err(|e| e.to_string())?;
@@ -101,13 +62,11 @@ pub fn wrap_with_passphrase(root: &RootSecret, passphrase: &str) -> Result<Strin
     .map_err(|e| e.to_string())
 }
 
-/// The Argon2id parameters a wrapped blob was written under.
 fn blob_kdf(blob: &str) -> crate::crypto::KdfParams {
     let v: Option<serde_json::Value> = serde_json::from_str(blob).ok();
     crate::crypto::KdfParams::from_json(v.as_ref().and_then(|v| v.get("kdf")))
 }
 
-/// Reverse `wrap_with_passphrase`. A wrong passphrase fails authentication.
 pub fn unwrap_with_passphrase(blob: &str, passphrase: &str) -> Result<RootSecret, String> {
     let v: serde_json::Value = serde_json::from_str(blob).map_err(|e| e.to_string())?;
     let get = |k: &str| -> Result<Vec<u8>, String> {
@@ -145,18 +104,6 @@ fn salt_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
         .map(|d| d.join("sync-device-salt.json"))
 }
 
-/// 16 fresh random bytes for the per-install device salt.
-///
-/// The old code was `let _ = getrandom::getrandom(&mut salt);` on an all-zero array: an RNG
-/// failure was DISCARDED and the all-zero salt was persisted, and `crypto::device_signing_seed`
-/// then derived `HKDF(root, "device-sign:" + 16 zero bytes)` — an identity **every install of
-/// every account would share**, silently. That is exactly the property `removeDevice` exists
-/// to have: revoking one device would revoke all of them, or none.
-///
-/// So a failure must be an ERROR the caller can report, never a value. `getrandom` failing
-/// means the OS CSPRNG is unavailable, which is unrecoverable on every platform this ships
-/// to; there is no safe fallback that is not a constant. Retry once (a transient EAGAIN from
-/// `getrandom(2)` under early-boot entropy pressure is the realistic case), then say so.
 fn fresh_salt() -> Result<[u8; 16], String> {
     let mut salt = [0u8; 16];
     match rng_fill(&mut salt) {
@@ -172,7 +119,6 @@ fn fresh_salt() -> Result<[u8; 16], String> {
     }
 }
 
-/// The CSPRNG, unless a test has poisoned it (see [`set_rng_hook`]).
 #[cfg(test)]
 fn rng_fill(buf: &mut [u8]) -> Result<(), String> {
     RNG_HOOK.with(|h| match h.borrow_mut().as_mut() {
@@ -194,15 +140,12 @@ thread_local! {
     static RNG_HOOK: RefCell<Option<RngHook>> = RefCell::new(None);
 }
 
-/// Make the CSPRNG call fail (or succeed) as `f` decides, until the returned guard is dropped.
-/// Replaces any previous hook. Test-only.
 #[cfg(test)]
 pub fn set_rng_hook(f: impl FnMut(&mut [u8]) -> Result<(), String> + 'static) -> RngHookGuard {
     RNG_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     RngHookGuard
 }
 
-/// Clears the hook on drop — see [`set_rng_hook`].
 #[cfg(test)]
 pub struct RngHookGuard;
 
@@ -213,11 +156,6 @@ impl Drop for RngHookGuard {
     }
 }
 
-/// The per-install 16-byte salt (read-or-create) that makes this device's signing key
-/// distinct, so `removeDevice` can revoke exactly one install. Never exported.
-///
-/// `Err` when a NEW salt is needed and the OS random number generator is unavailable; the
-/// caller must refuse to enable sync rather than proceed (see [`fresh_salt`]).
 pub fn device_local_salt<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<u8>, String> {
     if let Some(p) = salt_path(app) {
         if let Some(salt) = crate::jsonstore::read_with_backup(&p)
@@ -261,16 +199,12 @@ mod android_keystore {
 
     static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 
-    /// The VM captured by `JNI_OnLoad`, for OTHER modules' Rust→Java up-calls (`data.rs`'s
-    /// Downloads publish). There is exactly one `JNI_OnLoad` per library, so it lives here.
     pub(crate) fn java_vm() -> Option<&'static JavaVM> {
         JAVA_VM.get()
     }
 
     static KEYSTORE_CLASS: OnceLock<GlobalRef> = OnceLock::new();
 
-    /// Called once by the Android runtime when the native library is loaded; stashes the VM
-    /// so Rust→Java up-calls (the hardware Keystore) can attach without ndk-glue.
     #[allow(unsafe_code)]
     #[no_mangle]
     pub extern "system" fn JNI_OnLoad(
@@ -283,10 +217,6 @@ mod android_keystore {
         jni::sys::JNI_VERSION_1_6
     }
 
-    /// `NativeSyncKeystore.provideClass(AegisKeystore.class)` → cache that Class globally.
-    /// Called from `MainActivity.onCreate` *before* `super.onCreate` (which is what runs
-    /// `Rust.create()` → our `setup()` → the boot sync restore), so the class is always in
-    /// place before any up-call. Safe to call more than once; the first one wins.
     #[allow(unsafe_code)]
     #[no_mangle]
     pub extern "system" fn Java_com_aegis_browser_NativeSyncKeystore_provideClass(
@@ -305,11 +235,6 @@ mod android_keystore {
         }
     }
 
-    /// Attach to the JVM and run `f` with a JNIEnv + the pinned `AegisKeystore` class. Returns
-    /// `None` (NEVER a crash) if the VM/class isn't available or the closure panics — callers
-    /// then fall back to the passphrase / in-memory path. The `catch_unwind` is essential: this
-    /// executes beneath the `extern "C"` `Rust_ipc` frame, where an escaping panic aborts the
-    /// process rather than unwinding.
     fn with_env<T>(f: impl FnOnce(&mut jni::JNIEnv, &GlobalRef) -> Option<T>) -> Option<T> {
         let vm = JAVA_VM.get()?;
         let class = KEYSTORE_CLASS.get().or_else(|| {
@@ -327,7 +252,6 @@ mod android_keystore {
         .flatten()
     }
 
-    /// Wrap the 32-byte root via `AegisKeystore.wrap([B)Ljava/lang/String;`. None on any error.
     pub fn wrap(root: &[u8; 32]) -> Option<String> {
         with_env(|env, class| {
             let arr = env.byte_array_from_slice(root).ok()?;
@@ -354,7 +278,6 @@ mod android_keystore {
         })
     }
 
-    /// Unwrap via `AegisKeystore.unwrap(Ljava/lang/String;)[B`. None on any error.
     pub fn unwrap(blob: &str) -> Option<Vec<u8>> {
         with_env(|env, class| {
             let jblob = env.new_string(blob).ok()?;
@@ -382,13 +305,6 @@ mod android_keystore {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-/// Store `bytes` in the OS keychain under `user`.
-///
-/// `bytes` is a [`Zeroizing`] so the caller's copy of the root secret is wiped on drop: the
-/// signature used to take a bare `Vec<u8>`, and the only zeroizing in here was applied to the
-/// hex copy this function makes — so the raw copy it was handed sat in freed heap until it was
-/// reused. Taking the already-wrapped type means a future caller cannot reintroduce that, and
-/// it also means there is no `.to_vec()` at the call site (which would have undone it anyway).
 fn keyring_set(user: &str, bytes: Zeroizing<Vec<u8>>) -> Result<(), String> {
     let mut encoded = hex(&bytes);
     let user = user.to_string();
@@ -417,15 +333,6 @@ fn keyring_get(user: &str) -> Option<Zeroizing<Vec<u8>>> {
     .flatten()
 }
 
-/// Turn a keychain blob (`Entry::get_secret`) back into the 32-byte root.
-///
-/// What we write is the root as hex through `set_password`, and each backend stores that
-/// string in its own encoding: UTF-8 on Secret Service and the macOS Keychain (64 bytes),
-/// UTF-16LE on Windows Credential Manager (128 bytes). A pre-hex build stored the raw root
-/// through `set_secret`, which is the 32 bytes themselves on every backend. The three
-/// lengths are distinct, so the form is decided by the length, never guessed at. Anything
-/// else (truncated, or a foreign entry) is rejected — a wrong root here would sync as the
-/// wrong account.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn decode_keyring_blob(blob: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let hex_text: Option<Zeroizing<String>> = match blob.len() {
@@ -462,23 +369,6 @@ fn keyring_clear(user: &str) {
     .join();
 }
 
-/// Is the OS secure store actually usable in THIS environment? (`test-only`)
-///
-/// The keychain tests and `sync::tests::restart_restores_an_enabled_sync_state` exercise
-/// the REAL Secret Service / Credential Manager / Keychain, so they need a running
-/// secure-storage daemon. A headless Linux CI runner has none — the
-/// `org.freedesktop.secrets` bus name is unowned and every call fails with
-/// `ServiceUnknown`. That is an environment gap, not a code defect, and the dependent
-/// tests are meaningless without a keychain to talk to.
-///
-/// Rust has no runtime "skip", so those tests return early instead. The skip is LOUD
-/// (`eprintln!`, visible in `cargo test` output) precisely because the alternative — a
-/// silent pass — would let the keychain regressions these tests exist to catch ship
-/// unnoticed. A local dev machine with a keyring daemon runs them for real.
-///
-/// Probes with a WRITE, not a read: an unowned/absent service fails on the first call
-/// either way, and a write is the only way to catch a keychain that accepts reads of
-/// nothing but rejects stores (the exact failure `store_root` fell through on).
 #[cfg(test)]
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub(crate) fn keyring_available() -> bool {
@@ -499,29 +389,22 @@ pub(crate) fn keyring_available() -> bool {
     }
 }
 
-/// `<path>.bak` — where `jsonstore::write_atomic` keeps the previous copy.
 fn backup_of(p: &std::path::Path) -> std::path::PathBuf {
     let mut b = p.as_os_str().to_owned();
     b.push(".bak");
     std::path::PathBuf::from(b)
 }
 
-/// Best-effort removal of one key file.
 fn remove_key_file(p: &std::path::Path) {
     let _ = std::fs::remove_file(p);
 }
 
-/// Remove a key file AND any `.bak` an older build's `write_atomic` left beside it — "forget the
-/// keys" has to forget every copy, not only the live one (audit 2.4). Returns the live file's
-/// removal result so existing `let _ =` call sites read the same.
 fn remove_key_file_and_backup<P: AsRef<std::path::Path>>(p: P) -> std::io::Result<()> {
     let p = p.as_ref();
     remove_key_file(&backup_of(p));
     std::fs::remove_file(p)
 }
 
-/// Persist the root: OS keychain first (desktop), else a passphrase-wrapped file if a
-/// passphrase is supplied, else not at all (in-memory only). Returns where it landed.
 pub fn store_root<R: Runtime>(
     app: &AppHandle<R>,
     root: &RootSecret,
@@ -575,8 +458,6 @@ fn store_passphrase_vault<R: Runtime>(
     crate::jsonstore::write_atomic_no_backup(&p, blob.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Load the root at boot: OS keychain (desktop), else the passphrase vault if a passphrase
-/// is supplied. `None` means sync stays locked until the user re-enters the phrase.
 pub fn load_root<R: Runtime>(app: &AppHandle<R>, passphrase: Option<&str>) -> Option<RootSecret> {
     #[cfg(target_os = "android")]
     {
@@ -612,9 +493,6 @@ pub fn load_root<R: Runtime>(app: &AppHandle<R>, passphrase: Option<&str>) -> Op
     None
 }
 
-/// Explicit user unlock for a passphrase-backed vault. This intentionally prefers the
-/// passphrase vault over the OS keychain because entering a passphrase means "unlock the
-/// saved vault", not "try any keychain entry first".
 pub fn unlock_with_passphrase<R: Runtime>(
     app: &AppHandle<R>,
     passphrase: &str,
@@ -638,7 +516,6 @@ pub fn unlock_with_passphrase<R: Runtime>(
     Ok(root)
 }
 
-/// Whether a persisted seed exists (keychain or vault file) — for the boot auto-unlock check.
 pub fn has_stored_root<R: Runtime>(app: &AppHandle<R>) -> bool {
     #[cfg(target_os = "android")]
     {
@@ -659,7 +536,6 @@ pub fn has_stored_root<R: Runtime>(app: &AppHandle<R>) -> bool {
     vault_path(app).map(|p| p.exists()).unwrap_or(false)
 }
 
-/// Forget the stored seed (disable + forget-keys).
 pub fn clear_root<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "android")]
     if let Some(p) = keystore_vault_path(app) {
@@ -676,10 +552,6 @@ pub fn clear_root<R: Runtime>(app: &AppHandle<R>) {
 mod tests {
     use super::*;
 
-    // ── D7: versioned Argon2 parameters for the passphrase-wrapped root ──
-
-    /// A legacy (pre-D7) blob: argon2 DEFAULT params and no `kdf` field — byte-for-byte what
-    /// `wrap_with_passphrase` produced before the version bump.
     fn legacy_blob(root: &RootSecret, passphrase: &str) -> String {
         let salt = [9u8; 16];
         let mut kek = [0u8; 32];
@@ -737,9 +609,6 @@ mod tests {
         });
     }
 
-    /// Audit 2.8(c): when the salt could not be SAVED, `device_local_salt` still returned a fresh
-    /// one — so every launch derived a different device identity (a new, unrevocable device on
-    /// the server each time). It must refuse instead, like an RNG failure already does.
     #[test]
     fn a_device_salt_that_cannot_be_saved_is_an_error_not_a_fresh_identity() {
         crate::test_support::with_tmp_app(|app| {
@@ -750,11 +619,6 @@ mod tests {
         });
     }
 
-    /// Audit 2.8(d): the StrongBox attempt caught ONLY `StrongBoxUnavailableException`, but some
-    /// devices fail StrongBox key generation with a `ProviderException` (or another
-    /// `RuntimeException`). That escaped `secretKey()` and `wrap` returned null, so the device fell
-    /// all the way to the passphrase/in-memory tier instead of the TEE. There is no Kotlin test
-    /// source set, so this is a source pin (see `test_support::kotlin_source`).
     #[test]
     fn a_failed_strongbox_attempt_falls_back_to_the_tee_whatever_it_throws() {
         let src = crate::test_support::kotlin_source("AegisKeystore.kt");
@@ -765,17 +629,12 @@ mod tests {
         );
     }
 
-    /// Audit 2.8(e): the keychain read returned the root as a plain `Vec<u8>`, so the bytes
-    /// outlived their use in freed memory. This only compiles if the type zeroizes on drop.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     #[test]
     fn the_keychain_read_is_zeroized_on_drop() {
         let _typed: fn(&str) -> Option<Zeroizing<Vec<u8>>> = keyring_get;
     }
 
-    /// Audit 2.4: key blobs were written with `write_atomic`, which keeps the PREVIOUS file at
-    /// `<name>.bak` — and `clear_root` ("forget the keys") removed only the live file. The
-    /// passphrase-wrapped root therefore survived "forget" on disk.
     #[test]
     fn forgetting_the_keys_leaves_no_copy_of_the_wrapped_root_behind() {
         crate::test_support::with_tmp_app(|app| {
@@ -814,13 +673,6 @@ mod tests {
     #[cfg(test)]
     use std::rc::Rc;
 
-    // The bug this pins: `let _ = getrandom::getrandom(&mut salt);` on an all-zero array
-    // discarded an RNG failure and returned the zeros, which were then PERSISTED. Every
-    // install of every account would derive the same device signing key from them — the
-    // per-install property `removeDevice` exists to have, gone silently.
-    //
-    // The observable is the salt: an all-zero one must never come out, and a device that
-    // cannot get a real one must REFUSE (see `sync::enable_with_root`) rather than proceed.
     #[test]
     fn an_unavailable_random_number_generator_never_yields_a_shared_salt() {
         let _hook = set_rng_hook(|_buf| Err("no entropy source available".into()));
@@ -834,8 +686,6 @@ mod tests {
 
     #[test]
     fn a_transient_random_failure_is_retried_rather_than_surfaced() {
-        // The realistic failure is early-boot entropy pressure (a single EAGAIN), so one
-        // retry is what keeps a transient blip from refusing an install outright.
         let attempts = std::rc::Rc::new(std::cell::Cell::new(0u32));
         let seen = Rc::clone(&attempts);
         let _hook = set_rng_hook(move |buf: &mut [u8]| {
@@ -859,9 +709,6 @@ mod tests {
         );
     }
 
-    /// The keychain tests below all share ONE keyring entry (the real KEYRING_USER), so
-    /// cargo's parallel test threads would clobber each other. They run in their own
-    /// keyring slots instead — the production helpers, with the entry `user` swapped.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     mod keyring_slots {
         use super::{hex, keyring_get, KEYRING_SERVICE};
@@ -879,12 +726,10 @@ mod tests {
             r
         }
 
-        /// Store RAW bytes (bypassing the hex encoding) to simulate a pre-fix entry.
         pub fn set_raw(user: &str, bytes: Vec<u8>) {
             entry(user).set_secret(&bytes).expect("raw keychain write");
         }
 
-        /// The PRODUCTION read path, so these tests prove what boot actually does.
         pub fn get(user: &str) -> Option<Vec<u8>> {
             keyring_get(user).map(|b| b.to_vec())
         }
@@ -894,11 +739,6 @@ mod tests {
         }
     }
 
-    /// THE REGRESSION: a real (non-UTF-8) root must survive the OS keychain round-trip.
-    /// `set_secret(&raw_bytes)` is rejected by gnome-keyring ("invalid UTF-8 sequences …
-    /// content_type declares text encoding"), so the seed never persisted and Settings →
-    /// Sync came back disabled after every restart. ASCII-only test roots could never
-    /// catch this — the value has to be one that is genuinely NOT valid UTF-8.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn keychain_round_trips_a_non_utf8_root() {
@@ -907,7 +747,6 @@ mod tests {
             return;
         }
         const U: &str = "test-roundtrip";
-        // 0x80 is a UTF-8 continuation byte — guaranteed invalid on its own.
         let root = RootSecret([0x80u8; 32]);
         assert!(
             std::str::from_utf8(&root.0).is_err(),
@@ -918,8 +757,6 @@ mod tests {
         k::clear(U);
     }
 
-    /// A second enable must OVERWRITE the first root, not leave the previous one behind —
-    /// otherwise a re-enabled account silently keeps syncing as the old identity.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn keychain_overwrites_a_previous_root() {
@@ -936,29 +773,21 @@ mod tests {
         k::clear(U);
     }
 
-    /// The blob decoder, on every backend's encoding, with NO keychain — so a host without a
-    /// secure-storage daemon (the Linux CI runner) still proves the Windows UTF-16 form. The
-    /// UTF-16 and raw cases are the regression: `get_password` read a Windows raw-byte entry
-    /// as UTF-16 text and rejected the root.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn keyring_blob_decodes_every_backend_encoding_by_length() {
         let root: Vec<u8> = (0u8..32).map(|i| i.wrapping_mul(37) ^ 0x80).collect();
         let hexed = hex(&root);
-        // Secret Service / Keychain: the hex as UTF-8.
         assert_eq!(
             decode_keyring_blob(hexed.as_bytes()).map(|b| b.to_vec()),
             Some(root.clone())
         );
-        // Credential Manager: the hex as UTF-16LE.
         let utf16: Vec<u8> = hexed.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(utf16.len(), 128);
         assert_eq!(
             decode_keyring_blob(&utf16).map(|b| b.to_vec()),
             Some(root.clone())
         );
-        // A pre-hex raw root — including one that is ALSO valid ASCII hex (16 bytes decoded),
-        // which must not be mistaken for the hex form.
         assert_eq!(
             decode_keyring_blob(&root).map(|b| b.to_vec()),
             Some(root.clone())
@@ -968,7 +797,6 @@ mod tests {
             decode_keyring_blob(&ascii).map(|b| b.to_vec()),
             Some(ascii.clone())
         );
-        // Anything else is refused, never guessed at.
         assert!(decode_keyring_blob(b"").is_none());
         assert!(decode_keyring_blob(&root[..31]).is_none());
         assert!(
@@ -985,8 +813,6 @@ mod tests {
         );
     }
 
-    /// A legacy entry stored as raw 32 bytes (pre-hex builds) must still load, so an
-    /// existing user's keychain is not orphaned by this change.
     #[test]
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn keychain_reads_a_legacy_raw_byte_entry() {
@@ -995,8 +821,6 @@ mod tests {
             return;
         }
         const U: &str = "test-legacy";
-        // 0x41 is valid ASCII AND valid hex, so it decodes as hex to 16 bytes — the
-        // length filter must reject that and fall back to the raw 32 bytes.
         let raw = vec![0x41u8; 32];
         k::set_raw(U, raw.clone());
         assert_eq!(k::get(U), Some(raw));
@@ -1020,7 +844,6 @@ mod tests {
 
     #[test]
     fn wrap_uses_a_fresh_salt_each_time() {
-        // Two wraps of the same root + passphrase differ (random salt + nonce).
         let root = RootSecret([1u8; 32]);
         let a = wrap_with_passphrase(&root, "pw").unwrap();
         let b = wrap_with_passphrase(&root, "pw").unwrap();
@@ -1029,8 +852,6 @@ mod tests {
 
     #[test]
     fn vault_backing_maps_to_the_ui_strings() {
-        // These exact strings back SyncState.vaultBacking in shared/types.ts
-        // ('keychain' | 'passphrase' | 'none'); a rename here desyncs the chrome.
         assert_eq!(VaultBacking::Keychain.as_str(), "keychain");
         assert_eq!(VaultBacking::Passphrase.as_str(), "passphrase");
         assert_eq!(VaultBacking::None.as_str(), "none");
@@ -1038,12 +859,9 @@ mod tests {
 
     #[test]
     fn passphrase_fallback_rejects_a_tampered_blob() {
-        // The fallback used whenever the keychain/keystore is unavailable must fail
-        // authentication on a corrupted ciphertext rather than returning garbage bytes.
         let root = RootSecret([7u8; 32]);
         let blob = wrap_with_passphrase(&root, "pw").unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&blob).unwrap();
-        // Flip a hex nibble in the ciphertext (still valid hex, wrong bytes).
         let ct = v["ct"].as_str().unwrap().to_string();
         let mut chars: Vec<char> = ct.chars().collect();
         chars[0] = if chars[0] == '0' { '1' } else { '0' };

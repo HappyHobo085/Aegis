@@ -1,9 +1,6 @@
 export interface ContentLayoutState {
-  /** Any full-window, content-hiding surface is open (settings, downloads, dialogs, ...). */
   fullOverlay: boolean;
-  /** The right-hand sidebar panel is open (insets, does not hide). */
   sidebar: boolean;
-  /** Current user-resized sidebar width, forwarded so the inset matches exactly. */
   sidebarWidth: number;
 }
 

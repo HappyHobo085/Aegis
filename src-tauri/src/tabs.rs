@@ -1,6 +1,3 @@
-//! Tauri integration for tabs: managed registry state + tabs.* dispatch. Applies
-//! the registry's (id,url) "spawn" / id "close" decisions to real child webviews,
-//! emits `tabs.state`, persists, and runs the idle-sweep thread (Task 13).
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -14,10 +11,6 @@ pub struct Tabs {
     pub start: Instant,
 }
 
-/// The inert URL a tab falls back to when its real target is refused. Deliberately NOT
-/// `create_private(None, …)`: that substitutes the user's *home page*, so refusing a
-/// `window.open('file:///…')` would have silently navigated them to their homepage
-/// because a page asked. `about:blank` is inert, and `nav::is_navigable` allows it.
 const INERT_TAB_URL: &str = "about:blank";
 
 impl Tabs {
@@ -29,7 +22,6 @@ impl Tabs {
     }
 }
 
-/// Monotonic ms since app start (matches the registry's `now_ms` clock).
 pub fn now_ms<R: Runtime>(app: &AppHandle<R>) -> u64 {
     app.try_state::<Tabs>()
         .map(|s| s.start.elapsed().as_millis() as u64)
@@ -60,15 +52,12 @@ fn workspace_state_value<R: Runtime>(app: &AppHandle<R>) -> Value {
     })
 }
 
-/// Emit `tabs.state` + persist the session. Also emits `workspace.state` so the
-/// chrome's workspace tab counts stay in sync after tab mutations.
 fn emit_and_persist<R: Runtime>(app: &AppHandle<R>) {
     crate::emit_event(app, "tabs.state", state_value(app));
     persist(app);
     emit_workspace_and_persist(app);
 }
 
-/// Emit `workspace.state` so the chrome's workspace tab counts stay in sync.
 fn emit_workspace_and_persist<R: Runtime>(app: &AppHandle<R>) {
     let value = workspace_state_value(app);
     crate::emit_event(app, "workspace.state", &value);
@@ -88,21 +77,6 @@ fn record_nav<R: Runtime>(app: &AppHandle<R>, id: u32, url: &str, title: &str) {
     emit_and_persist(app);
 }
 
-/// Record a tab's current URL (called from nav.rs on_page_load) for restore.
-///
-/// This is the SECOND writer of the persisted url, and it is the one that runs
-/// on every single page load — the `tabs.recordNav` channel validates its input
-/// with `parse_navigable` and its comment calls itself "the last point at which
-/// a non-navigable scheme can be caught before it is written to tabs.json".
-/// That claim was false, because this function also writes to tabs.json (via
-/// `emit_and_persist`) and validated nothing: a `file:` load was recorded, and
-/// session restore re-spawns tabs FROM tabs.json on the next launch, so a
-/// single non-web navigation became a durable local-file read on every
-/// subsequent launch — exactly what `is_navigable` exists to prevent.
-///
-/// Refused the same way the sibling channel refuses: the previous url stays,
-/// the load itself is `nav::decide_navigation`'s problem to cancel, and no
-/// persist happens because nothing changed.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn on_tab_url<R: Runtime>(app: &AppHandle<R>, id: u32, url: &str) {
     if !url.is_empty() {
@@ -120,8 +94,6 @@ pub fn on_tab_url<R: Runtime>(app: &AppHandle<R>, id: u32, url: &str) {
     emit_and_persist(app);
 }
 
-/// Record a tab's page title (from the WebKit title-changed signal). Updates the
-/// strip + persists it so restored "asleep" tabs show their title.
 #[allow(dead_code)]
 pub fn on_tab_title<R: Runtime>(app: &AppHandle<R>, id: u32, title: &str) {
     if let Some(s) = app.try_state::<Tabs>() {
@@ -133,16 +105,6 @@ pub fn on_tab_title<R: Runtime>(app: &AppHandle<R>, id: u32, title: &str) {
     emit_and_persist(app);
 }
 
-/// A content webview could not be created for tab `id`. Returns whether a live registry
-/// row was found and rolled back.
-///
-/// The registry marks a tab `live` the moment it hands the URL to `spawn`, and `activate`
-/// only respawns a tab that is NOT live. So a failed spawn that leaves the flag set
-/// produces a tab the strip lists and the user can click, with no webview behind it and no
-/// way to retry: activating it in place is a no-op (it is already active) and switching
-/// away and back arms no respawn. Worse, the row is persisted by `emit_and_persist`, so
-/// session restore re-spawns it on the next launch and fails the same way. Rolling the
-/// flag back costs nothing and makes the tab retry the next time it is activated.
 pub fn on_spawn_failed<R: Runtime>(app: &AppHandle<R>, id: u32, err: &str) -> bool {
     eprintln!("[aegis] spawn_tab({id}) failed: {err}");
     app.try_state::<Tabs>()
@@ -183,7 +145,6 @@ fn spawn(app: &AppHandle, id: u32, url: &str, private: bool) {
     }
 }
 
-/// Whether tab `id` is a private (incognito) tab. Defaults to false for an unknown id.
 pub fn is_private<R: Runtime>(app: &AppHandle<R>, id: u32) -> bool {
     app.try_state::<Tabs>()
         .and_then(|s| {
@@ -195,8 +156,6 @@ pub fn is_private<R: Runtime>(app: &AppHandle<R>, id: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// Desktop: tear down the tab's child webview. Mobile is single-webview (tabs are a
-/// no-op stub there — see `nav::spawn_tab`), so there's no child webview to close.
 #[cfg(desktop)]
 fn close_webview(app: &AppHandle, id: u32) {
     let label = crate::nav::content_label(id);
@@ -469,24 +428,7 @@ pub fn dispatch(app: &AppHandle, channel: &str, payload: &Value) -> Option<Resul
     }
 }
 
-/// Close tab `id` programmatically (e.g. nav.rs auto-closing a pop-under shell whose
-/// only navigation was a blocked ad). Applies the same registry + webview + neighbour-
-/// respawn steps as the `tabs.close` IPC. No-op if the id is unknown.
 #[allow(dead_code)]
-/// Side-table state a closed tab must not leave behind, for EVERY close path.
-///
-/// Two process-global sets are keyed by tab id, and both are suppression flags
-/// rather than bookkeeping: the content flag is what stops the pop-under
-/// auto-close in `nav::decide_navigation` from closing a tab that has real
-/// content, and the loading flag is what makes `nav.reloadOrStop` answer Stop
-/// instead of Reload. A closed id left in either set therefore suppresses a
-/// behaviour for whatever tab is later given that id — and ids DO get reused,
-/// because `alloc_tab_id` only skips ids still in the registry, so a hand-edited
-/// `tabs.json` (or a restored backup) can hand back an id that is free.
-///
-/// One definition, called by both writers — the programmatic `close_tab` and the
-/// `tabs.close` IPC arm — because the two used to disagree, and the arm is the
-/// one users actually press.
 fn forget_closed_tab<R: Runtime>(app: &AppHandle<R>, id: u32) {
     crate::nav::forget_tab_content(id);
     crate::nav::forget_tab_loading(id);
@@ -520,17 +462,11 @@ pub fn close_tab(app: &AppHandle, id: u32) {
     emit_and_persist(app);
 }
 
-/// Open a URL in a new BACKGROUND tab (from on_new_window / Ctrl-click). Does NOT spawn
-/// the webview until the tab is activated. Emits state + persists, but does NOT change the
-/// active tab.
-/// A popup from a private tab inherits privateness (`private = true`).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn open_background(app: &AppHandle, url: &str, private: bool) {
     open_redirect_background(app, url, private);
 }
 
-/// Open a URL in a new background tab and return its id. Used by the redirect blocker
-/// which needs the id for the auto-close timer.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn open_redirect_background<R: Runtime>(app: &AppHandle<R>, url: &str, private: bool) -> u32 {
     let now = now_ms(app);
@@ -555,7 +491,6 @@ fn session_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     crate::app_data_dir(app).ok().map(|d| d.join("tabs.json"))
 }
 
-/// Persist the session to tabs.json.
 pub fn persist<R: Runtime>(app: &AppHandle<R>) {
     let Some(p) = session_path(app) else {
         return;
@@ -575,7 +510,6 @@ pub fn persist<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Load a saved session, if any. Recovers from tabs.json.bak if the primary is corrupt.
 pub fn load_session<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Option<crate::tab_registry::PersistedSession> {
@@ -584,7 +518,6 @@ pub fn load_session<R: Runtime>(
     serde_json::from_str(&txt).ok()
 }
 
-/// Start the idle-sweep thread: every 30s, discard tabs idle past the timeout.
 pub fn start_idle_sweep(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || loop {
@@ -631,10 +564,6 @@ pub fn start_idle_sweep(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    /// Audit 7.5 (macOS — compiled only by CI's macOS leg, never here, so this source pin is
-    /// the one local guard): both KVO observers hold a strong `Retained<WKWebView>` and used
-    /// to be `mem::forget`-ed, so every closed or discarded tab's WKWebView was leaked for
-    /// the app's lifetime. They now live in a per-tab registry that `close_webview` empties.
     #[test]
     fn macos_tab_observers_are_released_when_the_webview_closes() {
         let mac: String = include_str!("nav_url_mac.rs")
@@ -658,9 +587,6 @@ mod tests {
         );
     }
 
-    /// Audit 3.5: `redirect_guard::PendingNavs` holds each tab's one-shot "the app itself asked
-    /// for this url" exemption, and closing a tab never cleared it — so an id reused by a later
-    /// tab inherited a stale exemption for the dead tab's target.
     #[test]
     fn closing_a_tab_forgets_its_pending_navigation() {
         crate::test_support::with_tmp_app(|app| {
@@ -678,14 +604,6 @@ mod tests {
         });
     }
 
-    /// `PAGE_BLOCKED` was the one process-global table in the crate that nothing ever removed
-    /// an entry from, and it is the INPUT to the shield badge. The property that matters is
-    /// not "the map shrinks" but "a tab that comes back with a reused id starts from zero",
-    /// because reuse is reachable: `alloc_tab_id` only skips ids still in the registry, so a
-    /// hand-edited `tabs.json` or a restored backup can hand one back (6(8)).
-    ///
-    /// Seeded through `adblock::note_blocked` — the same writer the Linux request path and
-    /// the Windows WebView2 handler use — not by poking the map.
     #[test]
     fn a_reused_tab_id_starts_the_shield_badge_at_zero_not_the_dead_tabs_count() {
         crate::test_support::with_tmp_app(|app| {
@@ -716,8 +634,6 @@ mod tests {
         });
     }
 
-    /// Anti-over-fix: forgetting one tab must not disturb another tab's count. The remover
-    /// is a `remove(&id)`, so this guards against a future `clear()`.
     #[test]
     fn forgetting_one_tab_leaves_another_tabs_badge_count_alone() {
         crate::test_support::with_tmp_app(|app| {
@@ -739,8 +655,6 @@ mod tests {
     use super::*;
     use crate::test_support::with_tmp_app;
 
-    /// persist() serialises the managed registry to tabs.json; load_session() reads
-    /// it back.  Roundtrip must preserve tab count, active id, and next_id.
     #[test]
     fn session_round_trips_through_the_app_data_dir() {
         with_tmp_app(|app| {
@@ -783,8 +697,6 @@ mod tests {
         });
     }
 
-    /// load_session() with no tabs.json returns None — callers fall back to a fresh
-    /// single-tab registry.
     #[test]
     fn missing_session_file_returns_none() {
         with_tmp_app(|app| {
@@ -796,7 +708,6 @@ mod tests {
         });
     }
 
-    /// A persist() / load_session() roundtrip preserves tab titles and pinned state.
     #[test]
     fn session_preserves_title_and_pinned() {
         with_tmp_app(|app| {
@@ -825,9 +736,6 @@ mod tests {
         });
     }
 
-    /// The managed registry's tabs_state() returns a well-formed TabsState:
-    /// at least one tab and a non-zero activeId.  This covers the same surface as
-    /// `tabs.list` without calling the non-generic dispatch() function.
     #[test]
     fn managed_registry_tabs_state_is_well_formed() {
         with_tmp_app(|app| {
@@ -846,8 +754,6 @@ mod tests {
         });
     }
 
-    /// is_private returns false for the boot tab (always non-private) and false for
-    /// an unknown id.
     #[test]
     fn is_private_false_for_normal_tab_and_unknown_id() {
         with_tmp_app(|app| {
@@ -856,8 +762,6 @@ mod tests {
         });
     }
 
-    /// set_title updates the title in the managed registry; persist + load_session
-    /// preserve it (end-to-end Tauri-layer test without webview spawn).
     #[test]
     fn set_title_persists_through_session_roundtrip() {
         with_tmp_app(|app| {
@@ -898,8 +802,6 @@ mod tests {
         });
     }
 
-    /// set_pinned updates the pinned flag in the managed registry; persist + load_session
-    /// preserve it.
     #[test]
     fn set_pinned_persists_through_session_roundtrip() {
         with_tmp_app(|app| {
@@ -924,7 +826,6 @@ mod tests {
         });
     }
 
-    /// reorder changes the tab order in the managed registry; tabs_state() reflects it.
     #[test]
     fn reorder_changes_tab_order_in_managed_registry() {
         with_tmp_app(|app| {
@@ -963,8 +864,6 @@ mod tests {
         });
     }
 
-    /// persist() is idempotent: calling it twice with the same state produces the
-    /// same file content.
     #[test]
     fn persist_is_idempotent() {
         with_tmp_app(|app| {
@@ -979,7 +878,6 @@ mod tests {
         });
     }
 
-    /// Private tabs are excluded from the persisted session.
     #[test]
     fn an_unparseable_url_rolls_the_spawn_back_instead_of_returning_silently() {
         let prod = crate::test_support::rust_production_source(include_str!("tabs.rs"));
@@ -1030,15 +928,6 @@ mod tests {
         });
     }
 
-    /// A failed content-webview spawn must not leave a permanently dead tab.
-    ///
-    /// The registry half is pure (see `tab_registry`'s
-    /// `a_tab_whose_spawn_failed_can_be_activated_again`); this test covers the
-    /// app-facing half — that the report actually reaches the managed registry, and
-    /// that an unknown tab is reported rather than panicking. The remaining surface,
-    /// `spawn`'s `if let Err(e) = … { on_spawn_failed(…) }`, needs a real webview
-    /// (or a Wry `AppHandle`), so it is the one untested line here — the same
-    /// honest limit every boot/call-site wiring in this crate carries.
     #[test]
     fn a_spawn_failure_rolls_the_tab_back_so_it_can_be_respawned() {
         use crate::test_support::with_tmp_app;
@@ -1077,12 +966,6 @@ mod tests {
         });
     }
 
-    /// The per-page-load writer of the persisted url. Its sibling channel
-    /// (`tabs.recordNav`) validates with `parse_navigable` and calls itself the
-    /// last point before `tabs.json`; this one ran on EVERY page load and
-    /// validated nothing, so a `file:` load was recorded and — because session
-    /// restore re-spawns tabs *from* `tabs.json` — became a local-file read on
-    /// every later launch.
     #[test]
     fn a_page_load_of_a_non_web_scheme_is_not_persisted_as_the_tabs_url() {
         use crate::test_support::with_tmp_app;
@@ -1121,9 +1004,6 @@ mod tests {
         });
     }
 
-    /// Anti-over-fix: real navigation still records, including `about:blank`
-    /// (what a new tab and a Stop both load) and an empty string (what a
-    /// load event with no url reports).
     #[test]
     fn ordinary_page_loads_are_still_recorded() {
         use crate::test_support::with_tmp_app;
@@ -1142,24 +1022,6 @@ mod tests {
         });
     }
 
-    /// 6(10): one definition of the side-table forget, so the two close paths cannot
-    /// disagree again.
-    ///
-    /// This is the WIRING half of the find-session teardown: that the one shared
-    /// close helper calls `find::forget_query_on_close`, which nothing did before
-    /// (the sixth tab-keyed process-global was the only one left un-cleared). The
-    /// hook's own BODY is covered by `find::tests::the_tab_close_hook_removes_the_
-    /// recorded_term`; the split is deliberate, so deleting the call below must turn
-    /// THIS test red and leave that one green.
-    ///
-    /// HONEST LIMIT — read this before treating the IPC-arm fix as tested. Both close
-    /// writers (`close_tab` and `tabs::dispatch`) are concrete `&AppHandle`
-    /// (tauri::Wry), so neither can be driven on the mock runtime: driving them would
-    /// mean genericising `close_webview` / `view::apply_inset` / `emit_and_persist`,
-    /// which is the same cascade that blocked `spawn` (6(3)) and `decide_navigation`
-    /// (6(9)). So what is pinned here is the FORGET, and the new call site in the arm
-    /// is compile-verified only. The deduplication is the load-bearing part: one
-    /// function, two call sites, both visible in the diff.
     #[test]
     fn forgetting_a_closed_tab_clears_both_side_tables() {
         crate::test_support::with_tmp_app(|app| {
@@ -1212,8 +1074,6 @@ mod tests {
         });
     }
 
-    /// Idempotent: a close can be requested twice for the same tab (the IPC arm plus a
-    /// sweep, or two clicks), and a forget of an absent id must be a no-op.
     #[test]
     fn forgetting_a_tab_twice_is_harmless() {
         crate::test_support::with_tmp_app(|app| {
@@ -1225,22 +1085,6 @@ mod tests {
         });
     }
 
-    /// 8(1): closing a tab drops the redirect guard's two per-tab records.
-    ///
-    /// The audit claimed the subframe cleanup was unreachable; it is reachable, but only on
-    /// Linux's top-frame Response path. Reading the WRITERS is what settled the real shape,
-    /// and the claim this test makes is deliberately a SUPERSET of the defect:
-    /// * `Chains` is written on BOTH paths — `block_at_start` (what Windows and Android
-    ///   use) and `note_nav` (Linux) — but cleared only on Linux, so a closed tab's entry
-    ///   survived forever on the other three platforms. That is the real defect.
-    /// * `NavActions` is written SOLELY by `note_nav`, so it is Linux-only and needs no
-    ///   cross-platform cleanup — but forgetting it on close is free and removes a whole
-    ///   class of within-tab staleness, so `forget_closed_tab` does both.
-    ///
-    /// Seeding goes through the SAME public writers production uses (`note_nav`,
-    /// `block_at_start`). An earlier version of this probe seeded with
-    /// `redirect_guard::expect`, whose precondition FAILED and exposed that `expect` only
-    /// writes `PendingNavs` — so the probe was rewritten rather than its assertion weakened.
     #[test]
     fn closing_a_tab_drops_its_recorded_navigation_actions_and_chain() {
         use crate::redirect_guard::{block_at_start, note_nav, Chains, NavActions};
@@ -1303,24 +1147,6 @@ mod tests {
         });
     }
 
-    /// The Android private-tab cookie gate was keyed on the ACTIVE tab, and
-    /// `CookieManager.setAcceptCookie` is process-global — so with a private tab alive in the
-    /// background, switching to any normal tab re-enabled cookies process-wide while the
-    /// private WebView was still RUNNING and resumed sending and storing them. That is not the
-    /// accepted "first-party cookies linger in the jar after close" Android tier, where the tab
-    /// is already gone; here the tab was live and the gate was simply open.
-    ///
-    /// The invariant is now the strictest one the platform allows: a private tab alive ANYWHERE
-    /// means cookies are off for the process. There is no Kotlin test source set in this repo,
-    /// so this is a source-text pin through the crate's existing Kotlin helpers, and it pins
-    /// the two things that together make the invariant hold:
-    ///
-    /// 1. the gate is written in exactly ONE place, from the whole file rather than from one
-    ///    function — a second writer somewhere in a 1900-line file would re-open the hole, and
-    ///    a per-function pin cannot see that;
-    /// 2. every site that can change `privateTabs` re-syncs afterwards, in the right order
-    ///    (membership first, then the gate), so a new private tab cannot be live with cookies
-    ///    accepted and a teardown cannot restore them while another private tab survives.
     #[test]
     fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_one() {
         use crate::test_support::{kotlin_fn_body, kotlin_production_source, kotlin_source};

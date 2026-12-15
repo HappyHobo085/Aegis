@@ -1,62 +1,6 @@
-//! A webview-agnostic ad/tracker blocker injected as a document-start script into the
-//! content webview (and all its iframes). This is the ad-blocking layer for Chromium
-//! webviews where wry does NOT expose request interception — Windows (WebView2) and
-//! macOS (WKWebView) via Tauri — and it harmlessly supplements the WebKit content
-//! filters on Linux (which is also where it's verified, since the same JS runs in any
-//! engine). It (a) blocks fetch / XMLHttpRequest / sendBeacon to known ad-and-tracker
-//! domains and (b) hides ad elements with injected CSS. Both lists are extracted from
-//! the same bundled EasyList the Rust engine uses.
-//!
-//! ## The ad-block allowlist
-//!
-//! This tier used to be the one place the allowlist was accepted but not honoured:
-//! `script()` was handed `host_allowlisted` and consulted it only for the WebRTC shim, so
-//! an allowlisted page still had its beacons rejected, its ad slots hidden and its
-//! cross-origin `window.open` stubbed. `adblock_layer` now gates the whole ad-block layer
-//! on it, and the Android JNI getter threads the page's host through to the same seam.
-//! Farbling is deliberately NOT gated on it (separate `fp-allowlist`).
-//!
-//! ## Anti-fingerprinting (farbling) — Task 6
-//!
-//! `script()` also composes the farbling shim (from `farble::shim_for`) into the
-//! document-start injection. The shim is appended after the ad-block layer by
-//! `compose(webrtc, farble, adblock_allowed)`. It uses a SEPARATE allowlist
-//! (`fp-allowlist` / `farble::host_allowlisted`) from the ad-block allowlist, and consults
-//! the `antiFingerprint` setting (`farble::level`). `off` or an allowlisted host → `""` →
-//! no injection (fail-safe no-op).
-//!
-//! **Per-spawn limitation:** the farble shim (like the WebRTC shim and this ad-block tier)
-//! is evaluated ONCE at content-webview creation (document-start script registered per
-//! webview). Toggling the farbling level, the fp-allowlist, the ad-block allowlist, or the
-//! ad-block on/off switch applies to newly spawned/reloaded tabs, not already-open ones. The
-//! allowlist host is evaluated from the spawn URL at creation time — an in-tab SPA
-//! navigation to a different host is not re-evaluated until the tab is reloaded/respawned.
-//! This is the same model as the WebRTC shim and other spawn-time injections. (The
-//! declarative Linux tier is the exception: it re-applies on an allowlist change, since it is
-//! a per-webview filter set rather than a one-shot document-start script.)
-//!
-//! Limitation vs. true network interception: requests the HTML parser makes directly
-//! (`<img>`/`<script>`/`<iframe>` src) still hit the network — but the cosmetic layer
-//! hides what they render, and the JS-API layer stops scripts/trackers/beacons.
-
 #[cfg(not(target_os = "linux"))]
 static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Pop-under guard, injected at document-start on every platform (and every frame) —
-/// but NOT for an ad-block-exempt page: either ad-block-allowlisted, or ad-blocking off
-/// entirely (see `adblock_layer`, which is the one place that decision is made).
-///
-/// On-click pop-under / pop-up ads on streaming sites open a new window to a rotating
-/// ad-network domain via `window.open` — which no static domain list can keep ahead of.
-/// So instead of chasing the destination, drop the *mechanism*: override `window.open`
-/// to refuse CROSS-ORIGIN scripted popups before any window/tab opens. A harmless stub
-/// is returned (with no-op `blur`/`focus`/`close`) so the caller's pop-under focus trick
-/// doesn't throw and the script believes it succeeded (no fallback). Same-origin popups
-/// (a site opening its own content) and non-http(s)/`about:blank` opens pass through —
-/// the native `on_new_window` still vets those (blank shells + ad domains). This is the
-/// "prevent it loading" layer; the network/navigation blockers remain as a backstop.
-/// Trade-off: legit cross-origin scripted popups (e.g. an OAuth login window) are also
-/// blocked — rare on the target sites, and a real `<a target=_blank>` link still opens.
 const POPUP_GUARD: &str = r#"(function(){
   try {
     var realOpen = window.open;
@@ -75,28 +19,6 @@ const POPUP_GUARD: &str = r#"(function(){
   } catch (e) {}
 })();"#;
 
-/// The document-start script injected into the desktop content webview: the WebRTC
-/// IP-leak shim (per the user's `webrtcPolicy` + the ad-block per-site allowlist escape
-/// hatch), then the pop-under guard (EVERY platform), then — on Windows/macOS — the heavier
-/// fetch/XHR/cosmetic ad-block layer (Linux does full network blocking via WebKit content
-/// filters, so it skips the ~1 MB injection), and finally the anti-fingerprinting (farbling)
-/// shim (per the user's `antiFingerprint` setting + the SEPARATE `fp-allowlist` escape hatch).
-///
-/// `host_allowlisted` = the tab host is on the AD-BLOCK allowlist (doubles as the WebRTC
-/// escape hatch). `host` = the raw host string of the spawn URL, used to look up the
-/// FARBLE allowlist separately (`fp-allowlist`; a different allowlist from the ad-block one).
-///
-/// For `off` farbling level or an fp-allowlisted host, `farble::shim_for` returns `""` →
-/// no farble injection (fail-safe no-op). A farble error never blocks webview creation.
-///
-/// **Per-spawn limitation:** the farble shim is evaluated ONCE at content-webview creation.
-/// Toggling the level or fp-allowlist applies to newly spawned/reloaded tabs only.
-///
-/// Android builds its equivalent via the NativeInject + NativeWebrtc JNI getters.
-///
-/// Generic over `R: Runtime` (every callee already was) so the composition is reachable
-/// from the `MockRuntime` test harness in `tests` below; the only production caller,
-/// `nav::spawn_tab`, infers `R = Wry` exactly as before.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn script<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -127,24 +49,6 @@ pub fn script<R: tauri::Runtime>(
     result
 }
 
-/// The ad-block portion of the document-start script for one page. `block` is "should this
-/// page be ad-blocked at the JS tier" = enabled AND not allowlisted — the two independent
-/// ways the user says "show me this site's ads".
-///
-/// Empty when it is false. That means NEITHER the pop-under guard (which stubs
-/// `window.open`, breaking legitimate scripted popups) NOR the heavy fetch/XHR/cosmetic
-/// body (which rejects beacons and hides ad slots) is injected. The guard travels with
-/// the body deliberately: it is the ad pop-under defence, so a user who switches
-/// ad-blocking off has asked for their pop-unders back, and there is no second UI control
-/// that would otherwise release it.
-///
-/// This is the one place the decision is made, and every tier that can honour the policy
-/// goes through it: desktop [`script`] via [`compose`], and Android via
-/// [`android_document_start_layer`]. (The engine tier can't share this seam — it answers
-/// per request, so it vetoes in `adblock_engine::should_block` instead.)
-/// Linux omits the body because it blocks at the network tier via WebKit content filters,
-/// which carry their own `ignore-previous-rules` exemptions
-/// (`adblock_convert::allowlist_exemptions`).
 fn adblock_layer(block: bool) -> String {
     if !block {
         return String::new();
@@ -159,18 +63,6 @@ fn adblock_layer(block: bool) -> String {
     }
 }
 
-/// The Android document-start script's ad-block layer, for a content WebView on `host`.
-///
-/// Split out of the JNI export so the decision is reachable from a plain unit test: the
-/// `#[no_mangle] extern "system"` entry point cannot be invoked from a Linux test, and
-/// asserting on a re-typed copy of its body would prove nothing about the body. This tier
-/// has no `AppHandle` (the document-start script is registered while the content WebView is
-/// being created), so it reads the process-global mirror in `adblock_engine` — the same
-/// `ENABLED`/`ALLOWLIST` the interceptor reads, so the two Android tiers cannot disagree.
-///
-/// `cfg`'d to Android + test: the JNI export is Android-only, and outside those there is no
-/// caller — desktop `script()` reads the `AppHandle`-backed `adblock::enabled` instead. Gated
-/// rather than `allow(dead_code)`, because here the absence of a caller is the truth.
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_document_start_layer(host: &str) -> String {
     let adblock = adblock_layer(
@@ -179,18 +71,6 @@ pub(crate) fn android_document_start_layer(host: &str) -> String {
     compose_layers(crate::link_gestures::script(), "", &adblock, "")
 }
 
-/// Compose the document-start script from the (already-built) WebRTC shim prefix + the
-/// ad-block layer (pop-under guard + the cached body) + the farble shim suffix.
-/// Split out so the composition is unit-testable without an AppHandle.
-///
-/// `farble` is `""` for the `off`/allowlisted case → no farble appended (correct no-op).
-///
-/// `adblock_block` is the ad-block policy for this page — see [`adblock_layer`]. The farble
-/// shim is deliberately unaffected: farbling is governed by the SEPARATE `fp-allowlist`, so
-/// "show me this site's ads" must not also mean "stop farbling this site".
-///
-/// Empty parts are dropped rather than joined as blank lines, so an ad-block-exempt page
-/// with farbling off yields a genuinely empty script instead of two newlines.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 fn compose(webrtc: &str, farble: &str, adblock_block: bool) -> String {
     compose_layers(
@@ -201,27 +81,6 @@ fn compose(webrtc: &str, farble: &str, adblock_block: bool) -> String {
     )
 }
 
-/// Concatenate the document-start layers into the ONE order they may ship in. Both
-/// composition paths go through this — desktop [`compose`] and [`android_document_start_layer`]
-/// — because the ordering is a correctness property, not a per-platform preference, and two
-/// hand-maintained copies of it is how they drift.
-///
-/// **The link-gesture layer goes FIRST, unconditionally.** `link_gestures.js` reads the
-/// page's native `window.open` at document-start, so it must run before the ad-block layer
-/// swaps in `POPUP_GUARD`'s stub: that guard refuses cross-origin opens, which is exactly
-/// what a Ctrl+click to another site is, so a gesture composed after it does nothing on the
-/// DEFAULT configuration (ad-blocking on, page not allowlisted). Putting it ahead also
-/// leaves every other layer's relative order untouched, so the existing `farble after guard`
-/// pin still holds.
-///
-/// It is deliberately NOT gated on the ad-block policy: a gesture is a user affordance, so it
-/// must not disappear because the user turned ad-blocking off — globally or for this host.
-/// The consequence, stated plainly because it changes an invariant this file used to hold, is
-/// that the document-start script is no longer EMPTY on any page on any platform: an
-/// all-exempt page now carries exactly this layer and nothing else.
-///
-/// Empty layers are dropped (not joined as blanks) so a page with only the gesture layer
-/// yields exactly that layer's bytes, with no stray newline for Kotlin to cache and register.
 fn compose_layers(gestures: &str, webrtc: &str, adblock: &str, farble: &str) -> String {
     let parts: Vec<&str> = [gestures, webrtc, adblock, farble]
         .into_iter()
@@ -286,7 +145,6 @@ fn build() -> String {
     )
 }
 
-/// Whether a cosmetic selector uses an extended/procedural pseudo (not plain CSS).
 #[cfg(any(not(target_os = "linux"), test))]
 fn is_procedural(sel: &str) -> bool {
     const MARKERS: [&str; 11] = [
@@ -305,18 +163,6 @@ fn is_procedural(sel: &str) -> bool {
     MARKERS.iter().any(|m| sel.contains(m))
 }
 
-/// JNI bridge for Android's `NativeInject.documentStartScript(host)` (a Kotlin `object`,
-/// so the symbol is `Java_<pkg>_NativeInject_documentStartScript` and the second arg is
-/// the singleton instance, ignored). Returns the full document-start script (pop-under
-/// guard + the fetch/XHR/cosmetic ad-block layer) for Kotlin to register via
-/// `WebViewCompat.addDocumentStartJavaScript`. Returns a null jstring on failure (Kotlin
-/// then skips injection rather than crashing). Lives in `libapp_lib.so`, loaded at startup.
-///
-/// `host` is the content WebView's host, so a page the user turned ad-blocking off for —
-/// globally, or via the per-host allowlist — gets no ad-block injection at all. The same
-/// decision desktop `script()` makes, from the same policy, reached through the
-/// process-global mirror because this tier has no `AppHandle` (see
-/// [`android_document_start_layer`], which holds the logic so it is unit-testable).
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -333,16 +179,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeInject_documentStartScript<'
     }
 }
 
-/// JNI bridge for Android's `NativeAdblock.enabled()` (a Kotlin `object`, so the symbol is
-/// `Java_<pkg>_NativeAdblock_enabled` and the second arg is the singleton instance, ignored).
-///
-/// Kotlin needs this to key its document-start script cache on the on/off toggle as well as
-/// the host. The cache is per-process, so without the toggle in the key a user who turned
-/// ad-blocking off mid-session would keep being handed the script built while it was on —
-/// the same stale-cache class of bug as the original host-only key, one level up.
-///
-/// It reads the same `ENABLED` global that `should_block` reads, so Kotlin's idea of
-/// "ad-blocking is on" is the interceptor's idea by construction.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -356,9 +192,6 @@ pub extern "system" fn Java_com_aegis_browser_NativeAdblock_enabled(
 #[cfg(test)]
 mod tests {
 
-    /// Audit 4.9: the injected `fetch` wrapper read the target from a string or `Request.url`
-    /// only, so `fetch(new URL('https://ads.example/x'))` — a URL OBJECT — reached the network
-    /// unchecked. The guard must read `.href` from a URL object too.
     #[test]
     fn the_fetch_guard_reads_url_objects_too() {
         let src = include_str!("adblock_inject.rs");
@@ -495,9 +328,6 @@ mod tests {
         );
     }
 
-    /// The allowlist gates ad-blocking ONLY. Farbling is governed by the separate
-    /// `fp-allowlist`, so "show me this site's ads" must not silently also mean "stop
-    /// farbling this site" (and vice versa) — the two lists are independent by design.
     #[test]
     fn allowlisting_ads_does_not_disable_farbling() {
         let s = super::compose("", "/*farble*/", false);
@@ -519,16 +349,6 @@ mod tests {
         );
     }
 
-    /// With every OPTIONAL layer absent, the script must be exactly the link-gesture layer
-    /// and nothing else — no stray newlines, no blank layer.
-    ///
-    /// This test used to assert the script was EMPTY, and its doc claimed Kotlin relies on
-    /// that emptiness to mean "injection unavailable". That invariant is deliberately gone:
-    /// the link-gesture layer is unconditional, so the script is now never empty on any
-    /// platform or any page. That is the intended consequence — Ctrl+click must keep working
-    /// on an ad-block-exempt page, where there is no pop-under guard to work around — and
-    /// `MainActivity`'s emptiness check simply stops being the deciding factor for this
-    /// layer (it still is for the rest).
     #[test]
     fn with_every_optional_layer_absent_the_script_is_exactly_the_gesture_layer() {
         let gestures = crate::link_gestures::script();
@@ -563,10 +383,6 @@ mod tests {
         );
     }
 
-    /// The Android JNI tier composes the same two layers in the same order, so a Ctrl+click
-    /// on a phone is not swallowed by the pop-under guard either. `ENABLED`/`ALLOWLIST` are
-    /// process globals (the tier has no `AppHandle`), so this takes the test lock and pins
-    /// the policy it asserts on rather than inheriting whatever another test left behind.
     #[test]
     fn link_gestures_precede_the_popup_guard_on_the_android_path() {
         let _guard = crate::test_support::lock();

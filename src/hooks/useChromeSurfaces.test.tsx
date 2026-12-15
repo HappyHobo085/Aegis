@@ -55,7 +55,6 @@ describe('chrome surface registry', () => {
   });
 
   it('a brand-new surface participates with NO change to any central list', () => {
-    // The whole point: adding a never-before-seen id just works.
     wrap(
       <>
         <CountProbe />

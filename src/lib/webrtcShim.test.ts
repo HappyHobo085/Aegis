@@ -1,13 +1,7 @@
-// Runtime test of the SHIPPED WebRTC shim JS (src-tauri/src/webrtc_shim.*.js). The Rust
-// side include_str!'s these exact files, so executing them here against a fake
-// RTCPeerConnection tests the actual shipped bytes — catching behavioral bugs that a
-// string-assertion (the Rust marker test) cannot. Runs in the vitest jsdom project.
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// The vitest suite runs from the repo root, so anchor on cwd (import.meta.url resolves
-// root-relative under vitest's transform).
 const read = (name: string) => readFileSync(join(process.cwd(), 'src-tauri/src', name), 'utf8');
 const PUBLIC_ONLY_JS = read('webrtc_shim.public-only.js');
 const DISABLE_JS = read('webrtc_shim.disable.js');
@@ -16,7 +10,6 @@ const PRIVATE_HOST = 'candidate:1 1 udp 1 192.168.1.5 5000 typ host';
 const PUBLIC_SRFLX = 'candidate:2 1 udp 1 203.0.113.7 5000 typ srflx';
 const RELAY = 'candidate:3 1 udp 1 198.51.100.9 6000 typ relay';
 
-/** A minimal stand-in for RTCPeerConnection covering every surface the shim wraps. */
 function makeFakePC() {
   class FakePC {
     _listeners: Record<string, Array<(ev: unknown) => void>> = {};
@@ -30,7 +23,6 @@ function makeFakePC() {
       const i = arr.indexOf(fn);
       if (i >= 0) arr.splice(i, 1);
     }
-    /** Test helper: fire an icecandidate event through whatever listeners are registered. */
     _emitIce(candidate: string | null) {
       const ev = { candidate: candidate == null ? null : { candidate } };
       (this._listeners['icecandidate'] || []).slice().forEach((fn) => fn.call(this, ev));
@@ -77,12 +69,10 @@ function makeFakePC() {
   return FakePC;
 }
 
-/** Install a shim over a fresh fake and return the (possibly patched) constructor. */
 function install(js: string) {
   const w = window as unknown as Record<string, unknown>;
   w.RTCPeerConnection = makeFakePC();
   delete w.webkitRTCPeerConnection;
-  // The shim is an IIFE that reads/replaces window.RTCPeerConnection; run it in global scope.
   new Function(js)();
   return w.RTCPeerConnection as new () => any;
 }
@@ -113,7 +103,6 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
     pc.onicecandidate = (ev: any) => got.push(ev.candidate ? ev.candidate.candidate : null);
     pc._emitIce(MAPPED_PRIVATE);
     pc._emitIce(PUBLIC_SRFLX);
-    // The mapped private host must be dropped (it would leak the LAN IP otherwise).
     expect(got).toEqual([PUBLIC_SRFLX]);
   });
 
@@ -125,7 +114,7 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
     pc.onicecandidate = (ev: unknown) => a.push(ev);
     pc.onicecandidate = (ev: unknown) => b.push(ev);
     pc._emitIce(PUBLIC_SRFLX);
-    expect(a).toHaveLength(0); // the first handler was detached
+    expect(a).toHaveLength(0);
     expect(b).toHaveLength(1);
   });
 
@@ -149,7 +138,7 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
     expect(got).toHaveLength(1);
     pc.removeEventListener('icecandidate', handler);
     pc._emitIce(PUBLIC_SRFLX);
-    expect(got).toHaveLength(1); // nothing after removal
+    expect(got).toHaveLength(1);
   });
 
   it('getStats() nulls private host/srflx addresses but keeps relay', async () => {
@@ -157,7 +146,7 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
     const report = await new PC().getStats();
     expect(report.get('host').address).toBeNull();
     expect(report.get('host').ip).toBeNull();
-    expect(report.get('relay').address).toBe('198.51.100.9'); // relay untouched
+    expect(report.get('relay').address).toBe('198.51.100.9');
   });
 
   it('createOffer() rewrites private SDP addresses, keeps the public candidate', async () => {
@@ -165,7 +154,7 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
     const offer = await new PC().createOffer();
     expect(offer.sdp).not.toContain('192.168.1.5');
     expect(offer.sdp).toContain('c=IN IP4 0.0.0.0');
-    expect(offer.sdp).toContain('203.0.113.7'); // public srflx kept
+    expect(offer.sdp).toContain('203.0.113.7');
     expect(offer.sdp).toContain('typ relay');
   });
 
@@ -180,9 +169,6 @@ describe('webrtc shim (public-only) — shipped JS, runtime', () => {
   });
 });
 
-// Audit 4.6: every filter used to be an OWN property of the instance, while the prototype
-// kept the originals (`Patched.prototype === OrigPC.prototype`). A page could therefore read
-// the private address straight off the prototype with `.call(pc)` — no shim involved.
 describe('webrtc shim (public-only) — no prototype bypass', () => {
   it('the prototype methods and getters filter too', async () => {
     const PC = install(PUBLIC_ONLY_JS) as any;
@@ -202,11 +188,6 @@ describe('webrtc shim (public-only) — no prototype bypass', () => {
     expect(stats.get('host').address).toBeNull();
   });
 
-  // The shim must NOT touch EventTarget.prototype. Patching it (to also filter
-  // `EventTarget.prototype.addEventListener.call(pc, 'icecandidate', …)`) replaced a method every
-  // script on every page calls, and anti-tamper code that checks it for `[native code]` reloaded
-  // the page forever: comix.to looped ~5 loads/s on Android and in Chromium. That one bypass is
-  // the accepted cost; the prototype filters above stay.
   it('leaves EventTarget.prototype untouched', () => {
     const add = EventTarget.prototype.addEventListener;
     const remove = EventTarget.prototype.removeEventListener;

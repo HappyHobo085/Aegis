@@ -1,13 +1,5 @@
-// Regenerate `src-tauri/coverage-baseline.json` from a `cargo llvm-cov --lib --json`
-// export. Run it ONLY when Rust coverage went UP — the ratchet is what stops it
-// going down.
-//
-//   node scripts/rust-coverage-baseline.mjs [path/to/llvmcov.json]
-//
-// A file argument makes this script usable without re-running cargo (and is what
-// lets a reviewer regenerate a baseline from an artifact in the CI log).
 import { readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -27,8 +19,6 @@ let raw;
 if (argPath) {
   raw = readFileSync(resolve(argPath), 'utf8');
 } else {
-  // shell:false + an explicit PATH-free env is not enough — cargo llvm-cov is a
-  // cargo subcommand and needs to be on PATH. Fail loudly if it is not.
   try {
     raw = execFileSync('cargo', ['llvm-cov', '--lib', '--json'], {
       cwd: resolve(ROOT, 'src-tauri'),
@@ -65,16 +55,12 @@ if (stale.length) {
   process.exit(1);
 }
 
-let toolchain = null;
-try {
-  toolchain = execFileSync('rustc', ['-vV'], { encoding: 'utf8' })
-    .split('\n')
+const toolchain =
+  spawnSync('rustc', ['-vV'], { encoding: 'utf8' })
+    .stdout?.split('\n')
     .find((l) => l.startsWith('release:'))
     ?.slice('release:'.length)
-    .trim();
-} catch {
-  /* recorded as null, not fatal */
-}
+    .trim() ?? null;
 
 const baseline = buildRustBaseline({ total, files: kept }, { toolchain, exclusions: EXCLUSIONS });
 writeFileSync(OUT, JSON.stringify(baseline, null, 2) + '\n');

@@ -28,7 +28,6 @@ export function useVault(): UseVault {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch, or an unlock that completes while
     const off = aegis.vault.onState((s) => setState(s));
     void aegis.vault.getState().then((s) => {
       if (active) setState(s);

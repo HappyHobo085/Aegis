@@ -13,14 +13,6 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * Wraps the 32-byte E2E-sync root with a non-exportable AES-256-GCM key held in the hardware
- * AndroidKeyStore (the Android equivalent of the desktop OS keychain). Called FROM Rust
- * (src/sync_keystore.rs) via a JNI up-call; static so the call needs no instance. Both
- * methods return null on any failure, so Rust falls back to the passphrase-wrapped vault.
- *
- * The blob is base64(iv ‖ ciphertext+tag). The key itself never leaves secure hardware.
- */
 object AegisKeystore {
   private const val ALIAS = "aegis-sync-root-key"
   private const val TRANSFORM = "AES/GCM/NoPadding"

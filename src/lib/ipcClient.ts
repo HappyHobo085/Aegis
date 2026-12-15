@@ -49,24 +49,7 @@ import { call as rawCall, on } from './tauriInvoke';
 import { awaitUpdateResult } from './updateResult';
 import { clampZoom } from './zoom';
 
-/**
- * A renderer→core call that the Rust side rejected.
- *
- * The core returns `Err(String)` for a lot of *ordinary* conditions — the vault being
- * locked, an unreachable proxy. Those rejections used
- * to reach call sites as bare strings from the ~58 `void aegis.*` fire-and-forget
- * invocations with nothing catching them, so the only thing that ever handled a rejected
- * IPC was the `ErrorBoundary` in `main.tsx` — which replaces the ENTIRE chrome with
- * "Something went wrong". A locked vault could therefore blank the whole window.
- *
- * Wrapping the single `call` chokepoint (all 120 channels route through `dedupedCall`, and
- * every non-dedupable mutation routes straight to `call`) means the rejection is now a
- * *typed* value, so `main.tsx`'s `unhandledrejection` handler can show a toast for it
- * instead of letting it become a full-window crash card. Call sites that DO catch can
- * still `instanceof`-check it to distinguish an expected condition from a real fault.
- */
 export class AegisIpcError extends Error {
-  /** The IPC channel that rejected, e.g. `'vault.list'`. */
   readonly channel: string;
 
   constructor(channel: string, message: string) {
@@ -76,13 +59,6 @@ export class AegisIpcError extends Error {
   }
 }
 
-/**
- * Best-effort human-readable text for whatever the IPC layer threw.
- *
- * Tauri 2 rejects with the bare `String` a Rust `Err(String)` carried, but `invoke` can
- * also reject with an `Error` (a missing command, a deserialization failure) or, in tests,
- * anything at all — so this must not assume a shape.
- */
 function ipcErrorText(e: unknown): string {
   if (typeof e === 'string') return e;
   if (e instanceof Error) return e.message;
@@ -92,12 +68,6 @@ function ipcErrorText(e: unknown): string {
   return String(e);
 }
 
-/**
- * The one place a renderer→core rejection becomes an `AegisIpcError`.
- *
- * Deliberately wraps rather than swallows: callers that await still get a rejection (so
- * their existing `try`/`catch` keeps working), it is just now identifiable.
- */
 function call<T>(channel: string, payload?: Record<string, unknown>): Promise<T> {
   return rawCall<T>(channel, payload).catch((e: unknown) => {
     throw new AegisIpcError(channel, ipcErrorText(e));
@@ -234,8 +204,6 @@ function cleanupCache(now: number = Date.now()): void {
   }
 }
 
-/** The Kotlin content-webview bridge, injected on Android only (window.AegisAndroid).
- * On mobile there's no separate content webview on the Rust side, so nav goes here. */
 interface AndroidBridge {
   navigate(url: string): void;
   back(): void;
@@ -243,68 +211,20 @@ interface AndroidBridge {
   reload(): void;
   setContentHidden(hidden: boolean): void;
   openExternal(url: string): void;
-  /** Tell the native Android Back handler a chrome sheet is open (so Back closes it
-   * instead of navigating the page). */
   setBackInterceptActive(active: boolean): void;
-  /** Hide/show the bottom action bar (the manual top-bar toggle); the content webview
-   * reclaims the bar's gap when hidden. */
   setBottomBarHidden(hidden: boolean): void;
-  /** Enter/exit chrome-hiding fullscreen (desktop parity): the content fills the safe
-   * area with no top/bottom chrome. Back exits. */
   setFullscreen(on: boolean): void;
-  /** Show tab `id` (lazily creating its native WebView at `url` if absent) and hide the
-   * rest — switching, or reopening a discarded tab. `isPrivate` sets an ephemeral
-   * data partition on the native WebView (Task 7). */
   activateTab(id: number, url: string, isPrivate?: boolean): void;
-  /** Destroy + forget tab `id`'s native WebView. */
   closeTab(id: number): void;
-  /** Destroy tab `id`'s native WebView but keep the tab (idle-sweep); recreated on next
-   * activateTab. */
   discardTab(id: number): void;
-  /** Begin/refine a find-in-page search on the active content WebView (Task 10 implements). */
   find(query: string, caseSensitive: boolean): void;
-  /** Advance to the next find match. */
   findNext(): void;
-  /** Go back to the previous find match. */
   findPrev(): void;
-  /** End the find session and clear highlights. */
   findClose(): void;
-  /** Set page zoom for tab `id` (percentage int, 100 == 1.0). No-op off Android. */
   setZoom(id: number, percent: number): void;
-  /**
-   * Read page zoom for tab `id` (percentage int, 100 == 1.0).
-   *
-   * The native side owns this value: its per-tab map outlives the chrome document,
-   * whereas a renderer-side cache does not — `data.import` reloads the document on
-   * success, which used to leave the toolbar reporting 100% for a page the WebView
-   * was still rendering zoomed.
-   */
   getZoom(id: number): number;
-  /**
-   * Answer a site-permission prompt with `requestId` and `decision`
-   * ('allow' | 'allow-once' | 'deny').
-   *
-   * This is an IPC BRIDGE method rather than a `permissions.*` channel because the live
-   * request is held by the platform (a WebView `PermissionRequest` /
-   * `GeolocationPermissions.Callback`), and Rust cannot up-call into Kotlin — a JNI export
-   * has no way to reach a WebView callback. So on Android the request is minted and
-   * answered natively, and the renderer routes the decision here instead of over the
-   * channel, exactly as `view.setChromeOverlay` calls `setContentHidden` rather than
-   * issuing a channel. The remembered store stays in Rust either way, so the permissions
-   * LIST the user sees is the same one desktop writes.
-   */
   resolvePermission(requestId: number, decision: string): void;
-  /**
-   * Apply an HTTP or SOCKS5 proxy process-globally (all WebViews in this process,
-   * including the chrome).  Called by `proxy.setConfig` when `config.mode === 'proxy'`.
-   * The chrome's own localhost/tauri.localhost origin is bypassed on the native side.
-   * PARITY DIFFERENCE vs desktop (content-only) — documented in the proxy task report.
-   */
   setProxy?(scheme: string, host: string, port: number, bypass: string): void;
-  /**
-   * Clear the process-global proxy override (return to direct connections).
-   * Called by `proxy.setConfig` when `config.mode !== 'proxy'` and by `proxy.clear`.
-   */
   clearProxy?(): void;
 }
 function androidBridge(): AndroidBridge | undefined {
@@ -317,13 +237,6 @@ if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
 
 let lastSettings: Settings | null = null;
 
-/** The home page the core would load, applying the SAME two gates the core applies.
- *
- *  `settings::home_url` (settings.rs) falls back to `about:blank` for an empty or unparseable
- *  value, and `nav.home` (nav.rs) then refuses anything `require_navigable` rejects — http,
- *  https, or `about:blank` only. Both are reimplemented here rather than assumed, because a
- *  `settings.json` written before that allowlist existed can still hold a `file:` target, and
- *  on Android that value is what actually gets loaded. */
 function homeTarget(): string {
   const raw = (lastSettings?.homeUrl ?? '').trim();
   if (raw === '') return 'about:blank';
@@ -334,40 +247,13 @@ function homeTarget(): string {
   return 'about:blank';
 }
 
-/** Remember the full settings the core just returned, for `homeTarget` to read. */
 function remember(s: Settings): Settings {
   lastSettings = s;
   return s;
 }
 
-/**
- * How long to wait for a bulk-data thread before declaring it lost.
- *
- * The same bound the filter-list refresh uses, and for the same reason: the work is a
- * DETACHED thread whose result event is its last statement, so a panic before the emit
- * kills the thread silently and the promise would otherwise never settle. The generous
- * margin is deliberate — this catches a thread that will NEVER report, not a slow
- * machine. An import on a large backup over a slow disk is minutes of real work.
- */
 const BULK_RESULT_TIMEOUT_MS = 300_000;
 
-/**
- * Call a bulk-data channel and resolve with its REAL outcome.
- *
- * `data.export` / `data.import` are done on a background thread in the core, so the IPC
- * reply is only an acknowledgement and the result follows on the one-shot `data.bulkDone`
- * event. This turns the pair back into the single promise the IPC surface promises, which
- * is why no caller below had to change: `DataTab`, `App` and `MobileApp` still see
- * `Promise<DataExportResult>` / `Promise<DataImportResult>` and never an in-flight marker.
- *
- * `channel` is threaded through the event, so an export and an import in flight at the
- * same time each resolve their OWN promise and neither can be handed the other's result —
- * the reason the event carries it at all.
- *
- * The settlement rules are `awaitUpdateResult`'s, the same helper `lists.updateNow` uses
- * (and the same crate-side pattern `subs::update_now` follows); the timeout wording differs
- * because a lost export is not a lost filter list.
- */
 async function awaitBulkData<T extends DataExportResult | DataImportResult>(
   channel: string,
   payload: Record<string, unknown>,
@@ -794,13 +680,10 @@ export const aegis: AegisApi = {
     onState: (cb: (s: VaultState) => void) => on<VaultState>(IPC.evtVaultState, cb),
     onChanged: (cb: () => void) => on<void>(IPC.evtVaultChanged, cb),
   },
-  /** Form detection for autofill triggering */
   form: {
-    /** Trigger a login form scan in the current content webview */
     detectLoginForm(): Promise<FormLoginDetectedResult> {
       return dedupedCall<FormLoginDetectedResult>(IPC.formDetectLoginForm, {});
     },
-    /** Subscribe to login form detection events */
     onLoginFormDetected(cb: (result: FormLoginDetectedResult) => void) {
       return on<FormLoginDetectedResult>(IPC.evtFormDetectResult, cb);
     },
@@ -827,33 +710,24 @@ export const aegis: AegisApi = {
   },
 };
 
-/** Mobile-only: report whether a chrome sheet/menu is open so the native Android
- * Back button closes it first. No-op off Android. */
 export function setBackInterceptActive(active: boolean): void {
   androidBridge()?.setBackInterceptActive(active);
 }
 
-/** Mobile-only: hide/show the bottom action bar (the top-bar toggle). No-op off Android. */
 export function setBottomBarHidden(hidden: boolean): void {
   androidBridge()?.setBottomBarHidden(hidden);
 }
 
-/** Mobile-only: enter/exit chrome-hiding fullscreen (desktop parity). No-op off Android. */
 export function setFullscreen(on: boolean): void {
   androidBridge()?.setFullscreen(on);
 }
 
-/** Mobile-only: show/lazily-create the active tab's native WebView. No-op off Android.
- * Pass `isPrivate=true` for private (incognito) tabs so the native side uses an ephemeral
- * data partition (Task 7). */
 export function activateTab(id: number, url: string, isPrivate?: boolean): void {
   androidBridge()?.activateTab(id, url, isPrivate);
 }
-/** Mobile-only: destroy + forget a tab's native WebView. No-op off Android. */
 export function closeTab(id: number): void {
   androidBridge()?.closeTab(id);
 }
-/** Mobile-only: discard a tab's native WebView (idle-sweep), keeping the tab. No-op off Android. */
 export function discardTab(id: number): void {
   androidBridge()?.discardTab(id);
 }

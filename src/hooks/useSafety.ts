@@ -7,7 +7,6 @@ export function useSafety() {
 
   useEffect(() => {
     let active = true;
-    // BUG(F2): subscribe BEFORE the seed fetch, or an interstitial raised while
     let sawEvent = false;
     const unsubscribe = aegis.safety.onInterstitial((p) => {
       sawEvent = true;

@@ -1,10 +1,7 @@
-// src/hooks/useZoom.test.tsx
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { PRIMARY_VIEW_ID } from '../../shared/types';
 import type { ZoomState } from '../../shared/types';
-
-// --- mocks ---
 
 const zoomGet = vi.fn();
 const zoomSet = vi.fn();
@@ -40,12 +37,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   onChangedCallback = undefined;
 
-  // Default: zoom.get resolves to 1.0
   zoomGet.mockResolvedValue(makeZoomState());
-  // zoom.set and zoom.reset resolve immediately
   zoomSet.mockResolvedValue(makeZoomState());
   zoomReset.mockResolvedValue(makeZoomState());
-  // Capture the onChanged callback and return an unsubscribe fn
   onChanged.mockImplementation((cb: (s: ZoomState) => void) => {
     onChangedCallback = cb;
     return () => {};
@@ -58,17 +52,14 @@ describe('useZoom', () => {
 
     const { result } = renderHook(() => useZoom(PRIMARY_VIEW_ID));
 
-    // zoom.get should have been called with the active view id
     expect(zoomGet).toHaveBeenCalledWith(PRIMARY_VIEW_ID);
 
-    // Wait for the resolved promise to update state
     await act(async () => {});
 
     expect(result.current.factor).toBe(1.25);
   });
 
   it('initial factor defaults to ZOOM_DEFAULT (1.0) before get resolves', () => {
-    // zoom.get is pending (never resolves in this test)
     zoomGet.mockReturnValue(new Promise(() => {}));
 
     const { result } = renderHook(() => useZoom(PRIMARY_VIEW_ID));
@@ -84,7 +75,6 @@ describe('useZoom', () => {
   });
 
   it('zoomIn() calls zoom.set with the next step up from the current factor', async () => {
-    // factor seeds to 1.0
     const { result } = renderHook(() => useZoom(PRIMARY_VIEW_ID));
     await act(async () => {});
 
@@ -92,7 +82,6 @@ describe('useZoom', () => {
       result.current.zoomIn();
     });
 
-    // stepZoom(1.0, 1) === 1.1 on the ZOOM_STEPS ladder
     expect(zoomSet).toHaveBeenCalledWith(PRIMARY_VIEW_ID, 1.1);
   });
 
@@ -104,7 +93,6 @@ describe('useZoom', () => {
       result.current.zoomOut();
     });
 
-    // stepZoom(1.0, -1) === 0.9 on the ZOOM_STEPS ladder
     expect(zoomSet).toHaveBeenCalledWith(PRIMARY_VIEW_ID, 0.9);
   });
 
@@ -136,7 +124,6 @@ describe('useZoom', () => {
     const { result } = renderHook(() => useZoom(PRIMARY_VIEW_ID));
     await act(async () => {});
 
-    // onChanged callback captured during mount effect
     expect(onChangedCallback).toBeDefined();
 
     act(() => onChangedCallback!(makeZoomState({ factor: 1.75 })));
@@ -152,7 +139,6 @@ describe('useZoom', () => {
 
     act(() => onChangedCallback!(makeZoomState({ viewId: OTHER_VIEW_ID, factor: 2.0 })));
 
-    // Should remain at the seeded value
     expect(result.current.factor).toBe(1.0);
   });
 
@@ -182,8 +168,6 @@ describe('useZoom', () => {
     act(() => rerender({ id: OTHER_VIEW_ID }));
     await act(async () => {});
 
-    // After switching to OTHER_VIEW_ID, the current onChanged callback filters by OTHER_VIEW_ID.
-    // A ZoomState for the OLD PRIMARY_VIEW_ID should be ignored.
     act(() => onChangedCallback!(makeZoomState({ viewId: PRIMARY_VIEW_ID, factor: 3.0 })));
 
     expect(result.current.factor).toBe(1.0);

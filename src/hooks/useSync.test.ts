@@ -1,17 +1,3 @@
-// src/hooks/useSync.test.ts
-//
-// `useSync` owns the highest-sensitivity state machine in the app (E2E keys, the 24-word
-// recovery phrase, the account/device list), and it is the only domain hook with no test
-// file. Two bugs it had:
-//
-//   * F2 — the seed fetch was dispatched BEFORE the `sync.state` subscription, so a
-//     transition emitted in that window was lost. For this hook the consequence is concrete:
-//     `enableNew` returned only the phrase, adopted NO state of its own, and relied entirely
-//     on the event, so a lost event stranded the user in the setup view.
-//   * F9 — the mutating actions were plain last-resolved-wins with no in-flight guard.
-//
-// `subscribeBeforeFetch.test.tsx` covers the ordering property for every seeding hook; this
-// file covers the hook's own contract.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SyncDevice, SyncState, SyncVaultQuarantined } from '../../shared/types';
@@ -64,10 +50,8 @@ const mockSync = {
 
 vi.mock('../lib/ipcClient', () => ({ aegis: { sync: mockSync } }));
 
-// import after the mock is registered
 const { useSync } = await import('./useSync');
 
-/** A promise plus its resolver, so a test can hold an IPC reply open. */
 function deferred<T>(): { promise: Promise<T>; resolve(v: T): void; reject(e: unknown): void } {
   let resolve!: (v: T) => void;
   let reject!: (e: unknown) => void;
@@ -109,14 +93,8 @@ describe('useSync', () => {
         };
       },
     );
-    // A default so EVERY test gets a well-formed subscriber. Without it `onVaultQuarantined`
-    // returns `undefined` and the hook's cleanup throws `offQuarantine is not a function`,
-    // which fails all 16 unrelated tests the moment the hook starts subscribing. A test that
-    // wants the callbacks simply re-implements it.
     mockSync.onVaultQuarantined.mockImplementation(() => () => {});
   });
-
-  // ── seeding + subscription ────────────────────────────────────────────────
 
   it('seeds from sync.getState on mount and unsubscribes on unmount', async () => {
     const { result, unmount } = renderHook(() => useSync());
@@ -130,8 +108,6 @@ describe('useSync', () => {
   });
 
   it('subscribes BEFORE it fetches, so no transition can be lost (F2)', async () => {
-    // Record the dispatch order at call time, which is what decides the order the core
-    // processes the two requests in.
     const order: string[] = [];
     mockSync.onState.mockImplementation((cb: (s: SyncState) => void) => {
       order.push('listen');
@@ -167,8 +143,6 @@ describe('useSync', () => {
     expect(seen).toEqual(['a,b']);
     off();
   });
-
-  // ── server registration code + owner approval (audit Phase 1, D1/D2) ──────
 
   it('enableNew forwards a registration code, and sends none when there is none', async () => {
     mockSync.getState.mockResolvedValue(ENABLED);
@@ -211,11 +185,7 @@ describe('useSync', () => {
     expect(list).toEqual([{ deviceId: 'n', label: 'n', isThisDevice: false }]);
   });
 
-  // ── enableNew ─────────────────────────────────────────────────────────────
-
   it('enableNew returns the recovery phrase and leaves the setup view', async () => {
-    // The mount seed says "disabled"; the core says "enabled" from the next call on, which
-    // is what the engine reports once `enableNew` has committed.
     mockSync.getState.mockImplementationOnce(() => Promise.resolve(DISABLED));
     mockSync.getState.mockImplementation(() => Promise.resolve(ENABLED));
 
@@ -232,15 +202,11 @@ describe('useSync', () => {
   });
 
   it('enableNew re-seeds from the core so a MISSED sync.state event cannot strand the UI (F9)', async () => {
-    // The failure mode this pins: `enableNew` returns only the phrase, so before the fix it
-    // adopted no state at all and depended entirely on the `sync.state` event. Here that
-    // event NEVER arrives (the exact F2 loss) — the UI must still leave the setup view.
     mockSync.getState.mockImplementationOnce(() => Promise.resolve(DISABLED));
     mockSync.getState.mockImplementation(() => Promise.resolve(ENABLED));
 
     const { result } = renderHook(() => useSync());
     await act(async () => {});
-    // No stateCallbacks fire at all.
     await act(async () => {
       await result.current.enableNew();
     });
@@ -260,8 +226,6 @@ describe('useSync', () => {
     });
     expect(mockSync.enableNew).toHaveBeenLastCalledWith(undefined);
   });
-
-  // ── the other actions ─────────────────────────────────────────────────────
 
   it('enableFromPhrase adopts the returned state', async () => {
     const { result } = renderHook(() => useSync());
@@ -319,13 +283,9 @@ describe('useSync', () => {
     expect(result.current.state).toEqual(DISABLED);
   });
 
-  // ── getRecoveryPhrase: the confirm gate (F8) ───────────────────────────────
-
   it('getRecoveryPhrase refuses without an explicit confirmation and never calls the core', async () => {
     const { result } = renderHook(() => useSync());
     await act(async () => {});
-    // BUG(F8): the hook used to hardcode `{ confirm: true }`, which made the core's
-    // "gated on an explicit confirm" contract a bypass.
     await expect(result.current.getRecoveryPhrase(false)).rejects.toThrow(/confirmation/i);
     expect(mockSync.getRecoveryPhrase).not.toHaveBeenCalled();
   });
@@ -341,11 +301,7 @@ describe('useSync', () => {
     expect(phrase).toBe(PHRASE);
   });
 
-  // ── in-flight guard (F9) ──────────────────────────────────────────────────
-
   it('a superseded action cannot win the state (in-flight guard)', async () => {
-    // `unlock` is slow, `disable` is fast. Without a guard the late `unlock` reply would
-    // overwrite the newer `disable` and advertise a state the core has already left.
     const slowUnlock = deferred<SyncState>();
     mockSync.unlock.mockReturnValueOnce(slowUnlock.promise);
     mockSync.disable.mockResolvedValue(DISABLED);
@@ -356,7 +312,6 @@ describe('useSync', () => {
     let unlocking: Promise<void> | undefined;
     await act(async () => {
       unlocking = result.current.unlock('hunter2');
-      // Let the unlock request reach the core before the disable goes out.
       await Promise.resolve();
     });
     await act(async () => {
@@ -368,7 +323,6 @@ describe('useSync', () => {
     await act(async () => {
       await unlocking;
     });
-    // Still disabled: the older ticket lost.
     expect(result.current.state.enabled).toBe(false);
     expect(result.current.state.status).toBe('disabled');
   });
@@ -382,16 +336,6 @@ describe('useSync', () => {
     });
     expect(result.current.state.enabled).toBe(true);
   });
-  // ── the quarantine report ──────────────────────────────────────────────────
-  //
-  // A peer that pushes a forged or wrong-keyed vault record has it quarantined: never
-  // written, never merged, the local record untouched. `sync.rs` emits that as an EVENT and
-  // deliberately does NOT fail the pass, because a rejected forgery is a security outcome
-  // rather than a sync error. So the event is the ONLY channel by which the user can learn
-  // that somebody tried to write to their vault — and before this, nothing in the renderer
-  // subscribed to it, so the report went nowhere. `shared/ipcCatalog.drift.test.ts`'s
-  // direction 3 (which used to be blind because the transport satisfied its own search) is
-  // what found it.
   it('surfaces a quarantined vault record, because the event is the only report of a rejected write', async () => {
     const quarantineCbs: Array<(q: SyncVaultQuarantined) => void> = [];
     mockSync.onVaultQuarantined.mockImplementation((cb: (q: SyncVaultQuarantined) => void) => {
@@ -410,8 +354,6 @@ describe('useSync', () => {
     });
 
     await waitFor(() => {
-      // Wait for the OBSERVABLE first, then assert the mechanism: the mock fires
-      // synchronously but the hook's setState lands a microtask later.
       expect(result.current.quarantined).toEqual({ count: 1, uuids: ['forged-1'] });
     });
   });
@@ -430,9 +372,6 @@ describe('useSync', () => {
     });
     await waitFor(() => expect(result.current.quarantined?.count).toBe(2));
 
-    // A pass that quarantines nothing must not leave yesterday's attack on screen. The core
-    // only emits when the list is non-empty, so the hook also clears on a state transition
-    // that reports no quarantine — which is the `sync.state` path.
     act(() => {
       for (const cb of quarantineCbs) cb({ count: 0, uuids: [] });
     });

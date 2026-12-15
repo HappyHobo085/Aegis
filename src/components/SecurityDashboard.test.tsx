@@ -1,9 +1,3 @@
-// src/components/SecurityDashboard.test.tsx
-//
-// The dashboard derives a three-level verdict from six independent signals, and the
-// derivation is the part worth pinning: `statusOf` collapses them into
-// Strong / Standard / Relaxed, and getting a boundary wrong would tell the user they
-// are better protected than they are.
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -30,8 +24,6 @@ const fingerprint = (over: Partial<FingerprintState> = {}): FingerprintState => 
 const proxy = (over: Partial<ProxyState> = {}): ProxyState =>
   ({ active: false, uri: null, ...over }) as ProxyState;
 
-// Empty by DEFAULT so the dashboard's existing cases keep asserting the
-// non-exempt WebRTC row; a test that cares passes `webrtc: { exemptHosts: [host] }`.
 const webrtc = (over: Partial<WebrtcExemptState> = {}): WebrtcExemptState => ({
   exemptHosts: [],
   ...over,
@@ -48,7 +40,6 @@ const adblock = (over: Partial<AdblockState> = {}): AdblockState => ({
 const tab = (over: Partial<TabMeta> = {}): TabMeta =>
   ({ id: 1, title: 'Example', url: 'https://example.com/', private: false, ...over }) as TabMeta;
 
-/** A fully-hardened baseline; each test weakens exactly ONE signal. */
 function renderDashboard(
   over: {
     settings?: Settings;
@@ -101,8 +92,6 @@ describe('SecurityDashboard', () => {
       expect(status()).toBe('Strong');
     });
 
-    // Each of the four baseline signals is load-bearing: dropping any one must drop
-    // the verdict, or the dashboard would claim protection the user does not have.
     it('is Relaxed when HTTPS-only is off', () => {
       renderDashboard({ settings: settings({ httpsOnly: false }) });
       expect(status()).toBe('Relaxed');
@@ -123,7 +112,6 @@ describe('SecurityDashboard', () => {
       expect(status()).toBe('Relaxed');
     });
 
-    // private/proxy are BONUSES, not requirements — neither alone can reach Strong.
     it('is not Strong just because the tab is private', () => {
       renderDashboard({
         activeTab: tab({ private: true }),

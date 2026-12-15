@@ -1,12 +1,3 @@
-//! The core's contract-vector runner: every vector that runs on the mesh, driven through a small
-//! in-memory model of the protocol built ONLY from this crate's functions (`check_token`,
-//! `verify_account_root`, the bounds, `reject_client_poisoning_stamps`, `canonicalize_body`,
-//! `hlc_key`, `tie_ord`, `page_sorted`, and the `devices` rules over grow-only facts).
-//!
-//! It is the pure-function level of the contract: what a host built on this crate answers when it
-//! keeps facts instead of a stored owner and breaks ties with `tie_ord`, as the mesh service does.
-//! The native server is checked against the same files by `src/vectors_native.rs`; Meshnode runs
-//! them against its WASM service.
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use aegis_sync_core::auth::{check_token, unhex, verify_account_root, AuthToken};
@@ -29,7 +20,6 @@ fn vectors() -> Vec<Vector> {
     vector::load_all(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors"))
 }
 
-/// The brief's minimum set, plus the extra cases added with it. A rename must be deliberate.
 const REQUIRED: &[&str] = &[
     "healthz_ok",
     "auth_missing_401",
@@ -55,7 +45,6 @@ const REQUIRED: &[&str] = &[
     "bounds_bad_hlc_400",
 ];
 
-/// Host marks must stay few: each one is a place where the two hosts are allowed to disagree.
 const MAX_HOST_MARKS: usize = 2;
 
 #[test]
@@ -76,7 +65,6 @@ fn the_vector_set_is_complete_and_host_marks_are_few() {
     );
 }
 
-/// The templates expand to what the auth checks accept, and each tamper fails the check it names.
 #[test]
 fn the_templates_sign_with_the_fixed_keys_at_the_fixed_clock() {
     use aegis_sync_core::auth::AuthError;
@@ -153,8 +141,6 @@ fn every_mesh_vector_passes_against_the_core_model() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-// ---------------------------------------------------------------------------------- the model
-
 struct NoEntropy;
 impl Entropy for NoEntropy {
     fn fill(&mut self, buf: &mut [u8]) {
@@ -167,7 +153,6 @@ type Resp = (u16, Option<Value>);
 #[derive(Default)]
 struct Model {
     accounts: BTreeMap<String, AccountFacts>,
-    /// `(account, ns, uuid)`, so a range over `(account, ns)` is already in uuid order.
     records: BTreeMap<(String, String, String), WireRecord>,
     nonces: HashSet<(String, String)>,
 }
@@ -204,8 +189,6 @@ impl Model {
         self.accounts.get(acct).cloned().unwrap_or_default()
     }
 
-    /// Header parse, `check_token` at the fixed clock, the caller's admit rule, then the replay
-    /// check and record: the native `verify_auth` order.
     fn auth(
         &mut self,
         req: &Req,
@@ -278,9 +261,6 @@ impl Model {
             .take_while(|((a, n, _), _)| *a == acct && *n == ns)
             .map(|(_, r)| r)
             .collect();
-        // The mesh tie rule: a record whose full HLC another record in the namespace also holds,
-        // under a LOWER uuid, is served with `tie_ord` (where the native server would have
-        // reserved a counter).
         let served: Vec<WireRecord> = in_ns
             .iter()
             .map(|r| {
@@ -338,8 +318,6 @@ impl Model {
             &mut NoEntropy,
         );
         for (uuid, mut rec) in incoming {
-            // The mesh orders ties at read time with `tie_ord`; the native counter bump is not
-            // stored.
             rec.ord = None;
             let key = (acct.clone(), ns.clone(), uuid.clone());
             let keep = self
@@ -419,7 +397,6 @@ impl Model {
         })?;
         let f = self.accounts.entry(acct).or_default();
         if is_member(f, &dev) {
-            // Already a member: a re-registration refreshes the label, as natively.
             f.labels.push(LabelFact {
                 device_id: dev,
                 label,

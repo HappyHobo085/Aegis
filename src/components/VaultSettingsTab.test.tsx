@@ -1,4 +1,3 @@
-// src/components/VaultSettingsTab.test.tsx
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,7 +11,6 @@ vi.mock('../lib/toast', () => ({
 }));
 import { confirm, toast } from '../lib/toast';
 
-// ---- fake vault record ----
 function makeRecord(over: Partial<VaultRecord> = {}): VaultRecord {
   return {
     uuid: 'uuid-1',
@@ -25,7 +23,6 @@ function makeRecord(over: Partial<VaultRecord> = {}): VaultRecord {
   };
 }
 
-// ---- state presets ----
 const noVault: VaultState = {
   exists: false,
   unlocked: false,
@@ -48,7 +45,6 @@ const unlocked: VaultState = {
   syncEnabled: false,
 };
 
-// ---- fake hook factory ----
 function fakeVault(over: Partial<UseVault> = {}): UseVault {
   return {
     state: noVault,
@@ -64,7 +60,6 @@ function fakeVault(over: Partial<UseVault> = {}): UseVault {
   } as unknown as UseVault;
 }
 
-// ---- mock clipboard + confirm ----
 beforeEach(() => {
   vi.clearAllMocks();
   (confirm as ReturnType<typeof vi.fn>).mockResolvedValue(true);
@@ -73,9 +68,6 @@ beforeEach(() => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 1. No vault yet
-// ---------------------------------------------------------------------------
 describe('VaultSettingsTab — no vault (exists:false)', () => {
   it('renders a Create vault form with master password and confirm fields', () => {
     render(<VaultSettingsTab vault={fakeVault()} />);
@@ -112,9 +104,6 @@ describe('VaultSettingsTab — no vault (exists:false)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 2. Locked vault
-// ---------------------------------------------------------------------------
 describe('VaultSettingsTab — locked (exists:true, unlocked:false)', () => {
   it('renders an Unlock form showing the saved-password count', () => {
     render(<VaultSettingsTab vault={fakeVault({ state: locked })} />);
@@ -168,9 +157,6 @@ describe('VaultSettingsTab — locked (exists:true, unlocked:false)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 3. Unlocked vault
-// ---------------------------------------------------------------------------
 describe('VaultSettingsTab — unlocked', () => {
   function renderUnlocked(vaultOver: Partial<UseVault> = {}) {
     return render(<VaultSettingsTab vault={fakeVault({ state: unlocked, ...vaultOver })} />);
@@ -178,9 +164,6 @@ describe('VaultSettingsTab — unlocked', () => {
 
   it('does NOT claim autofill it cannot do (honest UI copy)', () => {
     renderUnlocked();
-    // The notice used to say "Aegis can autofill login forms on websites", but the autofill
-    // badge is not rendered anywhere in the chrome — the repo's convention is that the copy
-    // never promises a capability the user cannot reach.
     expect(screen.queryByText(/can autofill/i)).not.toBeInTheDocument();
     expect(screen.getByText(/does not fill login forms for you yet/i)).toBeInTheDocument();
   });
@@ -222,8 +205,6 @@ describe('VaultSettingsTab — unlocked', () => {
 
   it('the add-entry password field is type="password"', () => {
     renderUnlocked();
-    // Use getByLabelText with exact-match pattern to avoid collision with
-    // password fields from loaded records in other states
     expect(screen.getByLabelText(/^password$/i)).toHaveAttribute('type', 'password');
   });
 
@@ -232,7 +213,6 @@ describe('VaultSettingsTab — unlocked', () => {
     const add = vi.fn(async () => [record]);
     const list = vi.fn(async () => [record]);
     renderUnlocked({ add, list });
-    // Use anchored patterns to avoid matching aria-labels on record-row buttons
     await userEvent.type(screen.getByLabelText(/^site$/i), 'https://example.com');
     await userEvent.type(screen.getByLabelText(/^username$/i), 'alice');
     await userEvent.type(screen.getByLabelText(/^password$/i), 'secret123');
@@ -253,10 +233,7 @@ describe('VaultSettingsTab — unlocked', () => {
       list,
       state: { exists: true, unlocked: true, count: 1, undecryptable: 0, syncEnabled: false },
     });
-    // Trigger list load (simulate unlock done)
     await screen.findByText('https://example.com', {}, { timeout: 200 }).catch(() => {});
-    // The component calls list() on mount when unlocked
-    // Wait a tick for the async list() to resolve
     await vi.waitFor(() => expect(list).toHaveBeenCalled());
   });
 
@@ -264,14 +241,11 @@ describe('VaultSettingsTab — unlocked', () => {
     const record = makeRecord({ password: 'hunter2' });
     const list = vi.fn(async () => [record]);
     renderUnlocked({ list });
-    // Wait for list to be loaded and rendered
     await vi.waitFor(() => {
       expect(screen.queryByText('alice')).toBeInTheDocument();
     });
-    // By default the password should be masked, not 'hunter2'
     expect(screen.queryByText('hunter2')).not.toBeInTheDocument();
     expect(screen.getByText('••••••••')).toBeInTheDocument();
-    // Click the Show toggle
     const showBtn = screen.getByRole('button', { name: /show password for/i });
     await userEvent.click(showBtn);
     expect(screen.getByText('hunter2')).toBeInTheDocument();
@@ -320,14 +294,7 @@ describe('VaultSettingsTab — unlocked', () => {
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't copy"));
   });
 
-  // BUG(F6): the 60s clipboard-clear timer handle was never stored, so a second Copy could
-  // not cancel the first and the FIRST timer wiped whatever was copied most recently.
   describe('the 60s clipboard-clear timer', () => {
-    /**
-     * Render the unlocked list with REAL timers (the `list()` round-trip is awaited by a
-     * `waitFor` that would deadlock against fakes), THEN switch to fake timers so the 60s
-     * window is instant and deterministic.
-     */
     async function renderTwoRecords() {
       const first = makeRecord({ site: 'https://a.test', password: 'secret-a' });
       const second = makeRecord({ site: 'https://b.test', password: 'secret-b' });
@@ -365,16 +332,13 @@ describe('VaultSettingsTab — unlocked', () => {
 
       const buttons = screen.getAllByRole('button', { name: /copy password for/i });
       fireEvent.click(buttons[0]);
-      // 59s elapse — then the user copies a DIFFERENT secret.
       await advance(59_000);
       fireEvent.click(buttons[1]);
       expect(writeText).toHaveBeenLastCalledWith('secret-b');
 
-      // One second later the FIRST timer would have fired. It must not.
       await advance(1_000);
       expect(writeText).not.toHaveBeenCalledWith('');
 
-      // The second secret is still on the clipboard until ITS own 60s elapse.
       await advance(58_999);
       expect(writeText).not.toHaveBeenCalledWith('');
       await advance(1);
@@ -382,9 +346,6 @@ describe('VaultSettingsTab — unlocked', () => {
     });
 
     it('STILL clears 60s after a copy when Settings closes first (audit 5.4)', async () => {
-      // The UI promises "clipboard clears in 60s". Cancelling the timer on unmount (the old
-      // F6 behaviour) left the password on the clipboard indefinitely whenever the user closed
-      // Settings within that minute — the common case. The timer is module-level now.
       const { unmount } = await renderTwoRecords();
       const writeText = navigator.clipboard.writeText as ReturnType<typeof vi.fn>;
       writeText.mockClear();
@@ -409,7 +370,6 @@ describe('VaultSettingsTab — unlocked', () => {
       await renderTwoRecords();
       fireEvent.click(screen.getAllByRole('button', { name: /copy password for/i })[1]);
       await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith('secret-b'));
-      // The first copy's timer would fire 30s from now; it must not wipe secret-b early.
       await advance(30_000);
       expect(writeText).not.toHaveBeenCalledWith('');
       await advance(30_000);
@@ -423,7 +383,6 @@ describe('VaultSettingsTab — unlocked', () => {
     const list = vi.fn(async () => [record]);
     renderUnlocked({ remove, list });
     await vi.waitFor(() => expect(screen.queryByText('alice')).toBeInTheDocument());
-    // The list fn was called on mount; reset so we can assert the refresh call
     list.mockClear();
     const deleteBtn = screen.getByRole('button', { name: /delete entry for/i });
     await userEvent.click(deleteBtn);

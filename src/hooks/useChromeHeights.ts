@@ -2,10 +2,6 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { TOOLBAR_H, FAVBAR_H, TABSTRIP_H, WORKSPACE_BAR_H, FIND_BAR_H } from '../lib/layout';
 
-/**
- * CSS selectors for each chrome element, keyed by a stable short name.
- * Used to measure the element's height once on mount.
- */
 const SELECTORS = {
   tabstrip: '.tabstrip',
   toolbar: '.toolbar',
@@ -16,7 +12,6 @@ const SELECTORS = {
 
 type ChromeKey = keyof typeof SELECTORS;
 
-/** Fallback heights when the element is not in the DOM or not yet measured. */
 const FALLBACKS: Record<ChromeKey, number> = {
   tabstrip: TABSTRIP_H,
   toolbar: TOOLBAR_H,
@@ -25,7 +20,6 @@ const FALLBACKS: Record<ChromeKey, number> = {
   workspacebar: WORKSPACE_BAR_H,
 };
 
-/** Public return type — camelCase names with H-suffix for individual heights. */
 export interface ChromeHeights {
   tabStripH: number;
   toolbarH: number;
@@ -35,7 +29,6 @@ export interface ChromeHeights {
   topInset: number;
 }
 
-/** Map internal lowercase key to public camelCase key. */
 const KEY_MAP: Record<ChromeKey, keyof ChromeHeights> = {
   tabstrip: 'tabStripH',
   toolbar: 'toolbarH',
@@ -44,41 +37,15 @@ const KEY_MAP: Record<ChromeKey, keyof ChromeHeights> = {
   workspacebar: 'workspaceBarH',
 };
 
-/** Initial (fallback) values in the public shape. */
 const INITIAL: ChromeHeights = {
   tabStripH: FALLBACKS.tabstrip,
   toolbarH: FALLBACKS.toolbar,
   favBarH: FALLBACKS.favbar,
   findBarH: FALLBACKS.findbar,
   workspaceBarH: FALLBACKS.workspacebar,
-  // BUG(F33): this used to add FIND_BAR_H, but the MEASURED `topInset` (below) adds
   topInset: TABSTRIP_H + TOOLBAR_H + FAVBAR_H + WORKSPACE_BAR_H,
 };
 
-/**
- * Measure actual chrome element heights from the DOM with `getBoundingClientRect`, falling
- * back to the `layout.ts` constants when an element is absent (FindBar closed,
- * WorkspaceSwitcher hidden) or unmeasured.
- *
- * Chrome element heights are fixed by CSS — they never change at runtime. Only element
- * *presence* changes (the FindBar appears/disappears, the favourites bar is toggled, the
- * WorkspaceSwitcher is shown). Absent elements return 0 (they take no space); present
- * elements return their measured height (or the constant if measurement fails).
- *
- * Re-measurement is gated on a *presence signature*: the effect runs after every commit
- * (it has NO dependency array) and bails unless the set of present elements changed.
- *
- * BUG(F1): the effect used to be keyed on `[containerRef]`. `containerRef` is a `useRef`
- * object created once in `App.tsx` and never reassigned, so that dependency is referentially
- * stable and the body ran EXACTLY ONCE, EVER — the signature check below was dead code. After
- * one "Toggle favorites bar" the bar was gone but `favBarH` stayed 36 forever, leaving a
- * permanent 36px gap above the content webview until restart.
- *
- * Why "every commit" rather than a ResizeObserver/MutationObserver: those create feedback
- * loops with React re-renders and `setContentInset`. A commit-time effect that bails on an
- * unchanged signature is equally cheap (5 `querySelector` calls) and cannot loop, because
- * `setHeights` is only reached when the signature actually flipped.
- */
 export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): ChromeHeights {
   const [heights, setHeights] = useState<ChromeHeights>(INITIAL);
   const measured = useRef(false);
@@ -111,7 +78,6 @@ export function useChromeHeights(containerRef: RefObject<HTMLElement | null>): C
 
     measured.current = true;
     setHeights(next);
-    // BUG(F1): no dependency array — see the doc comment. Keying this on
   });
 
   return heights;
