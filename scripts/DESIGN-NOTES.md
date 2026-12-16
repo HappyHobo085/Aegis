@@ -54,6 +54,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - The stale-dist floor is `biggest < 1024` bytes. A 500-byte "bundle" would otherwise sail under budget. A missing `dist/assets` fails with a message pointing at `npm run build:renderer`, because the gate measures `dist/` and does not build it.
 - The label is `kind.toUpperCase().padEnd(3)` and is interpolated into prose too, so the messages contain a real double space ("gzipped JS is", "Largest JS asset"). `cliGates.test.mjs` pins them verbatim.
 
+### `check-design-notes.mjs`
+
+- Thin I/O entry point for `designNotesCheck.mjs`: lists files with `git ls-files`, drops tracked-but-deleted paths (so a working-tree delete is judged on disk, not by the index), and prints one `::error::` line per problem. All rules live in the pure module, which is what the tests import; this file earns no v8 coverage for the same reason as the other CLI gates.
+
 ### `check-npm-audit.mjs`
 
 - `runAuditJson` uses `execSync('npm audit --json')` with a fixed command string through the shell. On Windows npm is `npm.cmd`, which Node will not launch without a shell. An args array plus `shell: true` is deprecated (DEP0190). When npm exits non-zero, stdout is recovered from the thrown error. This is the NORMAL path for a report with findings.
@@ -120,6 +124,13 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - The "live `vitest.config.ts`" tests pin that the real config still parses. `src/main.tsx` and `src/testFixtures/**` must be present, and `node_modules/**` (the `projects[].test.exclude` entry) must NOT leak in. A reshaped config therefore breaks a test, not the gate silently.
 - The `exclusionGate` test injects a fake `run` so the base appears to hold a shorter list. It asserts that the live config's extra entries fail and that a null ref makes no git call at all.
 - `baselineLoweringSkipMessage` has a test for a missing `base` argument. A caller that forgets to resolve the ref must still get a usable message ("no-base-ref"), not "undefined".
+
+### `designNotesCheck.mjs`
+
+- Enforces the agent-friendly layout (1.0 design D11): every production source file starts with `// Design notes: <notes file> § <key>` (line 2 after a shebang) and has a `` ### `<key>` `` section in its nearest ancestor `DESIGN-NOTES.md`, where the key is the path relative to that notes file's directory. A section naming a missing file is an error, so a rename or split cannot leave stale notes behind.
+- The header points by path, not a Markdown anchor, because anchor slugs change when a heading's wording does.
+- Out of scope: test files (`*.test.*`, `tests.rs`, `src/testFixtures/`) and `*.d.ts`. `src-tauri/src/*.js` are page payloads injected into every site, so they need a section but carry no header (no comment ships to web pages).
+- Pure: takes `files`, `read` and `exists`, so the tests run on an in-memory tree.
 
 ### `deploy-android.sh`
 

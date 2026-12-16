@@ -154,6 +154,11 @@ that path is `src-tauri/.cargo/audit.toml`.
   `sandbox(...)` call in `cliGates.test.mjs` too: without it the CLI cannot resolve the
   module from the temp dir it was copied into, and every case fails on an import error
   instead of on the behaviour it is testing.
+- **`check-design-notes.mjs`** (`npm run check:design-notes`, `web` job after lint) —
+  every production source file's first line names its `DESIGN-NOTES.md` section
+  (`// Design notes: <notes> § <key>`), every such file has that section, and no
+  section names a file that is gone. Rules live in the pure `designNotesCheck.mjs`
+  (tested by `designNotesCheck.test.mjs`).
 - **`check-bundle-size.mjs`**, **`check-android-versioncode.mjs`** — the other two
   CI gates (gzipped `dist/assets` vs `BUDGETS`; Android `versionCode` monotonicity
   vs `AEGIS_BASE_REF`). They are top-level CLIs like `check-npm-audit.mjs`, with
