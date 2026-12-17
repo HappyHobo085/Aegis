@@ -939,21 +939,105 @@
         "covered": 0
       }
     },
-    "src-tauri/src/vault.rs": {
+    "src-tauri/src/vault/backoff.rs": {
       "lines": {
-        "total": 1020,
-        "covered": 928,
-        "pct": 90.98
+        "total": 37,
+        "covered": 35,
+        "pct": 94.59
       },
       "statements": {
-        "total": 1854,
-        "covered": 1625,
-        "pct": 87.65
+        "total": 58,
+        "covered": 56,
+        "pct": 96.55
       },
       "functions": {
-        "total": 126,
-        "covered": 88,
-        "pct": 69.84
+        "total": 3,
+        "covered": 3,
+        "pct": 100
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/dispatch.rs": {
+      "lines": {
+        "total": 310,
+        "covered": 284,
+        "pct": 91.61
+      },
+      "statements": {
+        "total": 538,
+        "covered": 491,
+        "pct": 91.26
+      },
+      "functions": {
+        "total": 22,
+        "covered": 11,
+        "pct": 50
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/mod.rs": {
+      "lines": {
+        "total": 244,
+        "covered": 225,
+        "pct": 92.21
+      },
+      "statements": {
+        "total": 452,
+        "covered": 404,
+        "pct": 89.38
+      },
+      "functions": {
+        "total": 47,
+        "covered": 35,
+        "pct": 74.47
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/seal.rs": {
+      "lines": {
+        "total": 274,
+        "covered": 258,
+        "pct": 94.16
+      },
+      "statements": {
+        "total": 534,
+        "covered": 469,
+        "pct": 87.83
+      },
+      "functions": {
+        "total": 37,
+        "covered": 29,
+        "pct": 78.38
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/sync_bridge.rs": {
+      "lines": {
+        "total": 155,
+        "covered": 126,
+        "pct": 81.29
+      },
+      "statements": {
+        "total": 272,
+        "covered": 205,
+        "pct": 75.37
+      },
+      "functions": {
+        "total": 17,
+        "covered": 10,
+        "pct": 58.82
       },
       "branches": {
         "total": 0,

@@ -1656,7 +1656,7 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   from the shield count. (WebKit also negative-caches a blocked URL, a separate reason a
   page of _static_ ad URLs under-counts on reload — moot for real, per-request-unique ad
   URLs.)
-- **Password vault** — `vault.rs`: Phase A encrypted-at-rest credential manager (NO
+- **Password vault** — `vault/`: Phase A encrypted-at-rest credential manager (NO
   autofill, NO page→core bridge — locked decision). Pure Rust core with **zero
   platform-gated code** (`#[cfg(target_os=…)]` appears only in the `#[cfg(test)]`
   block) → identical on Linux / Windows / macOS / Android. Key design points:
@@ -1687,7 +1687,7 @@ records[{uuid, updatedAt, nonce, ct}]}`. The only cleartext fields are the
     `is_sync_enabled` and `state_json` are not.
   - **The vault DOES sync**, but only under four conditions that must all hold — see
     the `sync_vault.rs` entry in `DESIGN-NOTES.md` (the canonical design note) and the
-    `vault.rs` entry. The old bridge was removed because it merged remote records by `updatedAt`
+    `src/vault/*` entries. The old bridge was removed because it merged remote records by `updatedAt`
     _without decrypting them_, which let a peer overwrite a real credential with
     permanently unreadable ciphertext. What replaced it fixes both halves of that: - **Portability.** The cross-device failure was never "the Argon2id salt is secret" —
     a salt is public by design and is stored in plaintext in `vault.json`. It was that

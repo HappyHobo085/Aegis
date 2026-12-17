@@ -342,7 +342,7 @@ cover the config validation instead. Per-platform parity matrix:
 
 **Remaining roadmap features:** password-vault autofill (Phase B — the plumbing is live but
 inert: `vault_inject.js` is injected and the core answers `vault.*`, but the page has no
-bridge to ask while `withGlobalTauri` is off; see `vault.rs` in `src-tauri/DESIGN-NOTES.md`), anti-fingerprinting
+bridge to ask while `withGlobalTauri` is off; see the `src/vault/*` sections in `src-tauri/DESIGN-NOTES.md`), anti-fingerprinting
 runtime verifies, and content-webview proxy macOS tier. The roadmap that tracked these was
 deleted in commit 58d2c4b; `CHANGELOG.md` and the status sections of the per-folder
 `AGENTS.md` files are the current record of what is and is not done.

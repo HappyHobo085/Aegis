@@ -1028,7 +1028,7 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 
 **Tests (`hooks/useVault.test.ts`):**
 
-- The `unlock(wrong)` test uses the REAL message from `vault.rs` (`wrong master password`), covering both the decrypt failure and the verifier mismatch. `toThrow` matches on a substring, so a shorter mock string would pass against a product that said something else. The match is anchored (`/^wrong master password$/`) so it pins what a user actually sees.
+- The `unlock(wrong)` test uses the REAL message from `vault/` (`wrong master password`), covering both the decrypt failure and the verifier mismatch. `toThrow` matches on a substring, so a shorter mock string would pass against a product that said something else. The match is anchored (`/^wrong master password$/`) so it pins what a user actually sees.
 
 ### `hooks/useWebrtcExempt.ts`
 
@@ -1200,7 +1200,7 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - `view.setChromeOverlay` on Android calls `a.setContentHidden(active)`, because the content view is a native WebView that Rust `view.rs` cannot reach.
 - `permissions.resolve` on Android goes ONLY over the bridge (`a.resolvePermission`). Android owns the pending request natively, and also issuing the channel would be a second no-op resolve (the non-Linux arm cannot reach the request) that looks as if it worked.
 - `update.restartToInstall` on Android opens the releases page, because it cannot self-install via the Tauri updater. Desktop restarts into the installed update.
-- The Phase B `vault.autofill` and `autofillSuggestions` channels have Rust handlers (`vault.rs`) but no UI surface calls them. The chrome-side autofill chain (`AutofillBadge`, `useVaultDomainSuggestions`, `useVaultAutofill`) was deleted as dead, unmounted code. The channels stay declared because the Rust `vault.rs` unit tests cover seal/unlock and suggestion paths directly, and deleting them would break that coverage.
+- The Phase B `vault.autofill` and `autofillSuggestions` channels have Rust handlers (`vault/dispatch.rs`) but no UI surface calls them. The chrome-side autofill chain (`AutofillBadge`, `useVaultDomainSuggestions`, `useVaultAutofill`) was deleted as dead, unmounted code. The channels stay declared because the Rust `vault.rs` unit tests cover seal/unlock and suggestion paths directly, and deleting them would break that coverage.
 - There is no IPC channel for reading the allowlist. It is modified only through toggle/remove/clear, so allowlist reads have no `DEDUP_WINDOWS` entry. `adblockGetState` is not a substitute.
 
 **Tests (`lib/ipcClient.test.ts`):**

@@ -18,6 +18,10 @@ fn no_production_code_resolves_the_app_data_dir_past_the_cached_copy() {
         ("sync_vault.rs", include_str!("sync_vault.rs")),
         ("tabs.rs", include_str!("tabs.rs")),
         ("vault/mod.rs", include_str!("vault/mod.rs")),
+        ("vault/backoff.rs", include_str!("vault/backoff.rs")),
+        ("vault/dispatch.rs", include_str!("vault/dispatch.rs")),
+        ("vault/seal.rs", include_str!("vault/seal.rs")),
+        ("vault/sync_bridge.rs", include_str!("vault/sync_bridge.rs")),
     ];
     let production = |src: &str| -> String {
         let head = src

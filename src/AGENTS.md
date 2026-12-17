@@ -470,7 +470,7 @@ canceled`) passed because of the defect and named a "canceled" state the flow
   `useLoginFormDetector` (whose only job was an unconditional 2 s `form.detectLoginForm`
   poll behind that badge), was deleted as dead, unmounted code. `vault.autofill` and
   `vault.autofillSuggestions` remain declared in `shared/types.ts` and **do** work in Rust —
-  they are covered by `vault.rs`'s own unit tests (dispatch + search + suggestions).
+  they are covered by `vault/tests.rs`'s unit tests (dispatch + search + suggestions).
   **`form.detectLoginForm` is different: it is declared but the core REFUSES it** (`Err`, not
   `Ok`). A content webview has no Tauri capability and `withGlobalTauri` is off, so the page
   cannot `emit` a detection result back, and there is no injected content→core callback to
