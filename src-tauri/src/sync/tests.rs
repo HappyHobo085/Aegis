@@ -1352,9 +1352,23 @@ fn the_mesh_resolver_hands_out_loopback_and_delegates_a_plain_name() {
     assert!(mesh_localhost_addrs("127.0.0.1").is_ok());
 }
 
+fn sync_production_source() -> String {
+    let mut src = crate::test_support::rust_production_source(include_str!("mod.rs"));
+    for part in [
+        include_str!("transport.rs"),
+        include_str!("pass.rs"),
+        include_str!("device.rs"),
+        include_str!("dispatch.rs"),
+    ] {
+        src.push('\n');
+        src.push_str(part);
+    }
+    src
+}
+
 #[test]
 fn both_sync_clients_resolve_the_mesh_name_themselves() {
-    let src = crate::test_support::rust_production_source(include_str!("mod.rs"));
+    let src = sync_production_source();
     let count = src
         .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")
         .count();
@@ -1366,7 +1380,7 @@ fn both_sync_clients_resolve_the_mesh_name_themselves() {
 
 #[test]
 fn every_sync_client_builder_sets_the_mesh_resolver() {
-    let src = crate::test_support::rust_production_source(include_str!("mod.rs"));
+    let src = sync_production_source();
     let builders = src.matches("Client::builder()").count();
     let resolvers = src
         .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")

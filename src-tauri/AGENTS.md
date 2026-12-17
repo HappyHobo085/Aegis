@@ -649,7 +649,7 @@ true`. **No boot fetch** (deliberate): the baked-in `adblock_lists` copies alrea
       `refresh_all`. `fetch_in_background` is spawned AFTER the lock is released; the cache
       unlink and `reinstall_adblock` in `remove` are outside it.
     - `settings.rs` via `with_settings_store_lock` (name `"settings"`, deliberately NOT a
-      `SYNCABLE` name — the settings namespace is merged by its own closure in `sync.rs`, not
+      `SYNCABLE` name — the settings namespace is merged by its own closure in `sync/pass.rs`, not
       by `sync_stores::merge_into`): `apply_local` (the `settings.set` region), `merge_remote`,
       `apply_imported`, and `sync_records` — the last looks like a reader but
       `ensure_sync_projection` PERSISTS `settings-sync.json` on first use. Unlocked inner
@@ -1215,7 +1215,7 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   the three calls the Kotlin side makes. Those pins neutralise the KOTLIN side, and
   the Rust-side pins (`verdict` answering `allow` for a stored deny, `persist`
   appending instead of replacing) cover the decision half.
-- **E2E sync ("F2b") + crypto** — `sync.rs` (per-namespace pull→merge→push over
+- **E2E sync ("F2b") + crypto** — `sync/` (per-namespace pull→merge→push over
   `reqwest::blocking`, `GET/POST /v1/records`, a debounced periodic background pass),
   `sync_auth.rs` (per-device **Ed25519** signed access tokens — the server authorizes
   iff the signature verifies and the device pubkey is registered; **v2, request-bound**: the
@@ -1663,7 +1663,7 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   - **Crypto:** master password → Argon2id (OWASP params, per-vault 32-byte random
     salt) → 32-byte DEK (`Zeroizing<[u8;32]>`). Records sealed individually with
     XChaCha20-Poly1305 via `crypto::seal`/`crypto::open`. AAD binds `ns|uuid|updatedAt`
-    so record splicing fails authentication. Same crypto as `sync.rs` — no new cipher.
+    so record splicing fails authentication. Same crypto as `sync/` — no new cipher.
   - **File layout on disk:** `vault.json` holds `{v, kdf, salt, verifier{nonce,ct},
 records[{uuid, updatedAt, nonce, ct}]}`. The only cleartext fields are the
     non-secret KDF salt and per-record routing (uuid, updatedAt). Written via
@@ -2259,13 +2259,30 @@ timing spread, and it is why CI run 36635754260 read `total lines 85.26% (17636/
 three local runs on the identical tree all read 85.45%.
 
 **So the two unset `env -u`s reproduce the no-D-Bus condition, not the no-keyring one, and a
-locally measured baseline is therefore NOT the floor CI enforces.** The committed numbers
-here are CI's own, taken from run 36635754260 and carried into `src-tauri/coverage-baseline.json`
+locally measured baseline is therefore NOT the floor CI enforces.** Until 2026-12-17 the committed numbers
+were CI's own, taken from run 36635754260 and carried into `src-tauri/coverage-baseline.json`
 by hand, with each total asserted to equal the sum of the per-file records so the file stays
 internally consistent. That is the one place in this repo where a committed threshold is a
 measurement this machine could not take, and the reason is recorded here rather than left to
 be rediscovered. **Regenerate the floor from a CI run, or from a box where `add_key` genuinely
 fails — never from a dev box, and never from one run.**
+
+**A dev box can be made into that box.** Since 2026-12-17 (the source split moved tests into
+sibling `tests.rs` files, which cargo-llvm-cov does not report) the baseline has been measured
+locally with `add_key` denied by seccomp inside a transient user unit, on top of the two `env -u`s:
+
+```bash
+systemd-run --user --quiet --wait --pipe -p WorkingDirectory="$PWD" \
+  -p SystemCallFilter='~add_key' -p SystemCallErrorNumber=EPERM \
+  env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR PATH="$HOME/.cargo/bin:/usr/bin:/bin" \
+  HOME="$HOME" CARGO_LLVM_COV_TARGET_DIR="$HOME/.cache/aegis-llvmcov" \
+  cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --json > llvmcov.json
+node scripts/rust-coverage-baseline.mjs llvmcov.json
+```
+
+`CARGO_LLVM_COV_TARGET_DIR` is there because the repo's vfat volume fails build scripts with
+"Text file busy". Even so, `sync.rs` (now `sync/`) alternated 735 / 767 covered lines between
+runs, so take the lower run and ratchet a second report against it before committing.
 
 **`statements` is llvm `regions`, not an istanbul statement.** A region is a code
 span, not an expression. The label is a deliberate fiction that exists so the
@@ -3817,7 +3834,7 @@ contract and absent from the code, or present in the code and wrong in the label
     `*.mesh.localhost` to loopback itself and delegates every other host to the system resolver.
     That is correct by construction because `mesh-gateway` refuses a non-loopback
     `gateway.listen` and routes a service purely by its Host name, so the address of any mesh
-    URL is always this machine. Wired into BOTH blocking client builders in `sync.rs` (the
+    URL is always this machine. Wired into BOTH blocking client builders in `sync/transport.rs` (the
     request path and the healthz probe) and pinned by
     `both_sync_clients_resolve_the_mesh_name_themselves` (a `rust_production_source` pin, since
     a built `Client` cannot be introspected), with the mapping kept pure as

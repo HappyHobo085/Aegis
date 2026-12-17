@@ -37,9 +37,9 @@
   ],
   "total": {
     "lines": {
-      "total": 17924,
-      "covered": 15132,
-      "pct": 84.42
+      "total": 17927,
+      "covered": 15135,
+      "pct": 84.43
     },
     "statements": {
       "total": 30444,
@@ -708,21 +708,105 @@
         "covered": 0
       }
     },
-    "src-tauri/src/sync.rs": {
+    "src-tauri/src/sync/device.rs": {
       "lines": {
-        "total": 1148,
-        "covered": 735,
-        "pct": 64.02
+        "total": 136,
+        "covered": 118,
+        "pct": 86.76
       },
       "statements": {
-        "total": 1906,
-        "covered": 1134,
-        "pct": 59.5
+        "total": 208,
+        "covered": 177,
+        "pct": 85.1
       },
       "functions": {
-        "total": 117,
-        "covered": 60,
-        "pct": 51.28
+        "total": 12,
+        "covered": 8,
+        "pct": 66.67
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/dispatch.rs": {
+      "lines": {
+        "total": 240,
+        "covered": 174,
+        "pct": 72.5
+      },
+      "statements": {
+        "total": 397,
+        "covered": 265,
+        "pct": 66.75
+      },
+      "functions": {
+        "total": 13,
+        "covered": 4,
+        "pct": 30.77
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/mod.rs": {
+      "lines": {
+        "total": 234,
+        "covered": 151,
+        "pct": 64.53
+      },
+      "statements": {
+        "total": 383,
+        "covered": 247,
+        "pct": 64.49
+      },
+      "functions": {
+        "total": 33,
+        "covered": 20,
+        "pct": 60.61
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/pass.rs": {
+      "lines": {
+        "total": 320,
+        "covered": 124,
+        "pct": 38.75
+      },
+      "statements": {
+        "total": 560,
+        "covered": 185,
+        "pct": 33.04
+      },
+      "functions": {
+        "total": 30,
+        "covered": 11,
+        "pct": 36.67
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/transport.rs": {
+      "lines": {
+        "total": 221,
+        "covered": 171,
+        "pct": 77.38
+      },
+      "statements": {
+        "total": 358,
+        "covered": 260,
+        "pct": 72.63
+      },
+      "functions": {
+        "total": 29,
+        "covered": 17,
+        "pct": 58.62
       },
       "branches": {
         "total": 0,

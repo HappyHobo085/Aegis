@@ -234,7 +234,7 @@ for the honest per-platform framing.) Android browses + ad-blocks + is secure
 GUI-runtime-verified. iOS is unstarted (needs macOS + Xcode).
 
 **Privacy & sync subsystems (DONE).** Beyond browse/ad-block/security, the following
-are shipped across platforms: **E2E sync** (`sync.rs` pull→merge→push, `sync_auth.rs`
+are shipped across platforms: **E2E sync** (`sync/` pull→merge→push, `sync_auth.rs`
 Ed25519 device tokens, `sync_stores.rs` HLC-LWW merge; self-hosted `sync-server/`),
 **WebRTC IP-leak defense** (`webrtc_shim.rs` + the `webrtcPolicy` setting, with native
 Linux/Windows backstops), the **atomic store-write** path (`jsonstore::write_atomic`),
