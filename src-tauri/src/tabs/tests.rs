@@ -1,4 +1,3 @@
-
 #[test]
 fn macos_tab_observers_are_released_when_the_webview_closes() {
     let mac: String = include_str!("../nav_url_mac.rs")

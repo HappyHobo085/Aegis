@@ -1,4 +1,3 @@
-
 fn write_legacy_vault<R: Runtime>(app: &AppHandle<R>, password: &str, with_orphan: bool) {
     let salt = vec![4u8; 32];
     let vk = derive_vault_key(password, &salt).unwrap();

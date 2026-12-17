@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::test_support::with_tmp_app;
 use crate::vault::{Cred, KDF_V_SYNCED};

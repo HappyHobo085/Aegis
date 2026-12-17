@@ -1,4 +1,3 @@
-
 #[test]
 fn every_loopback_form_is_a_local_host_and_a_lookalike_is_not() {
     let local = |s: &str| super::is_local_host(&url::Url::parse(s).expect("url"));

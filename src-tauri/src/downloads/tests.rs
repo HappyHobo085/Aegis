@@ -1,4 +1,3 @@
-
 #[test]
 fn a_finished_private_download_does_not_complete_another_row() {
     crate::test_support::with_tmp_app(|app| {

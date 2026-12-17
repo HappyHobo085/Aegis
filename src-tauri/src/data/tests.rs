@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::test_support::{with_tmp_app, MockRuntime};
 use tauri::Listener;
