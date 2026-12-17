@@ -175,7 +175,7 @@ the 4 files the settings work added**, so the settings change accounts for 36% o
 appeared to create. Itemise it with `Object.keys(pre.files)` vs `Object.keys(post.files)`
 rather than attributing the whole delta.
 
-**Branches (81.75%, 939 uncovered) is the weakest metric and where the next effort belongs.**
+**Branches (81.85%, 943 uncovered) is the weakest metric and where the next effort belongs.**
 The Rust side has its own measured numbers and its own structural ceiling — see the
 coverage section of `src-tauri/AGENTS.md`.
 

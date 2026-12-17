@@ -584,7 +584,14 @@ fn closing_a_tab_drops_its_recorded_navigation_actions_and_chain() {
 #[test]
 fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_one() {
     use crate::test_support::{kotlin_fn_body, kotlin_production_source, kotlin_source};
-    let src = kotlin_source("MainActivity.kt") + &kotlin_source("ChromeBridge.kt");
+    let src = [
+        "MainActivity.kt",
+        "ChromeBridge.kt",
+        "ContentDownloads.kt",
+        "BootProxy.kt",
+    ]
+    .map(kotlin_source)
+    .join("\n");
     let production = kotlin_production_source(&src);
 
     let writers = production.matches("setAcceptCookie(").count();
@@ -592,7 +599,7 @@ fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_on
         writers,
         1,
         "setAcceptCookie is PROCESS-GLOBAL, so the gate must be written in exactly one \
-             place. {writers} writers exist in MainActivity.kt + ChromeBridge.kt, so one of them can re-enable \
+             place. {writers} writers exist across the MainActivity split, so one of them can re-enable \
              cookies while a private WebView is live. The single writer must key off the whole \
              private set, never off the active tab; the writes are: {:?}",
         production
