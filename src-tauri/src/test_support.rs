@@ -228,11 +228,13 @@ pub fn kotlin_fn_body(src: &str, signature: &str) -> String {
 }
 
 pub fn rust_production_source(src: &str) -> String {
-    let (head, _) = src
-        .split_once("\n#[cfg(test)]\nmod tests {")
-        .unwrap_or_else(|| {
+    let head = match src.split_once("\n#[cfg(test)]\nmod tests {") {
+        Some((head, _)) => head,
+        None if src.contains("\n#[cfg(test)]\nmod tests;") => src,
+        None => {
             panic!("the Rust source no longer has a `#[cfg(test)] mod tests` block to cut at")
-        });
+        }
+    };
     head.lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
@@ -290,6 +292,23 @@ mod tests {
             "a comment quoting a deleted hook must not satisfy a pin: {out}"
         );
         assert!(!out.contains("mod tests"), "{out}");
+    }
+
+    #[test]
+    fn production_source_is_the_whole_file_when_tests_live_in_a_sibling_file() {
+        let src = concat!(
+            "// Design notes: x\n",
+            "fn emit() {}\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "mod tests;\n",
+            "\n",
+            "fn after() {}\n",
+        );
+        let out = rust_production_source(src);
+        assert!(out.contains("fn emit() {}"), "{out}");
+        assert!(out.contains("fn after() {}"), "{out}");
+        assert!(!out.contains("Design notes"), "{out}");
     }
 
     #[test]
