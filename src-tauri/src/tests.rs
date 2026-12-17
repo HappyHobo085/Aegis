@@ -11,7 +11,7 @@ fn no_production_code_resolves_the_app_data_dir_past_the_cached_copy() {
         ("permissions.rs", include_str!("permissions.rs")),
         ("redirect_guard.rs", include_str!("redirect_guard.rs")),
         ("settings.rs", include_str!("settings.rs")),
-        ("sync.rs", include_str!("sync.rs")),
+        ("sync/mod.rs", include_str!("sync/mod.rs")),
         ("sync_identity.rs", include_str!("sync_identity.rs")),
         ("sync_keystore.rs", include_str!("sync_keystore.rs")),
         ("sync_stores.rs", include_str!("sync_stores.rs")),

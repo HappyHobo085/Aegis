@@ -1354,7 +1354,7 @@ fn the_mesh_resolver_hands_out_loopback_and_delegates_a_plain_name() {
 
 #[test]
 fn both_sync_clients_resolve_the_mesh_name_themselves() {
-    let src = crate::test_support::rust_production_source(include_str!("../sync.rs"));
+    let src = crate::test_support::rust_production_source(include_str!("mod.rs"));
     let count = src
         .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")
         .count();
@@ -1366,7 +1366,7 @@ fn both_sync_clients_resolve_the_mesh_name_themselves() {
 
 #[test]
 fn every_sync_client_builder_sets_the_mesh_resolver() {
-    let src = crate::test_support::rust_production_source(include_str!("../sync.rs"));
+    let src = crate::test_support::rust_production_source(include_str!("mod.rs"));
     let builders = src.matches("Client::builder()").count();
     let resolvers = src
         .matches(".dns_resolver(Arc::new(MeshLocalhostResolver))")
