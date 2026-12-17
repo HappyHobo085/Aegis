@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/TabsTab.tsx
 import type { Settings } from '../../shared/types';
 
 export interface TabsTabProps {

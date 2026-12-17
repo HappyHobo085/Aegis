@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SettingsModal.tsx
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';

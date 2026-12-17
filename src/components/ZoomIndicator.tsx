@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/ZoomIndicator.tsx
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { RefObject } from 'react';

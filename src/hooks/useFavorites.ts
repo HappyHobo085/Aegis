@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useFavorites.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { Favorite } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

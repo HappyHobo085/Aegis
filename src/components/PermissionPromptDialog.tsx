@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/PermissionPromptDialog.tsx
 import { useId, useRef } from 'react';
 import type { PermissionDecision, PermissionPrompt, TabMeta, ViewId } from '../../shared/types';
 import { useDialog } from '../hooks/useDialog';

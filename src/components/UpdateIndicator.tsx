@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/UpdateIndicator.tsx
 import { RefreshCw } from 'lucide-react';
 import type { UpdateState } from '../../shared/types';
 

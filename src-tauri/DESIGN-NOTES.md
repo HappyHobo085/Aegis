@@ -224,6 +224,54 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - `NativeProxy.proxyConfig()` returns the JSON from `proxy::note_config`, or "" if never seeded (treated as OFF). The JNI export is `Java_com_aegis_browser_NativeProxy_proxyConfig` in `proxy.rs`. Boot-apply makes a persisted proxy live before the chrome can call `setProxy`.
 - `NativePermissions`: only the REMEMBERED half of the policy lives in Rust (`permissions::origin_of` normalisation: lowercased host, default ports dropped, path/query/userinfo stripped, unparseable input returned unchanged; `decision` returns "allow"/"deny"/"" to ask; `remember` upserts). The live grant or deny answer is given from Kotlin, because Rust cannot deliver a verdict to a WebView callback.
 
+### `gen/android/app/src/main/java/com/aegis/browser/NativeDownloads.kt`
+
+- JNI down-calls into `downloads.rs`: `recordStart(url, destination, isPrivate)`, `safeName(dir, name)` and `recordFinish(url, success)`. `safeName` returns "" when it cannot answer; `recordFinish` matches by URL.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeFarble.kt`
+
+- JNI getter `farbleScript(host)` implemented in `farble.rs`. Returns the farbling shim for the tab's content host, or "" when the level is `off` or the host is allowlisted.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeFormDetect.kt`
+
+- JNI getter `formDetectionScript()` implemented in `vault_inject.rs`. It returns the embedded `vault_inject.js` source as a string, or "" if the Rust call panics; the object takes no host argument.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeHistory.kt`
+
+- JNI down-call `recordVisit(tabId, url, title)` into `history.rs`. It carries no privateness flag; Rust resolves the tab's privateness itself.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeInject.kt`
+
+- JNI getter `documentStartScript(host)` implemented in `adblock_inject.rs`. Returns the document-start injection script for the given host; an allowlisted host gets no ad-block part.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativePermissions.kt`
+
+- JNI bridge to the remembered-permission store in `permissions.rs`: `normalizeOrigin(uri)`, `decision(origin, permission)` and `remember(origin, permission, allow)`. The live allow or deny answer to the WebView is given from Kotlin.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeProxy.kt`
+
+- JNI getter `proxyConfig()` implemented in `proxy.rs`. Returns the proxy configuration JSON last stored by `note_config`, or "" if none was seeded.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeRedirectGuard.kt`
+
+- JNI bridge to `redirect_guard.rs`: `shouldBlock(current, target, scripted, mainFrame)` decides whether a navigation is a blocked scripted redirect, and `openBlockedRedirect(tab, from, to)` opens it as a background tab and reports whether a tab was opened.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeSafety.kt`
+
+- JNI getter `isMalwareHost(host)` implemented in `safety.rs`. A panic in the Rust call is caught and the host is treated as not malware (fail-open for that host, with a log line).
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeSettings.kt`
+
+- JNI getter `httpsOnly()` implemented in `settings.rs`, wrapped by `httpsOnlyOrDefault()`, which returns `true` if the native call throws (for example when the library is unavailable).
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeSyncKeystore.kt`
+
+- JNI hook `provideClass(cls)` implemented in `sync_keystore.rs`: it pins the `AegisKeystore` class as a global reference so Rust can call it from non-Java threads. If it never runs, Rust logs a warning and falls back to the passphrase or in-memory vault.
+
+### `gen/android/app/src/main/java/com/aegis/browser/NativeWebrtc.kt`
+
+- JNI getter `shimScript(host)` implemented in `webrtc_shim.rs`. Returns the WebRTC IP-leak shim for the tab's content host, subject to the per-site exemption.
+
 ### `src/adblock.rs`
 
 - Each tier honours the allowlist differently. The engine tier is vetoed in `should_block`. The Linux declarative tier compiles `ignore-previous-rules` exemptions into the rules and rebuilds on every allowlist change (`after_allowlist_change`; WebKit has no way to reconfigure installed filters, and before this the allowlist did nothing on Linux). The injected-JS tier emits nothing for an allowlisted page. The allowlist is SYNCABLE, unlike the farble fp-allowlist; WebRTC exemption uses the separate local-only `webrtc_exempt` store, not this allowlist.
@@ -764,6 +812,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - Z-order: raise the active content when it is shown. When it is hidden (overlay up, or tab at home), raise the CHROME instead. Never raise hidden content: `raise()` re-stacks the WebKit native window on top even after `set_visible(false)`, which re-covered the chrome and left Settings rendered behind the page. `raise()` acts on the realized GdkWindow and is reliable on X11.
 - Fullscreen exit button: re-add it LAST (`remove` then `put`) so it is the topmost child. Content webviews added after it sit above it in child stacking, and `GdkWindow.raise()` alone does not reliably lift a GTK widget above WebKit's native windows. Re-assert `set_role(&btn, Role::Passthrough)` afterwards. The remove and put re-registered the child, and `Passthrough` children are sized to natural size at their `put` position, so a stale rect could otherwise persist.
 - The popover surface must also be the TOPMOST child, for the same reason. On X11 child order IS stacking order, and `GdkWindow::raise()` does not reliably lift a widget above WebKit's native windows. This was probed and mutation-verified for two WEBVIEWS (spec §6.4), a case the exit-button rule did not cover. Only the ORDERING is re-asserted, not the geometry (`popover.set` owns that, and re-deriving it from the window would be wrong until a resize undid it). A future ordering break then degrades to a re-registration instead of a popover painted under the page.
+
+### `src/main.rs`
+
+- Binary entry point only: calls `app_lib::run()`. The `windows_subsystem = "windows"` attribute applies outside debug builds, so release builds on Windows open no console window.
 
 ### `src/nav.rs`
 

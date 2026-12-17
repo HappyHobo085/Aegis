@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/PopoverPanel.tsx
 import { picked } from '../lib/surfaceApi';
 import { OmniboxPanel } from './OmniboxPanel';
 import { SitePanel } from './SitePanel';

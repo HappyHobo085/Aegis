@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SecurityTab.tsx
 import { SecurityDashboard } from './SecurityDashboard';
 import type { SecurityDashboardProps } from './SecurityDashboard';
 

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/Sidebar.tsx
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type {
   KeyboardEvent as ReactKeyboardEvent,

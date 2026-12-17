@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/adblock_lists.rs
 pub const EASYLIST: &str = include_str!("../resources/easylist.txt");
 pub const EASYPRIVACY: &str = include_str!("../resources/easyprivacy.txt");
 pub const PETER_LOWE: &str = include_str!("../resources/peter-lowe.txt");

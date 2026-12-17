@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/DataTab.tsx
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { DataExportResult, ImportMode } from '../../shared/types';

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/contentLayout.ts
 export interface ContentLayoutState {
   fullOverlay: boolean;
   sidebar: boolean;

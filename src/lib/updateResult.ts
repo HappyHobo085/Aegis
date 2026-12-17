@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/updateResult.ts
 import type { ListUpdateResult } from '../../shared/types';
 
 export const UPDATE_RESULT_TIMEOUT_MS = 60_000;

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/ZoomPanel.tsx
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import { formatZoom } from '../lib/zoom';
 import { reportAction } from './PopoverPanel';

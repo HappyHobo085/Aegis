@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § App.tsx
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { Settings, PanelRight, Maximize2, Minimize2 } from 'lucide-react';
 import type { NavCrashed, NavFailed } from '../shared/types';

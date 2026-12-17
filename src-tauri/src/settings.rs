@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/settings.rs
 use std::path::PathBuf;
 #[cfg(any(target_os = "android", test))]
 use std::sync::atomic::AtomicBool;

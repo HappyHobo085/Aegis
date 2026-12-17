@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/find_win.rs
 use tauri::{AppHandle, Manager, Runtime};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment15, ICoreWebView2Find, ICoreWebView2_28,

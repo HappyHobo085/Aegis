@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/find_linux.rs
 use tauri::{AppHandle, Manager, Runtime};
 use webkit2gtk::{FindControllerExt, FindOptions, WebViewExt};
 

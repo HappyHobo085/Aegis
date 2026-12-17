@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Design notes: scripts/DESIGN-NOTES.md § check-npm-audit.mjs
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

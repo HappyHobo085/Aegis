@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/ErrorBoundary.tsx
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 export interface ErrorBoundaryProps {

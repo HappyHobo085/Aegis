@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/theme.ts
 import type { Settings } from '../../shared/types';
 
 export type ThemeMode = 'system' | 'dark' | 'light';

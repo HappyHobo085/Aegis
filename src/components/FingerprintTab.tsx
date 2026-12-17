@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/FingerprintTab.tsx
 import { useState } from 'react';
 import type { FingerprintState, Settings } from '../../shared/types';
 

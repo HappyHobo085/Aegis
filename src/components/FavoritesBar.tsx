@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/FavoritesBar.tsx
 import type { Favorite } from '../../shared/types';
 import { useHorizontalWheel } from '../hooks/useHorizontalWheel';
 

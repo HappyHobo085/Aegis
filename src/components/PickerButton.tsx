@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/PickerButton.tsx
 import { useEffect, useState } from 'react';
 import { SquareMousePointer } from 'lucide-react';
 import { aegis } from '../lib/ipcClient';

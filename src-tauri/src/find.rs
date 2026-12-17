@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/find.rs
 use serde_json::Value;
 #[cfg(any(windows, test))]
 use std::collections::HashMap;

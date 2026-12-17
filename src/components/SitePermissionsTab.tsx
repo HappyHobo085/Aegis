@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SitePermissionsTab.tsx
 import { useState } from 'react';
 import type { SitePermission } from '../../shared/types';
 import { confirm } from '../lib/toast';

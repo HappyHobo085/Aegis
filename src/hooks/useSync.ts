@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useSync.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SyncState, SyncVaultQuarantined } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

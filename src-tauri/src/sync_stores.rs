@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/sync_stores.rs
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
 

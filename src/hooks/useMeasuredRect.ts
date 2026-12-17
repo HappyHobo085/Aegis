@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useMeasuredRect.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 

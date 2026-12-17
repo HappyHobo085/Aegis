@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/FavoritesManager.tsx
 import { useId, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type { Favorite } from '../../shared/types';

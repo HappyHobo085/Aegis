@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileFavourites.tsx
 import { Plus } from 'lucide-react';
 import type { Favorite } from '../../../shared/types';
 

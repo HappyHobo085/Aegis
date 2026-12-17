@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SavedPanel.tsx
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Bookmark, Pencil, Plus, X } from 'lucide-react';
 import type { SavedItem } from '../../shared/types';

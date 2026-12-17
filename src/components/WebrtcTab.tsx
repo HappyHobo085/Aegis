@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/WebrtcTab.tsx
 import { useState } from 'react';
 import type { Settings, WebrtcExemptState } from '../../shared/types';
 

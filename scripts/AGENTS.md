@@ -19,7 +19,7 @@ GitHub Actions workflows in `.github/workflows/`:
     config; `eslint . --max-warnings=0`, so `'warn'` gates exactly like `'error'`
     and there is no warning tier — this line used to say warnings were "the
     migration backlog", which the script has never allowed) →
-    `npm run format:check` (Prettier) → `npm run test:coverage` (vitest node +
+    `npm run check:design-notes` → `npm run format:check` (Prettier) → `npm run test:coverage` (vitest node +
     jsdom, **with** the v8 report) → `npm run coverage:ratchet` →
     `npm run build:renderer` → `npm run sizecheck` →
     `node scripts/check-npm-audit.mjs` → `node scripts/check-android-versioncode.mjs`.

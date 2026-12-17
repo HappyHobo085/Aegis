@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/data.rs
 use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};

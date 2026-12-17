@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/tabs.rs
 use std::sync::Mutex;
 use std::time::Instant;
 

@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/subs.rs
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime};
 

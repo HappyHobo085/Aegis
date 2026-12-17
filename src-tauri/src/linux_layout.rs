@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/linux_layout.rs
 use crate::aegis_container::AegisFixed;
 use crate::aegis_layout::Role;
 use glib::error::ErrorDomain;

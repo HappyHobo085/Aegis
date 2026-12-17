@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/syncBus.ts
 type Listener = (changedUuids: string[]) => void;
 
 const listeners = new Map<string, Set<Listener>>();

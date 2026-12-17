@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "macos", allow(dead_code))]
+// Design notes: src-tauri/DESIGN-NOTES.md § src/redirect_guard.rs
 use tauri::{AppHandle, Manager, Runtime, Url};
 
 #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]

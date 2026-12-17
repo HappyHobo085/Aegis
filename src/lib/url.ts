@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/url.ts
 export function hostOf(url: string): string | null {
   try {
     const h = new URL(url).hostname;

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileSheet.tsx
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';

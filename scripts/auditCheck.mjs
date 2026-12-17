@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § auditCheck.mjs
 export const BLOCKING_SEVERITIES = ['high', 'critical'];
 
 export function auditReportProblem(auditJson) {

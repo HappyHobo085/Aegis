@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/webrtc_exempt.rs
 use serde_json::{json, Value};
 #[cfg(any(target_os = "android", test))]
 use std::sync::{OnceLock, RwLock};

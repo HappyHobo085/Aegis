@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useContentInset.ts
 import { useEffect } from 'react';
 import type { ViewId } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

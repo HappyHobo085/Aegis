@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useFind.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FindState, ViewId } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

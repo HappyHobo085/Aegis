@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/nav_url_win.rs
 use tauri::AppHandle;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use webview2_com::{DocumentTitleChangedEventHandler, SourceChangedEventHandler};

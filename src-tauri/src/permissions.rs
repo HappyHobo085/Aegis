@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/permissions.rs
 use serde_json::{json, Value};
 #[cfg(target_os = "linux")]
 use tauri::Manager;

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useFingerprint.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { FingerprintState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

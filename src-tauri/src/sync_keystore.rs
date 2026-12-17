@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/sync_keystore.rs
 use crate::crypto::{hex, unhex, RootSecret};
 #[cfg(test)]
 use std::cell::RefCell;

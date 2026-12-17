@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/crypto.rs
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{Key as ChachaKey, KeyInit, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;

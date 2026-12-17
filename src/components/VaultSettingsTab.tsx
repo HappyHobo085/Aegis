@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/VaultSettingsTab.tsx
 import { useEffect, useRef, useState } from 'react';
 import type { VaultRecord, VaultRecordInput } from '../../shared/types';
 import type { UseVault } from '../hooks/useVault';

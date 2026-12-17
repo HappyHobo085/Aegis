@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/vault.rs
 use crate::crypto::{hex, unhex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

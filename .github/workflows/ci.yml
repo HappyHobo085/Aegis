@@ -92,6 +92,9 @@ jobs:
       - name: ESLint
         if: ${{ !cancelled() }}
         run: npm run lint
+      - name: Design-notes headers and sections
+        if: ${{ !cancelled() }}
+        run: npm run check:design-notes
       - name: Prettier (format check)
         if: ${{ !cancelled() }}
         run: npm run format:check

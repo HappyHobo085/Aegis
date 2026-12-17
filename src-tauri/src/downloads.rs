@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/downloads.rs
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Design notes: scripts/DESIGN-NOTES.md § check-android-versioncode.mjs
 import { compareVersions, versionCodeOf, versionOf } from './versioncodeCheck.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

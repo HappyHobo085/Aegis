@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/ipcClient.ts
 import {
   AegisApi,
   NavState,

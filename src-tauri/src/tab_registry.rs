@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/tab_registry.rs
 use serde::{Deserialize, Serialize};
 
 pub type ViewId = u32;

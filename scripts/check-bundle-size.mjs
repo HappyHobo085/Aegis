@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Design notes: scripts/DESIGN-NOTES.md § check-bundle-size.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';

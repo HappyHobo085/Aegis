@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useSafety.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { SafetyInterstitialPayload } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

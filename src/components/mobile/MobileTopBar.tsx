@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileTopBar.tsx
 import type { ReactNode } from 'react';
 import { RotateCw, X, ChevronUp, ChevronDown } from 'lucide-react';
 import { AddressBar } from '../AddressBar';

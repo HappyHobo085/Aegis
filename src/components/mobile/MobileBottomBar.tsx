@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileBottomBar.tsx
 import { Bookmark, History, Layers, Maximize2, Menu } from 'lucide-react';
 
 interface MobileBottomBarProps {

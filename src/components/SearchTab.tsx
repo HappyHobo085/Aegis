@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SearchTab.tsx
 import { useState } from 'react';
 import type { Settings, SearchEngine } from '../../shared/types';
 import { saveErrorText } from '../lib/saveError';

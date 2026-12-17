@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/TagInput.tsx
 import { useState } from 'react';
 import { X } from 'lucide-react';
 

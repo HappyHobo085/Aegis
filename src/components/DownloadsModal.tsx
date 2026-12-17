@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/DownloadsModal.tsx
 import { useId } from 'react';
 import { X } from 'lucide-react';
 import { useDialog } from '../hooks/useDialog';

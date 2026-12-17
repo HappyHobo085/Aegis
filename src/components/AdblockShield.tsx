@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/AdblockShield.tsx
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { EyeOff, Fingerprint, Lock, Network, Shield, ShieldOff, Video } from 'lucide-react';

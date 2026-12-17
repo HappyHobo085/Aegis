@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/webrtc_shim.rs
 use std::sync::OnceLock;
 
 #[allow(dead_code)]

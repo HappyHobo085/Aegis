@@ -180,6 +180,13 @@ coverage section of `src-tauri/AGENTS.md`.
 
 ## Conventions that matter everywhere
 
+- **Every source file points at its design notes.** The first line of every production
+  source file (line 2 after a shebang) is `// Design notes: <notes file> § <key>`, and that
+  `DESIGN-NOTES.md` has a `` ### `<key>` `` section for it. Read that section before editing
+  the file. `npm run check:design-notes` (CI, `web` job) enforces both, and fails on a
+  section whose file is gone. Tests, `*.d.ts` and the page-injected `src-tauri/src/*.js` carry
+  no header. Keep files under about 1,000 lines of production code: split by responsibility
+  and keep the public path stable with re-exports.
 - **One IPC chokepoint.** All renderer→core calls go through `src/lib/ipcClient.ts`
   → `invoke('ipc', {channel, payload})` → the single `ipc()` command in
   `src-tauri/src/lib.rs`, which dispatches by `channel`. Channel names live in

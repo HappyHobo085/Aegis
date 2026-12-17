@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/WorkspaceSwitcher.tsx
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, Palette } from 'lucide-react';
 import type { Workspace } from '../../shared/types';

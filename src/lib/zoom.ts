@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/zoom.ts
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 3.0;
 export const ZOOM_DEFAULT = 1.0;

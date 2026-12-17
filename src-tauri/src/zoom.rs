@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/zoom.rs
 use std::collections::HashMap;
 use std::sync::Mutex;
 

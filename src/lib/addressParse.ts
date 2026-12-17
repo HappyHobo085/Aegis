@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/addressParse.ts
 import { isAllowedNavigationUrl } from './schemes';
 
 export type AddressParseResult =
