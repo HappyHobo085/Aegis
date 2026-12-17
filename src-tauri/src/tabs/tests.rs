@@ -584,7 +584,7 @@ fn closing_a_tab_drops_its_recorded_navigation_actions_and_chain() {
 #[test]
 fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_one() {
     use crate::test_support::{kotlin_fn_body, kotlin_production_source, kotlin_source};
-    let src = kotlin_source("MainActivity.kt");
+    let src = kotlin_source("MainActivity.kt") + &kotlin_source("ChromeBridge.kt");
     let production = kotlin_production_source(&src);
 
     let writers = production.matches("setAcceptCookie(").count();
@@ -592,7 +592,7 @@ fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_on
         writers,
         1,
         "setAcceptCookie is PROCESS-GLOBAL, so the gate must be written in exactly one \
-             place. {writers} writers exist in MainActivity.kt, so one of them can re-enable \
+             place. {writers} writers exist in MainActivity.kt + ChromeBridge.kt, so one of them can re-enable \
              cookies while a private WebView is live. The single writer must key off the whole \
              private set, never off the active tab; the writes are: {:?}",
         production
@@ -600,7 +600,7 @@ fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_on
             .filter(|l| l.contains("setAcceptCookie("))
             .collect::<Vec<_>>()
     );
-    let gate = kotlin_fn_body(&src, "private fun syncCookieAcceptance(");
+    let gate = kotlin_fn_body(&src, "internal fun syncCookieAcceptance(");
     assert!(
         gate.contains("setAcceptCookie(privateTabs.isEmpty())"),
         "the gate must refuse cookies while ANY private tab is alive; it reads: {gate}"
@@ -613,13 +613,13 @@ fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_on
             "onDestroy drops the last private tabs, so the gate must be restored after it",
         ),
         (
-            "private fun teardownTab(",
+            "internal fun teardownTab(",
             "privateTabs.remove(id)",
             "closing a private tab must restore cookies only if no private tab survives",
         ),
         (
             "fun activateTab(",
-            "if (isPrivate) privateTabs.add(id)",
+            "if (isPrivate) activity.privateTabs.add(id)",
             "a new private tab must be refused cookies before it loads anything",
         ),
     ] {

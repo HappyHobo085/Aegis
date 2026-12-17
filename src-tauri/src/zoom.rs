@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn android_set_zoom_records_the_value_before_the_ui_thread_hop() {
-        let src = crate::test_support::kotlin_source("MainActivity.kt");
+        let src = crate::test_support::kotlin_source("ChromeBridge.kt");
         let body = crate::test_support::kotlin_fn_body(&src, "fun setZoom(id: Int, percent: Int)");
         let write = body
             .find("tabZoom[id] = clamped")

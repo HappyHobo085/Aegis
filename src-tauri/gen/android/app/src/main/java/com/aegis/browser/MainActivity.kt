@@ -2,11 +2,6 @@
 package com.aegis.browser
 
 import android.Manifest
-import android.app.DownloadManager
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -21,9 +16,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
-import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
-import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -36,35 +29,33 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 class MainActivity : TauriActivity(), GestureContainer.GestureHost {
-  private var contentWebView: WebView? = null
+  internal var contentWebView: WebView? = null
 
   @Volatile private var chromeWebView: WebView? = null
 
-  private val tabWebViews = HashMap<Int, WebView>()
+  internal val tabWebViews = HashMap<Int, WebView>()
+  private val downloads = ContentDownloads(this)
   private val chromeClients = HashMap<Int, WebChromeClient>()
   private val popupTemps = HashSet<WebView>()
-  private val tabZoom = ConcurrentHashMap<Int, Int>()
-  private val privateTabs = HashSet<Int>()
-  private var activeTabId = -1
-  private val pageUrls = java.util.concurrent.ConcurrentHashMap<Int, String>()
+  internal val tabZoom = ConcurrentHashMap<Int, Int>()
+  internal val privateTabs = HashSet<Int>()
+  internal var activeTabId = -1
+  internal val pageUrls = java.util.concurrent.ConcurrentHashMap<Int, String>()
   private val sessionBlocked = java.util.concurrent.atomic.AtomicInteger(0)
   private val pageBlocked = java.util.concurrent.ConcurrentHashMap<Int, Int>()
-  private var gestureContainer: GestureContainer? = null
+  internal var gestureContainer: GestureContainer? = null
 
-  private var hasPage = false
-  private var overlayHidden = false
+  internal var hasPage = false
+  internal var overlayHidden = false
 
-  @Volatile private var backInterceptActive = false
+  @Volatile internal var backInterceptActive = false
 
   @Volatile private var statusTop = 0
   @Volatile private var navBottom = 0
@@ -74,15 +65,15 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private var topChromePx = 0
   private var bottomBarPx = 0
 
-  @Volatile private var bottomBarHidden = false
-  @Volatile private var fullscreen = false
+  @Volatile internal var bottomBarHidden = false
+  @Volatile internal var fullscreen = false
 
-  @Volatile private var currentFindQuery = ""
+  @Volatile internal var currentFindQuery = ""
 
-  private val pendingPermissions = HashMap<Int, PendingPermission>()
+  internal val pendingPermissions = HashMap<Int, PendingPermission>()
   private var nextPermissionId = 1
 
-  private class PendingPermission(
+  internal class PendingPermission(
     val tab: Int,
     val origin: String,
     val permission: String,
@@ -95,11 +86,11 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private var flushQueued = false
   private val pushHandler = Handler(Looper.getMainLooper())
 
-  private fun updateContentVisibility() {
+  internal fun updateContentVisibility() {
     contentWebView?.visibility = if (hasPage && !overlayHidden) View.VISIBLE else View.GONE
   }
 
-  private fun applyContentMargins() {
+  internal fun applyContentMargins() {
     val gc = gestureContainer ?: return
     (gc.layoutParams as? FrameLayout.LayoutParams)?.let { p ->
       p.topMargin = (if (fullscreen) 0 else topChromePx) + statusTop
@@ -133,10 +124,9 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       }
     }
-    registerDownloadReceiver()
+    downloads.registerDownloadReceiver()
     installBackCallback()
   }
-
 
   override fun onPause() {
     super.onPause()
@@ -183,7 +173,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
       pendingNavJs.clear()
       pendingBlockedJs.clear()
     }
-    unregisterDownloadReceiver()
+    downloads.unregisterDownloadReceiver()
     super.onDestroy()
   }
 
@@ -543,7 +533,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) s.safeBrowsingEnabled = true
   }
 
-  private fun createTabWebView(id: Int, url: String, isPrivate: Boolean = false): WebView {
+  internal fun createTabWebView(id: Int, url: String, isPrivate: Boolean = false): WebView {
     val wv = WebView(this)
     wv.settings.javaScriptEnabled = true
     wv.settings.domStorageEnabled = !isPrivate
@@ -626,7 +616,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
         }
       }
     }
-    wireDownloadListener(wv, id, isPrivate)
+    downloads.wireDownloadListener(wv, id, isPrivate)
     val lp = FrameLayout.LayoutParams(
       FrameLayout.LayoutParams.MATCH_PARENT,
       FrameLayout.LayoutParams.MATCH_PARENT,
@@ -675,8 +665,8 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
         insets
       }
       ViewCompat.requestApplyInsets(parent)
-      webView.addJavascriptInterface(Bridge(), "AegisAndroid")
-      applyBootProxy()
+      webView.addJavascriptInterface(ChromeBridge(this), "AegisAndroid")
+      BootProxy.applyBootProxy()
       Thread {
         try {
           NativeAdblock.shouldBlock("https://aegis.invalid/", "https://aegis.invalid/", "other")
@@ -689,151 +679,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
           Log.w("AegisInject", "script warm-up failed", t)
         }
       }.start()
-    }
-  }
-
-  private fun proxyBuilder(scheme: String, host: String, port: Int, bypassHosts: List<String>): ProxyConfig {
-    val builder = ProxyConfig.Builder().addProxyRule("$scheme://$host:$port")
-    builder.bypassSimpleHostnames()
-    builder.addBypassRule("tauri.localhost")
-    builder.addBypassRule("127.0.0.1")
-    builder.addBypassRule("localhost")
-    builder.addDirect()
-    for (h in bypassHosts) {
-      val t = h.trim()
-      if (t.isNotEmpty()) builder.addBypassRule(t)
-    }
-    return builder.build()
-  }
-
-  private fun isValidProxy(scheme: String, host: String, port: Int): Boolean =
-    (scheme == "http" || scheme == "socks5") && host.isNotEmpty() && port in 1..65535
-
-  private fun applyBootProxy() {
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
-    try {
-      val json = NativeProxy.proxyConfig()
-      if (json.isEmpty()) return
-      val obj = org.json.JSONObject(json)
-      val mode = obj.optString("mode", "off")
-      if (mode != "proxy") {
-        ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
-        return
-      }
-      val scheme = obj.optString("scheme", "http")
-      val host = obj.optString("host", "")
-      val port = obj.optInt("port", 0)
-      if (!isValidProxy(scheme, host, port)) return
-      val bypass = mutableListOf<String>()
-      val bypassArr = obj.optJSONArray("bypassHosts")
-      if (bypassArr != null) {
-        for (i in 0 until bypassArr.length()) bypass.add(bypassArr.optString(i, ""))
-      }
-      ProxyController.getInstance().setProxyOverride(
-        proxyBuilder(scheme, host, port, bypass), { it.run() }, {
-          Log.i("AegisProxy", "boot proxy applied: $scheme://$host:$port")
-        },
-      )
-    } catch (t: Throwable) {
-      Log.w("AegisProxy", "boot proxy apply failed", t)
-    }
-  }
-
-
-  private fun downloadDir(): File? {
-    val dir = getExternalFilesDir(DOWNLOAD_SUBDIR) ?: return null
-    if (!dir.isDirectory && !dir.mkdirs()) return null
-    return dir
-  }
-
-  private fun safeDownloadName(name: String, url: String): String {
-    val flat = name.replace('/', '_').replace('\\', '_').trim()
-    return flat.ifEmpty { "download-" + url.hashCode().toString(16) }
-  }
-
-  private fun wireDownloadListener(wv: WebView, id: Int, isPrivate: Boolean) {
-    wv.setDownloadListener { url, userAgent, disposition, mimeType, _ ->
-      try {
-        if (!url.startsWith("http")) {
-          Log.w("AegisDownload", "ignoring non-http download $url")
-          return@setDownloadListener
-        }
-        val dir = downloadDir()
-        if (dir == null) {
-          Log.w("AegisDownload", "no app-private external directory for $url")
-          return@setDownloadListener
-        }
-        val guessed = safeDownloadName(URLUtil.guessFileName(url, disposition, mimeType), url)
-        val name = try {
-          NativeDownloads.safeName(dir.path, guessed).ifEmpty { guessed }
-        } catch (t: Throwable) {
-          Log.w("AegisDownload", "safeName failed for $guessed", t)
-          guessed
-        }
-        val file = File(dir, name)
-        val req = DownloadManager.Request(Uri.parse(url))
-        CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-        req.addRequestHeader("User-Agent", userAgent ?: CHROME_UA)
-        if (!mimeType.isNullOrEmpty()) req.setMimeType(mimeType)
-        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        req.setDestinationInExternalFilesDir(this, DOWNLOAD_SUBDIR, name)
-        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (dm == null) {
-          Log.w("AegisDownload", "no DownloadManager for $url")
-          return@setDownloadListener
-        }
-        dm.enqueue(req)
-        NativeDownloads.recordStart(url, file.absolutePath, isPrivate)
-      } catch (t: Throwable) {
-        Log.w("AegisDownload", "download start for $url failed", t)
-      }
-    }
-  }
-
-  private fun registerDownloadReceiver() {
-    try {
-      val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        registerReceiver(downloadReceiver, filter, Context.RECEIVER_EXPORTED)
-      } else {
-        @Suppress("UnspecifiedRegisterReceiverFlag")
-        registerReceiver(downloadReceiver, filter)
-      }
-    } catch (t: Throwable) {
-      Log.w("AegisDownload", "could not register the download receiver", t)
-    }
-  }
-
-  private fun unregisterDownloadReceiver() {
-    try {
-      unregisterReceiver(downloadReceiver)
-    } catch (t: Throwable) {
-    }
-  }
-
-  private fun settleDownload(downloadId: Long) {
-    try {
-      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
-      val q = DownloadManager.Query().setFilterById(downloadId)
-      dm.query(q)?.use { c ->
-        if (!c.moveToFirst()) return
-        val url = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)) ?: return
-        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-        val ok = status == DownloadManager.STATUS_SUCCESSFUL
-        val local = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
-        Log.i("AegisDownload", "download $url finished ok=$ok at $local")
-        NativeDownloads.recordFinish(url, ok)
-      }
-    } catch (t: Throwable) {
-      Log.w("AegisDownload", "settling download $downloadId failed", t)
-    }
-  }
-
-  private val downloadReceiver = object : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-      val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: return
-      if (id < 0) return
-      settleDownload(id)
     }
   }
 
@@ -876,7 +721,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return scheme == "about" && uri.path == "blank"
   }
 
-  private fun isExternallyOpenableUrl(raw: String): Boolean {
+  internal fun isExternallyOpenableUrl(raw: String): Boolean {
     val scheme = try {
       Uri.parse(raw).scheme?.lowercase()
     } catch (_: Throwable) {
@@ -885,7 +730,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return scheme == "http" || scheme == "https"
   }
 
-  private fun secureUrl(raw: String): String? {
+  internal fun secureUrl(raw: String): String? {
     val uri = try {
       Uri.parse(raw)
     } catch (_: Throwable) {
@@ -901,16 +746,16 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     return raw
   }
 
-  private fun loadableUrl(raw: String): String =
+  internal fun loadableUrl(raw: String): String =
     secureUrl(raw)?.takeIf { isLoadableUrl(it) } ?: ABOUT_BLANK
 
-  private fun blockReason(raw: String): String? = when {
+  internal fun blockReason(raw: String): String? = when {
     !isLoadableUrl(raw) -> SCHEME_REASON
     secureUrl(raw) == null -> MALWARE_REASON
     else -> null
   }
 
-  private fun showMalwareWarning(id: Int, view: WebView, url: String, reason: String) {
+  internal fun showMalwareWarning(id: Int, view: WebView, url: String, reason: String) {
     val host = (try {
       Uri.parse(url).host
     } catch (_: Throwable) {
@@ -942,7 +787,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   private fun blockedResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
-  private fun pushNavState(id: Int, url: String, loading: Boolean, wv: WebView? = contentWebView) {
+  internal fun pushNavState(id: Int, url: String, loading: Boolean, wv: WebView? = contentWebView) {
     val c = wv
     val obj = JSONObject()
       .put("viewId", id)
@@ -956,7 +801,7 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     if (id == activeTabId) gestureContainer?.updateGestureExclusion()
   }
 
-  private fun pushFindState(id: Int, matchCount: Int, activeIndex: Int) {
+  internal fun pushFindState(id: Int, matchCount: Int, activeIndex: Int) {
     val obj = JSONObject()
       .put("viewId", id)
       .put("query", currentFindQuery)
@@ -1056,11 +901,11 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     }
   }
 
-  private fun syncCookieAcceptance() {
+  internal fun syncCookieAcceptance() {
     CookieManager.getInstance().setAcceptCookie(privateTabs.isEmpty())
   }
 
-  private fun teardownTab(id: Int, keepZoom: Boolean) {
+  internal fun teardownTab(id: Int, keepZoom: Boolean) {
     dropPermissionsForTab(id)
     chromeClients.remove(id)?.onHideCustomView()
     tabWebViews.remove(id)?.let { wv ->
@@ -1081,205 +926,6 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
     syncCookieAcceptance()
   }
 
-  inner class Bridge {
-    @JavascriptInterface
-    @JvmOverloads
-    fun activateTab(id: Int, url: String, isPrivate: Boolean = false) = runOnUiThread {
-      gestureContainer?.cancelRefresh()
-      val target = loadableUrl(url)
-      val reason = if (url == ABOUT_BLANK || url.isEmpty()) null else blockReason(url)
-      if (isPrivate) privateTabs.add(id)
-      syncCookieAcceptance()
-      val wv = tabWebViews[id] ?: createTabWebView(id, target, isPrivate).also { tabWebViews[id] = it }
-      activeTabId = id
-      contentWebView = wv
-      for ((tid, w) in tabWebViews) if (tid != id) w.visibility = View.GONE
-      hasPage = (pageUrls[id] ?: target) != ABOUT_BLANK
-      applyContentMargins()
-      updateContentVisibility()
-      if (reason != null) {
-        showMalwareWarning(id, wv, url, reason)
-      } else {
-        pushNavState(id, pageUrls[id] ?: target, false, wv)
-      }
-      gestureContainer?.updateGestureExclusion()
-    }
-
-    @JavascriptInterface
-    fun resolvePermission(requestId: Int, decision: String) = runOnUiThread {
-      val pending = pendingPermissions.remove(requestId)
-      if (pending == null) {
-        Log.i("AegisPerm", "resolve for unknown/stale requestId=$requestId; ignoring")
-        return@runOnUiThread
-      }
-      val allow = decision == "allow" || decision == "allow-once"
-      val remember = decision != "allow-once"
-      pending.answer(allow)
-      if (remember) {
-        try {
-          NativePermissions.remember(pending.origin, pending.permission, allow)
-        } catch (t: Throwable) {
-          Log.w("AegisPerm", "remember failed for $requestId", t)
-        }
-      }
-    }
-
-    @JavascriptInterface
-    fun closeTab(id: Int) = runOnUiThread {
-      teardownTab(id, keepZoom = false)
-    }
-
-    @JavascriptInterface
-    fun discardTab(id: Int) = runOnUiThread {
-      teardownTab(id, keepZoom = true)
-    }
-
-    @JavascriptInterface
-    fun navigate(url: String) = runOnUiThread {
-      val c = contentWebView ?: return@runOnUiThread
-      if (url.isEmpty() || url == ABOUT_BLANK) {
-        hasPage = false
-        updateContentVisibility()
-        if (activeTabId >= 0) pageUrls[activeTabId] = ABOUT_BLANK
-        pushNavState(activeTabId, ABOUT_BLANK, false)
-      } else {
-        when (val reason = blockReason(url)) {
-          null -> {
-            val target = secureUrl(url) ?: ABOUT_BLANK
-            hasPage = true
-            updateContentVisibility()
-            if (activeTabId >= 0) pageUrls[activeTabId] = target
-            c.loadUrl(target)
-          }
-          else -> {
-            Log.i("AegisNav", "refused $url: $reason")
-            showMalwareWarning(activeTabId, c, url, reason)
-          }
-        }
-      }
-    }
-
-    @JavascriptInterface
-    fun setContentHidden(hidden: Boolean) = runOnUiThread {
-      overlayHidden = hidden
-      updateContentVisibility()
-    }
-
-    @JavascriptInterface
-    fun back() = runOnUiThread { contentWebView?.let { if (it.canGoBack()) it.goBack() } }
-
-    @JavascriptInterface
-    fun forward() = runOnUiThread { contentWebView?.let { if (it.canGoForward()) it.goForward() } }
-
-    @JavascriptInterface
-    fun reload() = runOnUiThread { contentWebView?.reload() }
-
-    @JavascriptInterface
-    fun setBackInterceptActive(active: Boolean) = runOnUiThread {
-      backInterceptActive = active
-    }
-
-    @JavascriptInterface
-    fun setBottomBarHidden(hidden: Boolean) = runOnUiThread {
-      bottomBarHidden = hidden
-      applyContentMargins()
-    }
-
-    @JavascriptInterface
-    fun setFullscreen(on: Boolean) = runOnUiThread {
-      fullscreen = on
-      WindowInsetsControllerCompat(window, window.decorView).apply {
-        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (on) hide(WindowInsetsCompat.Type.systemBars())
-        else show(WindowInsetsCompat.Type.systemBars())
-      }
-      applyContentMargins()
-    }
-
-    @JavascriptInterface
-    fun setZoom(id: Int, percent: Int) {
-      val clamped = percent.coerceIn(50, 300)
-      tabZoom[id] = clamped
-      runOnUiThread { tabWebViews[id]?.settings?.textZoom = clamped }
-    }
-
-    @JavascriptInterface
-    fun getZoom(id: Int): Int = tabZoom[id] ?: 100
-
-    @JavascriptInterface
-    fun openExternal(url: String) = runOnUiThread {
-      if (!isExternallyOpenableUrl(url)) {
-        Log.w("AegisNav", "refused to hand $url to another app: $EXTERNAL_SCHEME_REASON")
-        return@runOnUiThread
-      }
-      try {
-        startActivity(
-          android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-      } catch (t: Throwable) {
-        Log.w("AegisNav", "openExternal failed for $url", t)
-      }
-    }
-
-    @JavascriptInterface
-    fun find(query: String, caseSensitive: Boolean) = runOnUiThread {
-      val c = contentWebView ?: return@runOnUiThread
-      currentFindQuery = query
-      if (query.isEmpty()) {
-        c.clearMatches()
-        pushFindState(activeTabId, 0, 0)
-      } else {
-        @Suppress("UNUSED_VARIABLE") val unused = caseSensitive
-        c.findAllAsync(query)
-      }
-    }
-
-    @JavascriptInterface
-    fun findNext() = runOnUiThread { contentWebView?.findNext(true) }
-
-    @JavascriptInterface
-    fun findPrev() = runOnUiThread { contentWebView?.findNext(false) }
-
-    @JavascriptInterface
-    fun findClose() = runOnUiThread {
-      currentFindQuery = ""
-      contentWebView?.clearMatches()
-      pushFindState(activeTabId, 0, 0)
-    }
-
-
-    @JavascriptInterface
-    fun setProxy(scheme: String, host: String, port: Int, bypass: String) = runOnUiThread {
-      if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@runOnUiThread
-      if (!isValidProxy(scheme, host, port)) {
-        Log.w("AegisProxy", "ignoring invalid proxy config $scheme://$host:$port")
-        return@runOnUiThread
-      }
-      val rule = "$scheme://$host:$port"
-      try {
-        val builder = proxyBuilder(scheme, host, port, bypass.split(","))
-        ProxyController.getInstance().setProxyOverride(builder, { it.run() }, {
-          Log.i("AegisProxy", "proxy set: $rule")
-        })
-      } catch (t: Throwable) {
-        Log.w("AegisProxy", "setProxyOverride failed", t)
-      }
-    }
-
-    @JavascriptInterface
-    fun clearProxy() = runOnUiThread {
-      if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@runOnUiThread
-      try {
-        ProxyController.getInstance().clearProxyOverride({ it.run() }, {
-          Log.i("AegisProxy", "proxy cleared")
-        })
-      } catch (t: Throwable) {
-        Log.w("AegisProxy", "clearProxyOverride failed", t)
-      }
-    }
-  }
-
   override fun gestureCanGoBack(): Boolean = contentWebView?.canGoBack() == true
   override fun gestureCanGoForward(): Boolean = contentWebView?.canGoForward() == true
   override fun gestureAtTop(): Boolean = (contentWebView?.scrollY ?: 1) == 0
@@ -1291,21 +937,19 @@ class MainActivity : TauriActivity(), GestureContainer.GestureHost {
   companion object {
     private const val REQ_WEB_PERMISSION = 4701
 
-    private const val CHROME_UA =
+    internal const val CHROME_UA =
       "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36"
 
-    private const val ABOUT_BLANK = "about:blank"
+    internal const val ABOUT_BLANK = "about:blank"
 
     private const val PUSH_FLUSH_MS = 100L
 
     private const val POPUP_TEMP_TTL_MS = 10_000L
 
-    private const val DOWNLOAD_SUBDIR = "downloads"
-
     private const val MALWARE_REASON = "it's on a known-malware list."
     private const val SCHEME_REASON = "only web addresses (http/https) open in a tab."
 
-    private const val EXTERNAL_SCHEME_REASON =
+    internal const val EXTERNAL_SCHEME_REASON =
       "only web addresses (http/https) open in another app."
 
     private val IMAGE_EXT = Regex("\\.(png|jpe?g|gif|webp|svg|ico|bmp)$")

@@ -709,7 +709,7 @@ fn kotlin_is_loadable_body(src: &str) -> String {
 #[test]
 fn the_android_external_url_allowlist_is_http_and_https_and_nothing_else() {
     let src = kotlin_main_activity();
-    let body = crate::test_support::kotlin_fn_body(&src, "private fun isExternallyOpenableUrl(");
+    let body = crate::test_support::kotlin_fn_body(&src, "internal fun isExternallyOpenableUrl(");
     for scheme in ["http", "https"] {
         assert!(
             body.contains(&format!("scheme == \"{scheme}\"")),
@@ -735,9 +735,10 @@ fn the_android_external_url_allowlist_is_http_and_https_and_nothing_else() {
                  defect this test exists to catch. Body was:\n{body}"
         );
     }
-    let ext = crate::test_support::kotlin_fn_body(&src, "fun openExternal(url: String)");
+    let bridge = kotlin_source("ChromeBridge.kt");
+    let ext = crate::test_support::kotlin_fn_body(&bridge, "fun openExternal(url: String)");
     assert!(
-        ext.contains("!isExternallyOpenableUrl(url)"),
+        ext.contains("!activity.isExternallyOpenableUrl(url)"),
         "openExternal no longer consults isExternallyOpenableUrl — the allowlist \
              exists but nothing enforces it. Body was:\n{ext}"
     );
@@ -964,11 +965,12 @@ fn the_android_overlay_cancels_page_initiated_navigations_like_desktop() {
         "the overlay check must come BEFORE the anti-malvertising redirect guard, the same \
              ORDER `nav::decide_navigation` uses; it now runs after it."
     );
-    let setter = src
+    let bridge = kotlin_source("ChromeBridge.kt");
+    let setter = bridge
         .find("fun setContentHidden(")
-        .expect("MainActivity.kt no longer has fun setContentHidden");
+        .expect("ChromeBridge.kt no longer has fun setContentHidden");
     assert!(
-        src[setter..].contains("overlayHidden = hidden"),
+        bridge[setter..].contains("overlayHidden = hidden"),
         "`setContentHidden` no longer assigns `overlayHidden`; the guard above would then \
              never fire."
     );
@@ -1084,7 +1086,7 @@ fn the_android_popup_needs_a_user_gesture_and_a_find_session_dies_with_its_tab()
              refusal comes too late to avoid building it. Body was:\n{on_create_window}"
     );
 
-    let teardown = kotlin_fn_body(&src, "private fun teardownTab(");
+    let teardown = kotlin_fn_body(&src, "internal fun teardownTab(");
     assert!(
         teardown.contains("if (activeTabId == id) currentFindQuery = \"\""),
         "MainActivity.kt's teardownTab must clear currentFindQuery. findAllAsync is \

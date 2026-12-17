@@ -109,8 +109,8 @@ fn android_names_go_through_the_same_sanitise_and_dedup() {
     );
     let kt = crate::test_support::kotlin_source("NativeDownloads.kt");
     assert!(kt.contains("external fun safeName(dir: String, name: String): String"));
-    let main = crate::test_support::kotlin_source("MainActivity.kt");
-    let wire = crate::test_support::kotlin_fn_body(&main, "private fun wireDownloadListener(");
+    let main = crate::test_support::kotlin_source("ContentDownloads.kt");
+    let wire = crate::test_support::kotlin_fn_body(&main, "fun wireDownloadListener(");
     assert!(wire.contains("NativeDownloads.safeName("), "{wire}");
 }
 
@@ -584,7 +584,7 @@ fn a_android_download_start_tells_the_chrome_exactly_once() {
 #[test]
 fn the_kotlin_download_directory_is_the_one_the_platform_writes_into() {
     use crate::test_support::{kotlin_fn_body, kotlin_source};
-    let src = kotlin_source("MainActivity.kt");
+    let src = kotlin_source("ContentDownloads.kt");
 
     let dir = kotlin_fn_body(&src, "private fun downloadDir()");
     assert!(
@@ -610,17 +610,17 @@ fn the_kotlin_download_directory_is_the_one_the_platform_writes_into() {
              and never written"
     );
 
-    let listener = kotlin_fn_body(&src, "private fun wireDownloadListener(");
+    let listener = kotlin_fn_body(&src, "fun wireDownloadListener(");
     assert!(
         listener.contains("File(dir, name)"),
         "the recorded savePath is the file inside the directory downloadDir() resolved"
     );
     assert!(
-        listener.contains("setDestinationInExternalFilesDir(this, DOWNLOAD_SUBDIR, name)"),
+        listener.contains("setDestinationInExternalFilesDir(activity, DOWNLOAD_SUBDIR, name)"),
         "the platform destination must be the SAME constant the recorded path is built from"
     );
     assert!(
-        !listener.contains("setDestinationInExternalFilesDir(this, \"downloads\""),
+        !listener.contains("setDestinationInExternalFilesDir(activity, \"downloads\""),
         "a literal here would be a second name for the subdirectory, which is how the \
              two sides drifted in the first place"
     );
@@ -643,7 +643,7 @@ fn the_kotlin_download_directory_is_the_one_the_platform_writes_into() {
 
 #[test]
 fn the_kotlin_download_subdirectory_constant_exists() {
-    let src = crate::test_support::kotlin_source("MainActivity.kt");
+    let src = crate::test_support::kotlin_source("ContentDownloads.kt");
     assert!(
         src.contains("private const val DOWNLOAD_SUBDIR = \"downloads\""),
         "DOWNLOAD_SUBDIR is the single name the recorded path and the platform \

@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn the_chrome_can_answer_and_the_native_side_answers_only_a_live_request() {
-        let src = kotlin("MainActivity.kt");
+        let src = kotlin("MainActivity.kt") + &kotlin("ChromeBridge.kt");
         let resolve = fn_body(&src, "fun resolvePermission(");
         assert!(
             resolve.contains("pendingPermissions.remove("),
@@ -712,7 +712,7 @@ mod tests {
             "dropPermissionsForTab must consume the queued entry AND deny it, so a closed \
              tab leaves no live callback and no stale id: {drop}"
         );
-        let teardown = fn_body(&src, "private fun teardownTab(");
+        let teardown = fn_body(&src, "internal fun teardownTab(");
         assert!(
             teardown.contains("dropPermissionsForTab(id)"),
             "teardownTab must drop that tab's pending permission requests; a request left \

@@ -173,7 +173,7 @@ dotted event name.
   `if (!raw.startsWith("http")) return false`, and in `WebViewClient` returning
   `false` means "let the WebView proceed" — so a page-initiated main-frame
   navigation to `data:`/`file:`/`content:`/`blob:` was ALLOWED, while the typed and
-  programmatic paths (`Bridge.navigate` → `blockReason` → `showMalwareWarning`)
+  programmatic paths (`ChromeBridge.navigate` → `blockReason` → `showMalwareWarning`)
   refused the very same URL. It now consults `isLoadableUrl(raw)` and, on refusal,
   logs and shows the block page that path already used. `isLoadableUrl` also used to
   accept ANY `about:`; it now allows only `uri.path == "blank"`, matching
@@ -184,7 +184,7 @@ dotted event name.
   a future Kotlin edit, and it fails the Rust suite on drift. A textual check can be
   satisfied by a comment, so both asserts read a COMMENT-STRIPPED copy of the body.
   **Handing a URL to another app is a third, DELIBERATELY narrower policy — and it is
-  not the same decision.** `Bridge.openExternal` is a `@JavascriptInterface` method on the
+  not the same decision.** `ChromeBridge.openExternal` is a `@JavascriptInterface` method on the
   CHROME webview, so anything that can run script in the chrome document can call it, and it
   fires `ACTION_VIEW` on whatever string it is handed: an `intent:` URL is a fully specified
   action+component the caller chooses, and `file:`/`content:` are filesystem and
@@ -1031,7 +1031,7 @@ ordinal+1)` → `window.__aegisFindState(…)` in the chrome (mirroring `pushNav
     the `caseSensitive` flag is accepted but ignored by the platform API. No Rust
     involvement for Android find.
 - **Page zoom** (`zoom.rs` + `zoom_{win,mac}.rs` + `linux_layout::set_zoom_level_label`
-  - Android `MainActivity.setZoom`):
+  - Android `ChromeBridge.setZoom`):
   * `zoom.rs` — dispatcher (`zoom.*` IPC channels: `zoom.get` / `zoom.set` — there is
     deliberately **no** `zoom.reset` channel; see the drift guard below),
     in-memory per-tab `ZoomStore` (`Mutex<HashMap<u32, f64>>`), `clamp(f)` (pure, unit-tested),
@@ -1081,8 +1081,8 @@ ordinal+1)` → `window.__aegisFindState(…)` in the chrome (mirroring `pushNav
     which is the pinch scale). Reached via `PlatformWebview::inner()`. **CI-compile-only**:
     objc2 cannot be built from Linux; runtime needs a macOS desktop (sub-project I).
   * **Android** — no Rust involvement: the chrome calls `window.AegisAndroid.setZoom(id,
-percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
-    `zoom.get` reads it back through `MainActivity.getZoom(id)` (`tabZoom[id] ?: 100`) rather than from a renderer-side cache: the native map is what outlives the chrome document, and `data.import` reloads that document on a successful restore, so a cached copy reported 100% for a page the WebView was still rendering zoomed. `tabZoom` is a `ConcurrentHashMap` because a `@JavascriptInterface` method runs on the JS-bridge thread, not the UI thread `setZoom` writes on.
+percent)` → `ChromeBridge.setZoom()` → `WebSettings.textZoom = percent`
+    `zoom.get` reads it back through `ChromeBridge.getZoom(id)` (`tabZoom[id] ?: 100`) rather than from a renderer-side cache: the native map is what outlives the chrome document, and `data.import` reloads that document on a successful restore, so a cached copy reported 100% for a page the WebView was still rendering zoomed. `tabZoom` is a `ConcurrentHashMap` because a `@JavascriptInterface` method runs on the JS-bridge thread, not the UI thread `setZoom` writes on.
     (where `percent` is `Math.round(factor * 100)`). **Limitation:** `textZoom` is text-size
     scaling, not true page zoom (images/layout stay fixed-size); a pixel-perfect page-zoom
     alternative requires Android 9+ `WebView.setDefaultZoom` workarounds. Kotlin compile-verified
