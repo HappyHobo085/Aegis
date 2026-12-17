@@ -79,7 +79,7 @@ test that clicks/types the real UI, and/or a unit test in the owning Rust module
 ### Test coverage — a ratchet, not a 100% claim
 
 `@vitest/coverage-v8` measures **every** non-excluded source file (`src/**`, `shared/**`,
-`scripts/**` — 133 files) on every run, and the measured numbers are committed in
+`scripts/**` — 135 files) on every run, and the measured numbers are committed in
 `coverage-baseline.json`. CI enforces them as a **ratchet that may only go up**
 (`scripts/coverage-ratchet.mjs`). It fails if any metric drops below the baseline, if the
 baseline was _lowered_ in the same commit, or if a file the baseline names is missing from
@@ -116,17 +116,18 @@ committed `coverage-baseline.json` (**recompute these, do not carry them forward
 
 | Metric     | Measured               | Gap |
 | ---------- | ---------------------- | --- |
-| lines      | 5043/5624 = **89.66%** | 581 |
-| statements | 6667/7608 = **87.63%** | 941 |
-| functions  | 1347/1527 = **88.21%** | 180 |
-| branches   | 4209/5148 = **81.75%** | 939 |
+| lines      | 5096/5689 = **89.57%** | 593 |
+| statements | 6734/7688 = **87.59%** | 954 |
+| functions  | 1358/1541 = **88.12%** | 183 |
+| branches   | 4253/5196 = **81.85%** | 943 |
 
-52 of the 133 measured files are at 100% statements. The 951 uncovered statements of the previous baseline (before the comment-removal change; not yet recomputed) decomposed
+53 of the 135 measured files are at 100% statements. The 954 uncovered statements decompose
 as:
 
-- **331 statements in 10 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
+- **342 statements in 11 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
   (40), `check-npm-audit` (45), `check-android-versioncode` (49), `coverage-baseline` (17),
-  `coverage-ratchet` (49), `rust-coverage-baseline` (43), `rust-coverage-ratchet` (79), plus
+  `coverage-ratchet` (49), `rust-coverage-baseline` (41), `rust-coverage-ratchet` (79),
+  `check-design-notes` (13), plus
   three whose logic module is almost fully covered (`auditCheck`, `coverageCheck`,
   `rustCoverageCheck` — together 9).
   v8 only instruments the test worker's own V8 runtime, so a **spawned subprocess earns zero
@@ -137,21 +138,21 @@ as:
   imports it. Treat "0% in a report" as
   _"not measurable here"_, never as _"untested"_, for anything a test spawns. See
   `scripts/AGENTS.md`.
-- **601 lines never measured at all**, by `coverage.exclude`: `src/main.tsx` (49, the
-  `createRoot` entry point), `src/testFixtures/aegisMock.ts` (551, a mock), and
+- **541 lines never measured at all**, by `coverage.exclude`: `src/main.tsx` (37, the
+  `createRoot` entry point), `src/testFixtures/aegisMock.ts` (503, a mock), and
   `src/vite-env.d.ts` (1). All three are entry-point-or-mock by design. They are absent from
   the report entirely, so they are not part of any ratio above.
-- **620 statements of real, measurable test debt** spread across 71 of the 133 files (the
-  `scripts/` files above are counted separately), concentrated in a handful: `App.tsx` 118
-  of 351, `mobile/MobileApp.tsx` 73, `ipcClient.ts` 28, `mobile/MobileMenuSheet.tsx` 25,
+- **612 statements of real, measurable test debt** spread across 71 of the 135 files (the
+  `scripts/` files above are counted separately), concentrated in a handful: `App.tsx` 117
+  of 354, `mobile/MobileApp.tsx` 66, `ipcClient.ts` 28, `mobile/MobileMenuSheet.tsx` 25,
   `SecurityDashboard.tsx` 21, `mobile/MobileSheet.tsx` 19, `Toolbar.tsx` 18,
   `mobile/MobileTabSwitcher.tsx` 16, `popover/SitePanel.tsx` 16, `TabStrip.tsx` 13,
   `popover/ZoomPanel.tsx` 13, `SyncSettingsTab.tsx` 12.
-  By directory: `src/` 620 (components 215, mobile 147, popover 55, hooks 34, lib 41, top
-  level 128), `shared/` **0**.
+  By directory: `src/` 612 (components 215, mobile 140, popover 55, hooks 34, lib 41, top
+  level 127), `shared/` **0**.
   The file count is _files with at least one uncovered statement_, recomputed from
-  `coverage-baseline.json` rather than carried forward (last recomputed 2026-11-22, after the
-  Meshnode-suggestion removal). Recompute; do not edit these numbers by hand.
+  `coverage-baseline.json` rather than carried forward (last recomputed 2026-12-17, after the
+  design-notes checker landed). Recompute; do not edit these numbers by hand.
 
 **A percentage can move in the opposite direction from the codebase, so never read the ratio
 alone.** Removing split view deleted three fully-covered source files: the percentage went
@@ -293,7 +294,7 @@ in true global scope via indirect eval to catch this). Per-spawn: level/allowlis
 to newly created/reloaded tabs only. Honest limits: a same-world JS shim is detectable
 (default-off for this reason); per-frame-origin seeding (not Brave's per-top-eTLD+1).
 `vitest src/lib/farbleShim.test.ts` is authoritative for shim runtime behavior and passes
-(31 tests; the tree has 2113 tests in 134 files in total, verified on vitest
+(31 tests; the tree has 2130 tests in 135 files in total, verified on vitest
 4.1.11 — run `npm test` for the full count). Live farble-a-real-page verify + Android device verify + Win/macOS GUI verify
 are **PENDING** user. **Content-webview Proxy** (`proxy.rs`; sub-project M): routes
 browsed pages through a user-configured HTTP or SOCKS5 proxy. **This is a Proxy, not a
