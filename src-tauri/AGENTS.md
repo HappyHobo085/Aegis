@@ -2210,7 +2210,7 @@ Tooling: `cargo-llvm-cov` + the `llvm-tools-preview` component. Neither is a
 `Cargo.toml` change, so adding them does not touch `Cargo.lock` and does not
 trigger the ~4-minute full dependency rebuild a `rust-toolchain.toml` edit would.
 
-### Measured, 2026-09-29 (Linux, `cargo llvm-cov --lib --json`, stable 1.98.0)
+### Measured, 2026-12-18 (Linux, `cargo llvm-cov --lib --json`, stable 1.100.0)
 
 **The committed floor, taken with NO keyring** (see the floor rule below — these are the
 numbers in `src-tauri/coverage-baseline.json`, and a machine with a working keyring measures
@@ -2218,18 +2218,24 @@ strictly higher):
 
 | Metric               | Measured (floor)     | Gap  |
 | -------------------- | -------------------- | ---- |
-| lines                | 17636/20685 = 85.26% | 3049 |
-| statements (regions) | 30641/36039 = 85.02% | 5398 |
-| functions            | 2112/2638 = 80.06%   | 526  |
+| lines                | 15511/17937 = 86.47% | 2426 |
+| statements (regions) | 26062/30456 = 85.57% | 4394 |
+| functions            | 1950/2378 = 82.00%   | 428  |
 
-The report holds **45** files, all of which compile on Linux. **7 further modules are
+The gate holds **56** files, all of which compile on Linux. **7 further modules are
 `cfg`-gated out of a Linux build** and are listed in the baseline as inert here rather than
 excluded from the report (`adblock_win`, `find_win`, `nav_policy_win`, `nav_url_win`,
 `nav_url_mac`, `zoom_win`, `zoom_mac`). One report entry — `linux_layout.rs` — compiles
-but is excluded as unexecutable in a headless session, so **44 files are in the gate**.
-Before the exclusion list the same run reads 82.97% lines / 82.67% regions / 77.96%
-functions — the difference is entirely `linux_layout.rs` (88/678 lines). With a keyring
-those figures are ~1pp higher, which is exactly why the floor is the committed number.
+but is excluded as unexecutable in a headless session (180/750 lines).
+
+**Test files are not in the denominator.** cargo-llvm-cov leaves out `tests.rs` and
+`*_tests.rs` by default. The 1.0 source split (plan A) moved every inline `mod tests` into a
+sibling `tests.rs`, which took ~2,758 almost fully covered test lines out of the report:
+the previous floor (17636/20685 = 85.26% lines, 85.02% regions, 80.06% functions, 44 files)
+fell below itself with no production change. It was raised back with real tests (the sync
+pass/transport/dispatch/device paths, `tabs`/`nav` helpers), not with
+`COVERAGE_ALLOW_BASELINE_LOWER`. Compare totals across that split by ratio only; the
+absolute counts are not comparable.
 
 **That floor is the MINIMUM of several runs, not one run — and the minimum is load-bearing.**
 Stripping D-Bus makes the *keychain* tests skip deterministically (`sync_keystore.rs` reads
@@ -2337,30 +2343,19 @@ are not in the report rather than being excluded from it.
 
 ### What the number does and does not measure
 
-The gap is not spread evenly, and it is much narrower than it was. Real, measurable
-debt now concentrates in one module and one dispatcher: `adblock_webkit.rs` 21.32%
-(declarative WebKit content filters, no headless driver reaches them), `lib.rs` 36.83%
-(what is left of the `ipc()` dispatcher and `setup`), `find_linux.rs` 37.62% (AT-SPI over a
-session bus), `tabs.rs` 55.48%, `sync.rs` 59.61%, `sync_keystore.rs` 63.87% (the floor's
-no-keyring figure — 228 of 357), `nav.rs` 66.57%, `permissions.rs` 76.30%,
-`redirect_guard.rs` 79.14%, `update.rs` 81.43%, `subs.rs` 82.51%. The covered end is
-`vault_inject.rs` 100%, `sync_auth.rs` 98.92%, `sync_envelope.rs` 98.82%, `tab_registry.rs`
-98.14%, `data.rs` 98.06%, `customfilters.rs` 97.70%, `crypto.rs` 97.27%, `find.rs` 97.02%,
-`jsonstore.rs` 97.13%, `zoom.rs` 93.56%, `form.rs` 91.98%, `view.rs` 87.39%. `sync.rs` is
-quoted at its FLOOR value (797 of 1337), so a run that measures higher reads better than the
-table, never worse.
-
-The table is the floor, so a file can also sit below it, and one does. Measured on the
-current tree: `nav.rs` 700/1043, `tabs.rs` 513/904, `zoom.rs` 229/244 and
-`redirect_guard.rs` 624/663 are all above their floor entries, while `lib.rs` measures
-**194 of 543** against the floor's 200 — and CI's runner measured that same 194, so it
-is not a dev-box artefact. It is a stale entry: `a810267`, the commit that set this
-floor, hand-edited exactly the three totals and `sync.rs`'s three covered counts and left
-`lib.rs` alone, and `0bf98f8` — the only `lib.rs` change since, `+15/−5` of doc comments
-and one string literal — cannot move a covered count, because the module's counted line
-total is 543 in both. Per-file entries do not gate: the ratchet compares totals and
-prints these deltas as diagnostics. So nothing depends on that number being right, and
-the generated baseline is left alone rather than hand-edited.
+The gap is not spread evenly. Real, measurable debt concentrates in the modules that
+need a live webview, display or session bus: `lib.rs` 28.15% (what is left of the `ipc()`
+dispatcher and `setup`), `tabs.rs` 33.12% and `nav.rs` 51.72% (their `dispatch`, `spawn`
+and navigation-decision paths take a Wry `AppHandle`, which a headless unit test cannot
+build), `adblock_webkit.rs` 38.10% (declarative WebKit content filters), `find_linux.rs`
+38.38% (AT-SPI over a session bus), `aegis_container.rs` 47.40%, then `permissions.rs`
+81.11%, `sync_keystore.rs` 81.26% (the no-keyring floor), `update.rs` 81.43% and `subs.rs`
+82.93%. The covered end is `vault_inject.rs` and `link_gestures.rs` 100%, `sync_auth.rs`
+99.24%, `aegis_layout.rs` 99.02%, `customfilters.rs` 98.78%, `sync_stores.rs` 98.73%,
+`sync_envelope.rs` 98.56%, `adblock_inject.rs` 98.25%, `places.rs` 98.02%. The split
+`sync/` reads `transport.rs` 94.69%, `device.rs` 89.71%, `pass.rs` 88.92%, `dispatch.rs`
+88.33% and `mod.rs` 82.91%. All figures are lines, from the committed floor, so a run that
+measures higher reads better than this list, never worse.
 
 `adblock_engine.rs` reads 91.84% (349 of 380) and is the one place where a **lower ratio is
 the better news**: the engine's test suite gained the answered-verdict plumbing and its own

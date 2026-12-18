@@ -116,12 +116,12 @@ committed `coverage-baseline.json` (**recompute these, do not carry them forward
 
 | Metric     | Measured               | Gap |
 | ---------- | ---------------------- | --- |
-| lines      | 5096/5689 = **89.57%** | 593 |
-| statements | 6734/7688 = **87.59%** | 954 |
-| functions  | 1358/1541 = **88.12%** | 183 |
-| branches   | 4253/5196 = **81.85%** | 943 |
+| lines      | 5118/5689 = **89.96%** | 571 |
+| statements | 6779/7688 = **88.17%** | 909 |
+| functions  | 1368/1541 = **88.77%** | 173 |
+| branches   | 4294/5196 = **82.64%** | 902 |
 
-53 of the 135 measured files are at 100% statements. The 954 uncovered statements decompose
+53 of the 135 measured files are at 100% statements. The 909 uncovered statements decompose
 as:
 
 - **342 statements in 11 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
@@ -142,17 +142,16 @@ as:
   `createRoot` entry point), `src/testFixtures/aegisMock.ts` (503, a mock), and
   `src/vite-env.d.ts` (1). All three are entry-point-or-mock by design. They are absent from
   the report entirely, so they are not part of any ratio above.
-- **612 statements of real, measurable test debt** spread across 71 of the 135 files (the
+- **567 statements of real, measurable test debt** spread across 71 of the 135 files (the
   `scripts/` files above are counted separately), concentrated in a handful: `App.tsx` 117
-  of 354, `mobile/MobileApp.tsx` 66, `ipcClient.ts` 28, `mobile/MobileMenuSheet.tsx` 25,
-  `SecurityDashboard.tsx` 21, `mobile/MobileSheet.tsx` 19, `Toolbar.tsx` 18,
-  `mobile/MobileTabSwitcher.tsx` 16, `popover/SitePanel.tsx` 16, `TabStrip.tsx` 13,
+  of 354, `mobile/MobileApp.tsx` 66, `mobile/MobileMenuSheet.tsx` 25, `ipcClient.ts` 23,
+  `SecurityDashboard.tsx` 21, `Toolbar.tsx` 16, `popover/SitePanel.tsx` 16,
   `popover/ZoomPanel.tsx` 13, `SyncSettingsTab.tsx` 12.
-  By directory: `src/` 612 (components 215, mobile 140, popover 55, hooks 34, lib 41, top
+  By directory: `src/` 567 (components 204, mobile 111, popover 55, hooks 34, lib 36, top
   level 127), `shared/` **0**.
   The file count is _files with at least one uncovered statement_, recomputed from
-  `coverage-baseline.json` rather than carried forward (last recomputed 2026-12-17, after the
-  design-notes checker landed). Recompute; do not edit these numbers by hand.
+  `coverage-baseline.json` rather than carried forward (last recomputed 2026-12-18, after the
+  plan-A coverage tests landed). Recompute; do not edit these numbers by hand.
 
 **A percentage can move in the opposite direction from the codebase, so never read the ratio
 alone.** Removing split view deleted three fully-covered source files: the percentage went
@@ -175,7 +174,7 @@ the 4 files the settings work added**, so the settings change accounts for 36% o
 appeared to create. Itemise it with `Object.keys(pre.files)` vs `Object.keys(post.files)`
 rather than attributing the whole delta.
 
-**Branches (81.85%, 943 uncovered) is the weakest metric and where the next effort belongs.**
+**Branches (82.64%, 902 uncovered) is the weakest metric and where the next effort belongs.**
 The Rust side has its own measured numbers and its own structural ceiling — see the
 coverage section of `src-tauri/AGENTS.md`.
 
@@ -294,7 +293,7 @@ in true global scope via indirect eval to catch this). Per-spawn: level/allowlis
 to newly created/reloaded tabs only. Honest limits: a same-world JS shim is detectable
 (default-off for this reason); per-frame-origin seeding (not Brave's per-top-eTLD+1).
 `vitest src/lib/farbleShim.test.ts` is authoritative for shim runtime behavior and passes
-(31 tests; the tree has 2130 tests in 135 files in total, verified on vitest
+(31 tests; the tree has 2152 tests in 135 files in total, verified on vitest
 4.1.11 — run `npm test` for the full count). Live farble-a-real-page verify + Android device verify + Win/macOS GUI verify
 are **PENDING** user. **Content-webview Proxy** (`proxy.rs`; sub-project M): routes
 browsed pages through a user-configured HTTP or SOCKS5 proxy. **This is a Proxy, not a

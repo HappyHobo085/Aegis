@@ -4,23 +4,23 @@
   "total": {
     "lines": {
       "total": 5689,
-      "covered": 5096,
-      "pct": 89.57
+      "covered": 5118,
+      "pct": 89.96
     },
     "statements": {
       "total": 7688,
-      "covered": 6734,
-      "pct": 87.59
+      "covered": 6779,
+      "pct": 88.17
     },
     "functions": {
       "total": 1541,
-      "covered": 1358,
-      "pct": 88.12
+      "covered": 1368,
+      "pct": 88.77
     },
     "branches": {
       "total": 5196,
-      "covered": 4253,
-      "pct": 81.85
+      "covered": 4294,
+      "pct": 82.64
     }
   },
   "files": {
@@ -1234,13 +1234,13 @@
     "src/components/TabStrip.tsx": {
       "lines": {
         "total": 113,
-        "covered": 101,
-        "pct": 89.38
+        "covered": 110,
+        "pct": 97.34
       },
       "statements": {
         "total": 124,
-        "covered": 111,
-        "pct": 89.51
+        "covered": 120,
+        "pct": 96.77
       },
       "functions": {
         "total": 24,
@@ -1249,8 +1249,8 @@
       },
       "branches": {
         "total": 92,
-        "covered": 79,
-        "pct": 85.86
+        "covered": 82,
+        "pct": 89.13
       }
     },
     "src/components/TabsTab.tsx": {
@@ -1344,23 +1344,23 @@
     "src/components/Toolbar.tsx": {
       "lines": {
         "total": 40,
-        "covered": 38,
-        "pct": 95
+        "covered": 39,
+        "pct": 97.5
       },
       "statements": {
         "total": 80,
-        "covered": 62,
-        "pct": 77.5
+        "covered": 64,
+        "pct": 80
       },
       "functions": {
         "total": 7,
-        "covered": 5,
-        "pct": 71.42
+        "covered": 6,
+        "pct": 85.71
       },
       "branches": {
         "total": 87,
-        "covered": 50,
-        "pct": 57.47
+        "covered": 54,
+        "pct": 62.06
       }
     },
     "src/components/UpdateIndicator.tsx": {
@@ -1564,45 +1564,45 @@
     "src/components/mobile/MobileSheet.tsx": {
       "lines": {
         "total": 27,
-        "covered": 19,
-        "pct": 70.37
+        "covered": 27,
+        "pct": 100
       },
       "statements": {
         "total": 48,
-        "covered": 29,
-        "pct": 60.41
+        "covered": 47,
+        "pct": 97.91
       },
       "functions": {
         "total": 4,
-        "covered": 1,
-        "pct": 25
+        "covered": 4,
+        "pct": 100
       },
       "branches": {
         "total": 36,
-        "covered": 14,
-        "pct": 38.88
+        "covered": 33,
+        "pct": 91.66
       }
     },
     "src/components/mobile/MobileTabSwitcher.tsx": {
       "lines": {
         "total": 32,
-        "covered": 31,
-        "pct": 96.87
+        "covered": 32,
+        "pct": 100
       },
       "statements": {
         "total": 61,
-        "covered": 45,
-        "pct": 73.77
+        "covered": 56,
+        "pct": 91.8
       },
       "functions": {
         "total": 7,
-        "covered": 5,
-        "pct": 71.42
+        "covered": 7,
+        "pct": 100
       },
       "branches": {
         "total": 61,
-        "covered": 34,
-        "pct": 55.73
+        "covered": 49,
+        "pct": 80.32
       }
     },
     "src/components/mobile/MobileTopBar.tsx": {
@@ -2488,18 +2488,18 @@
     "src/lib/ipcClient.ts": {
       "lines": {
         "total": 332,
-        "covered": 307,
-        "pct": 92.46
+        "covered": 310,
+        "pct": 93.37
       },
       "statements": {
         "total": 350,
-        "covered": 322,
-        "pct": 92
+        "covered": 327,
+        "pct": 93.42
       },
       "functions": {
         "total": 193,
-        "covered": 186,
-        "pct": 96.37
+        "covered": 190,
+        "pct": 98.44
       },
       "branches": {
         "total": 110,
