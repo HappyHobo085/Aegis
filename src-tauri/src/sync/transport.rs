@@ -109,6 +109,14 @@ pub(crate) fn is_rate_limit_error(e: &str) -> bool {
     e.starts_with(RATE_LIMIT_ERR_PREFIX)
 }
 
+pub(crate) fn with_context(context: &str, e: String) -> String {
+    if is_rate_limit_error(&e) {
+        format!("{e} [{context}]")
+    } else {
+        format!("{context}: {e}")
+    }
+}
+
 pub(crate) fn rate_limit_backoff(consecutive: u32) -> Duration {
     const BASE_SECS: u64 = 30;
     let shift = consecutive.saturating_sub(1).min(32);

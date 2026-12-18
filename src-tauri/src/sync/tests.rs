@@ -1637,6 +1637,65 @@ fn a_rate_limited_nudge_backs_the_periodic_pass_off() {
 }
 
 #[test]
+fn a_rate_limited_pull_of_an_array_namespace_still_backs_off() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if sync_stores::SYNCABLE
+            .iter()
+            .any(|ns| line.contains(&format!("ns={ns}")))
+        {
+            (429, "slow down".into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        nudge(app);
+        wait_until_not_syncing(app);
+        let st = app.state::<SyncState>();
+        let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(g.status == Status::Error);
+        assert!(is_rate_limit_error(&g.last_error), "{}", g.last_error);
+        assert!(
+            g.last_error.contains(sync_stores::SYNCABLE[0]),
+            "the namespace stays named: {}",
+            g.last_error
+        );
+        assert_eq!(g.consecutive_rate_limits, 1);
+        assert!(g.rate_limit_until_ms > crate::jsonstore::now_ms());
+    });
+}
+
+#[test]
+fn a_rate_limited_push_still_backs_off() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if line.starts_with("POST") {
+            (429, "slow down".into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        nudge(app);
+        wait_until_not_syncing(app);
+        let st = app.state::<SyncState>();
+        let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(g.status == Status::Error);
+        assert!(is_rate_limit_error(&g.last_error), "{}", g.last_error);
+        assert!(
+            g.last_error.contains("push batch 1/1"),
+            "the batch stays named: {}",
+            g.last_error
+        );
+        assert_eq!(g.consecutive_rate_limits, 1);
+        assert!(g.rate_limit_until_ms > crate::jsonstore::now_ms());
+    });
+}
+
+#[test]
 fn a_nudge_does_nothing_while_disabled_or_already_syncing() {
     use crate::test_support::with_tmp_app;
     let server = ScriptServer::start(|_, _| (200, "{}".into()));

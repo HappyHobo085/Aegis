@@ -49,7 +49,7 @@ pub(super) fn sync_once<R: Runtime>(app: &AppHandle<R>, gen: u64) -> Result<(), 
                     Err(e) => {
                         eprintln!("[aegis-sync] namespace {ns} failed: {e}");
                         if first_err.is_none() {
-                            first_err = Some(format!("{ns}: {e}"));
+                            first_err = Some(with_context(ns, e));
                         }
                     }
                 }
@@ -370,7 +370,12 @@ pub(crate) fn sync_ns<R: Runtime>(
                 Some(json!({ "ns": ns, "records": batch })),
                 SYNC_TIMEOUT_SECS,
             )
-            .map_err(|e| format!("{ns}: push batch {}/{} failed: {e}", i + 1, batches.len()))?;
+            .map_err(|e| {
+                with_context(
+                    &format!("{ns}: push batch {}/{} failed", i + 1, batches.len()),
+                    e,
+                )
+            })?;
         }
     }
     if sync_stores::SYNCABLE.contains(&ns) {
