@@ -415,3 +415,108 @@ describe('aegis.find.* with no AegisAndroid bridge', () => {
     expect(mockInvoke).toHaveBeenCalledWith('ipc', expect.objectContaining({ channel }));
   });
 });
+
+describe('aegis Android page-state subscriptions', () => {
+  type Win = Record<string, ((p: unknown) => void) | undefined>;
+  const win = () => window as unknown as Win;
+  const hooks = ['__aegisNavState', '__aegisFindState', '__aegisZoomChanged'];
+  const sets = ['__aegisNavStateCbs', '__aegisFindStateCbs', '__aegisZoomChangedCbs'];
+
+  const clear = () => {
+    for (const k of [...hooks, ...sets, 'AegisAndroid']) delete (window as unknown as Win)[k];
+  };
+
+  beforeEach(() => {
+    clear();
+    mockListen.mockClear();
+    (window as unknown as Record<string, unknown>).AegisAndroid = {
+      find: vi.fn(),
+      findNext: vi.fn(),
+      findPrev: vi.fn(),
+      findClose: vi.fn(),
+      setZoom: vi.fn(),
+      getZoom: vi.fn(),
+    };
+  });
+
+  afterEach(clear);
+
+  it.each([
+    ['nav.onState', '__aegisNavState', (cb: () => void) => aegis.nav.onState(cb)],
+    ['find.onState', '__aegisFindState', (cb: () => void) => aegis.find.onState(cb)],
+    ['zoom.onChanged', '__aegisZoomChanged', (cb: () => void) => aegis.zoom.onChanged(cb)],
+  ])('%s fans native pushes out to every subscriber until unsubscribed', (_n, hook, subscribe) => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const unsubA = subscribe(a);
+    subscribe(b);
+    win()[hook]!({ n: 1 });
+    expect(a).toHaveBeenCalledWith({ n: 1 });
+    expect(b).toHaveBeenCalledWith({ n: 1 });
+    unsubA();
+    win()[hook]!({ n: 2 });
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(2);
+    expect(mockListen).not.toHaveBeenCalled();
+  });
+
+  it('find.* drive the native bridge instead of the IPC channel', async () => {
+    const bridge = (window as unknown as { AegisAndroid: Record<string, ReturnType<typeof vi.fn>> })
+      .AegisAndroid;
+    await aegis.find.start(1, 'needle');
+    await aegis.find.next(1);
+    await aegis.find.prev(1);
+    await aegis.find.close(1);
+    expect(bridge.find).toHaveBeenCalledWith('needle', false);
+    expect(bridge.findNext).toHaveBeenCalledTimes(1);
+    expect(bridge.findPrev).toHaveBeenCalledTimes(1);
+    expect(bridge.findClose).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it('zoom.set clamps, tells the bridge a percentage and notifies subscribers', async () => {
+    const cb = vi.fn();
+    aegis.zoom.onChanged(cb);
+    await expect(aegis.zoom.set(3, 1.5)).resolves.toEqual({ viewId: 3, factor: 1.5 });
+    expect(cb).toHaveBeenCalledWith({ viewId: 3, factor: 1.5 });
+    const bridge = (window as unknown as { AegisAndroid: Record<string, ReturnType<typeof vi.fn>> })
+      .AegisAndroid;
+    expect(bridge.setZoom).toHaveBeenCalledWith(3, 150);
+    await aegis.zoom.set(3, 99);
+    const [, pct] = bridge.setZoom.mock.calls[1];
+    expect(pct).toBeLessThan(9900);
+    expect(cb).toHaveBeenLastCalledWith({ viewId: 3, factor: pct / 100 });
+  });
+});
+
+describe('aegis request de-duplication', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shares one invoke between identical calls inside the window and re-issues after it', async () => {
+    vi.useFakeTimers();
+    let release!: (v: unknown) => void;
+    mockInvoke.mockImplementation(() => new Promise((r) => (release = r)));
+    const first = aegis.nav.getState(5);
+    const second = aegis.nav.getState(5);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    release({ viewId: 5 });
+    await Promise.all([first, second]);
+    mockInvoke.mockResolvedValue({ viewId: 5 });
+    await aegis.nav.getState(5);
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(11_000);
+    await aegis.nav.getState(5);
+    expect(mockInvoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('keys by payload even when it is not JSON-serialisable', async () => {
+    mockInvoke.mockResolvedValue({});
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const ipcPayload = circular as unknown as Parameters<typeof aegis.nav.getState>[0];
+    await expect(aegis.nav.getState(ipcPayload)).resolves.toEqual({});
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+});

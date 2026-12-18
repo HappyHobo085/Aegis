@@ -248,3 +248,46 @@ describe('TabStrip virtualization and drag-and-drop', () => {
     expect(p.onSetPinned).toHaveBeenCalledWith(2, true);
   });
 });
+
+describe('TabStrip keyboard navigation', () => {
+  const three: TabMeta[] = [1, 2, 3].map((id) => ({
+    id,
+    pinned: id === 1,
+    live: true,
+    title: `K${id}`,
+    url: `https://k${id}.test/`,
+    private: false,
+    workspaceId: 'default',
+  }));
+
+  it('ArrowLeft wraps from the first tab to the last and ArrowRight wraps back', () => {
+    setup({ tabs: three });
+    const first = screen.getByRole('tab', { name: /K1/ });
+    first.focus();
+    fireEvent.keyDown(first, { key: 'ArrowLeft' });
+    const last = screen.getByRole('tab', { name: /K3/ });
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(last, { key: 'ArrowRight' });
+    expect(first).toHaveFocus();
+  });
+
+  it('Home and End jump to the first and last tab', () => {
+    setup({ tabs: three });
+    const middle = screen.getByRole('tab', { name: /K2/ });
+    middle.focus();
+    fireEvent.keyDown(middle, { key: 'End' });
+    expect(screen.getByRole('tab', { name: /K3/ })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole('tab', { name: /K3/ }), { key: 'Home' });
+    expect(screen.getByRole('tab', { name: /K1/ })).toHaveFocus();
+  });
+
+  it('Backspace closes an unpinned tab, and unrelated keys do nothing', () => {
+    const p = setup({ tabs: three });
+    const tab = screen.getByRole('tab', { name: /K2/ });
+    fireEvent.keyDown(tab, { key: 'a' });
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(p.onActivate).not.toHaveBeenCalled();
+    fireEvent.keyDown(tab, { key: 'Backspace' });
+    expect(p.onClose).toHaveBeenCalledWith(2);
+  });
+});
