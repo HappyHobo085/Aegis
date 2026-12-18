@@ -367,18 +367,14 @@ fn no_dialog_plugin_is_registered_or_declared() {
 
     let src_dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
     let mut offenders: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(&src_dir).expect("the crate's src/ directory is readable") {
-        let path = entry.expect("readable directory entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in crate_rs_files(&src_dir) {
         let text = std::fs::read_to_string(&path).expect("readable .rs source file");
         if text.contains(&needle) {
             offenders.push(
-                path.file_name()
-                    .unwrap_or_default()
+                path.strip_prefix(&src_dir)
+                    .unwrap_or(&path)
                     .to_string_lossy()
-                    .into_owned(),
+                    .replace('\\', "/"),
             );
         }
     }
@@ -386,6 +382,29 @@ fn no_dialog_plugin_is_registered_or_declared() {
         offenders.is_empty(),
         "a dialog plugin is being registered again, in {offenders:?}"
     );
+}
+
+fn crate_rs_files(src_dir: &str) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(src_dir)];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a crate source directory is readable") {
+            let path = entry.expect("readable directory entry").path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 fn blanket_dead_code_allow_lines(text: &str) -> Vec<usize> {
@@ -404,19 +423,15 @@ fn no_module_carries_a_blanket_dead_code_allow() {
     let src_dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
     let mut offenders: Vec<String> = Vec::new();
     let mut read = 0usize;
-    for entry in std::fs::read_dir(&src_dir).expect("the crate's src/ directory is readable") {
-        let path = entry.expect("readable directory entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in crate_rs_files(&src_dir) {
         read += 1;
         let text = std::fs::read_to_string(&path).expect("readable .rs source file");
         if !blanket_dead_code_allow_lines(&text).is_empty() {
             offenders.push(
-                path.file_name()
-                    .unwrap_or_default()
+                path.strip_prefix(&src_dir)
+                    .unwrap_or(&path)
                     .to_string_lossy()
-                    .into_owned(),
+                    .replace('\\', "/"),
             );
         }
     }
