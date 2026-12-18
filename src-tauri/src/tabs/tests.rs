@@ -660,3 +660,231 @@ fn android_refuses_cookies_while_any_private_tab_is_alive_not_only_the_active_on
         );
     }
 }
+
+mod coverage {
+    use super::*;
+    use std::sync::mpsc;
+    use tauri::test::MockRuntime;
+    use tauri::Listener;
+
+    fn listen(app: &AppHandle<MockRuntime>, wire: &str) -> mpsc::Receiver<Value> {
+        let (tx, rx) = mpsc::channel();
+        app.listen(wire, move |ev| {
+            let parsed: Value =
+                serde_json::from_str(ev.payload()).expect("an emitted event is valid JSON");
+            let _ = tx.send(parsed);
+        });
+        rx
+    }
+
+    fn poison<T>(m: &Mutex<T>) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = m.lock().unwrap();
+            panic!("poisoning the lock on purpose");
+        }));
+        assert!(r.is_err());
+        assert!(m.is_poisoned(), "the fixture must really poison the lock");
+    }
+
+    fn tab_titles(app: &AppHandle<MockRuntime>) -> Vec<(u32, String)> {
+        state_tabs(app)
+            .tabs
+            .iter()
+            .map(|t| (t.id, t.title.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_title_report_is_stored_announced_and_written_to_the_session_file() {
+        with_tmp_app(|app| {
+            let events = listen(app, "tabs:state");
+            let id = app.state::<Tabs>().reg.lock().unwrap().active_id();
+
+            on_tab_title(app, id, "Hello page");
+
+            assert!(
+                tab_titles(app).contains(&(id, "Hello page".to_string())),
+                "the registry must hold the reported title"
+            );
+            let ev = events.try_recv().expect("tabs:state must be emitted");
+            let titles: Vec<&str> = ev["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["title"].as_str())
+                .collect();
+            assert!(titles.contains(&"Hello page"), "event carried {ev}");
+            let saved = load_session(app).expect("on_tab_title must persist the session");
+            assert!(saved.tabs.iter().any(|t| t.title == "Hello page"));
+
+            on_tab_title(app, id, "");
+            assert!(
+                tab_titles(app).contains(&(id, String::new())),
+                "an empty title report is stored as given"
+            );
+        });
+    }
+
+    #[test]
+    fn tab_events_still_land_after_another_thread_panicked_holding_the_registry() {
+        with_tmp_app(|app| {
+            let id = app
+                .state::<Tabs>()
+                .reg
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active_id();
+            poison(&app.state::<Tabs>().reg);
+
+            on_tab_title(app, id, "after poison");
+            on_tab_url(app, id, "https://after.test/");
+            record_nav(app, id, "https://after2.test/", "second");
+            assert!(!is_private(app, id));
+            assert!(
+                on_spawn_failed(app, id, "boom"),
+                "a live tab is rolled back"
+            );
+
+            let tabs = state_tabs(app);
+            let t = tabs.tabs.iter().find(|t| t.id == id).expect("tab kept");
+            assert_eq!(t.title, "second");
+            assert_eq!(t.url, "https://after2.test/");
+            let v = state_value(app);
+            assert_eq!(v["activeId"].as_u64(), Some(id as u64));
+            let ws = workspace_state_value(app);
+            assert!(ws["workspaces"].as_array().is_some_and(|w| !w.is_empty()));
+            assert!(ws["activeWorkspaceId"].as_str().is_some());
+            persist(app);
+            assert!(
+                load_session(app).is_some(),
+                "persist must work after poison"
+            );
+            let bg = open_redirect_background(app, "https://bg.test/", false);
+            assert!(tab_titles(app).iter().any(|(i, _)| *i == bg));
+        });
+    }
+
+    #[test]
+    fn workspace_state_names_every_workspace_and_the_active_one() {
+        with_tmp_app(|app| {
+            let created = app
+                .state::<Tabs>()
+                .reg
+                .lock()
+                .unwrap()
+                .create_workspace("Research", "blue");
+            let v = workspace_state_value(app);
+            let list = v["workspaces"].as_array().expect("a list");
+            assert!(list.len() >= 2, "default plus the new one: {v}");
+            assert!(list.iter().any(|w| w["name"] == "Research"));
+            let active = v["activeWorkspaceId"].as_str().unwrap().to_string();
+            assert_ne!(active, created.id, "creating must not switch the workspace");
+            assert!(list
+                .iter()
+                .any(|w| w["id"].as_str() == Some(active.as_str())));
+        });
+    }
+
+    #[test]
+    fn a_background_tab_is_opened_inert_for_a_non_navigable_url_and_keeps_privacy() {
+        with_tmp_app(|app| {
+            let before = app.state::<Tabs>().reg.lock().unwrap().active_id();
+            let a = open_redirect_background(app, "https://ok.test/p", false);
+            let b = open_redirect_background(app, "javascript:alert(1)", true);
+            let c = open_redirect_background(app, "not a url", false);
+            let d = open_redirect_background(app, "file:///etc/passwd", false);
+            let state = state_tabs(app);
+            let url_of = |id: u32| {
+                state
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| (t.url.clone(), t.private))
+                    .expect("tab exists")
+            };
+            assert_eq!(url_of(a), ("https://ok.test/p".to_string(), false));
+            assert_eq!(url_of(b), ("about:blank".to_string(), true));
+            assert_eq!(url_of(c), ("about:blank".to_string(), false));
+            assert_eq!(url_of(d), ("about:blank".to_string(), false));
+            assert_eq!(
+                state.active_id, before,
+                "a background tab must not steal the active tab"
+            );
+            assert!(is_private(app, b));
+            assert!(!is_private(app, a));
+        });
+    }
+
+    #[test]
+    fn a_failed_session_write_is_survived_and_leaves_the_blocker_alone() {
+        with_tmp_app(|app| {
+            let blocker = crate::test_support::block_store_file(app, "tabs.json");
+            persist(app);
+            assert!(
+                blocker.is_dir() && blocker.join("occupied").is_file(),
+                "a failed write must not clobber what is in the way"
+            );
+            crate::test_support::unblock_store_file(&blocker);
+            persist(app);
+            assert!(load_session(app).is_some(), "the next persist must succeed");
+        });
+    }
+
+    #[test]
+    fn a_corrupt_session_file_loads_as_no_session() {
+        with_tmp_app(|app| {
+            let p = session_path(app).expect("session path");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"{ this is not json").unwrap();
+            assert!(load_session(app).is_none());
+        });
+    }
+
+    #[test]
+    fn forgetting_a_closed_tab_survives_a_poisoned_pending_navigation_table() {
+        with_tmp_app(|app| {
+            let pending = app.state::<crate::redirect_guard::PendingNavs>();
+            pending.expect(77, "https://x.test/");
+            poison(&pending.0);
+            forget_closed_tab(app, 77);
+            assert!(
+                !pending
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&77),
+                "the closed tab's pending navigation must be dropped even through poison"
+            );
+        });
+    }
+
+    #[test]
+    fn the_session_clock_runs_from_when_the_registry_was_built() {
+        with_tmp_app(|app| {
+            let a = now_ms(app);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(now_ms(app) >= a + 5);
+        });
+    }
+
+    #[test]
+    fn an_app_with_no_tab_registry_reports_a_zero_clock_and_no_private_tabs() {
+        let bare = crate::test_support::mock_builder()
+            .build(crate::test_support::mock_context(
+                crate::test_support::noop_assets(),
+            ))
+            .expect("bare mock app");
+        let app = bare.handle();
+        assert_eq!(now_ms(app), 0, "no registry means no clock");
+        assert!(!is_private(app, 1));
+        assert!(!on_spawn_failed(app, 1, "nothing to roll back"));
+        let p = session_path(app).expect("path resolves");
+        let existed = p.exists();
+        persist(app);
+        assert_eq!(
+            p.exists(),
+            existed,
+            "persist without a registry writes nothing"
+        );
+    }
+}

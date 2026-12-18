@@ -1095,3 +1095,307 @@ fn the_android_popup_needs_a_user_gesture_and_a_find_session_dies_with_its_tab()
              longer exists. Body was:\n{teardown}"
     );
 }
+
+mod coverage {
+    use super::*;
+    use tauri::test::MockRuntime;
+
+    fn content_webview(
+        app: &AppHandle<MockRuntime>,
+        id: u32,
+        url: &str,
+    ) -> tauri::Webview<MockRuntime> {
+        let label = super::super::content_label(id);
+        tauri::WebviewWindowBuilder::new(
+            app,
+            &label,
+            tauri::WebviewUrl::External(Url::parse(url).unwrap()),
+        )
+        .build()
+        .expect("mock webview builds");
+        app.get_webview(&label).expect("registered under its label")
+    }
+
+    fn active(app: &AppHandle<MockRuntime>) -> u32 {
+        app.state::<crate::tabs::Tabs>()
+            .reg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_id()
+    }
+
+    #[test]
+    fn a_label_names_its_tab_and_anything_else_means_the_first_tab() {
+        assert_eq!(super::super::label_id("content:7"), 7);
+        assert_eq!(super::super::label_id(&super::super::content_label(41)), 41);
+        assert_eq!(super::super::label_id("content:abc"), 1);
+        assert_eq!(super::super::label_id("content:"), 1);
+        assert_eq!(super::super::label_id("popover"), 1);
+    }
+
+    #[test]
+    fn the_per_tab_flag_tables_keep_working_after_a_panic_poisoned_them() {
+        let id = 4_250_001u32;
+        for m in [
+            super::super::tabs_with_content(),
+            super::super::tabs_loading(),
+        ] {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = m.lock().unwrap();
+                panic!("poison on purpose");
+            }));
+            assert!(r.is_err());
+            assert!(m.is_poisoned());
+        }
+        mark_tab_has_content(id);
+        assert!(super::super::tab_has_content(id));
+        forget_tab_content(id);
+        assert!(!super::super::tab_has_content(id));
+        note_tab_loading(id, true);
+        assert!(tab_is_loading(id));
+        note_tab_loading(id, false);
+        assert!(!tab_is_loading(id));
+        note_tab_loading(id, true);
+        forget_tab_loading(id);
+        assert!(!tab_is_loading(id));
+    }
+
+    #[test]
+    fn the_active_label_follows_the_active_tab_and_defaults_to_the_first() {
+        let bare = super::super::super::test_support::mock_builder()
+            .build(super::super::super::test_support::mock_context(
+                super::super::super::test_support::noop_assets(),
+            ))
+            .expect("bare mock app");
+        assert_eq!(
+            super::super::active_content_label(bare.handle()),
+            "content:1",
+            "with no tab registry the label falls back to tab 1"
+        );
+        with_tmp_app(|app| {
+            let id = {
+                let tabs = app.state::<crate::tabs::Tabs>();
+                let mut reg = tabs.reg.lock().unwrap_or_else(|e| e.into_inner());
+                let (id, _) = reg.create(Some("https://b.test/".into()), false, 1);
+                id
+            };
+            assert_eq!(active(app), id);
+            assert_eq!(
+                super::super::active_content_label(app),
+                format!("content:{id}")
+            );
+            assert!(super::super::active_webview(app).is_none());
+            content_webview(app, id, "https://b.test/");
+            assert_eq!(
+                super::super::active_webview(app).map(|w| w.label().to_string()),
+                Some(format!("content:{id}"))
+            );
+        });
+    }
+
+    #[test]
+    fn navigate_with_a_live_webview_arms_the_redirect_guard_for_that_tab() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            let other = id + 50;
+            content_webview(app, id, "https://start.test/");
+            content_webview(app, other, "https://other.test/");
+
+            let r = nav_call(app, "nav.navigate", json!({ "url": "https://next.test/a" }));
+            assert_eq!(r, Ok(Value::Null));
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://next.test/a"),
+                "an app-initiated navigation must be armed for the active tab"
+            );
+
+            nav_call(
+                app,
+                "nav.navigate",
+                json!({ "url": "https://x.test/", "viewId": other }),
+            )
+            .unwrap();
+            let armed = armed_navs(app);
+            assert_eq!(
+                armed.get(&other).map(String::as_str),
+                Some("https://x.test/")
+            );
+            assert_eq!(
+                armed.get(&id).map(String::as_str),
+                Some("https://next.test/a"),
+                "an explicit viewId must not disturb the other tab"
+            );
+
+            assert!(nav_call(app, "nav.navigate", json!({ "url": "file:///etc/passwd" })).is_err());
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://next.test/a"),
+                "a refused scheme arms nothing"
+            );
+        });
+    }
+
+    #[test]
+    fn back_and_forward_with_a_live_webview_arm_the_history_entry_they_load() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            content_webview(app, id, "https://second.test/");
+            give_history(app, id);
+
+            nav_call(app, "nav.back", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://first.test/"),
+                "back must load the previous entry"
+            );
+            nav_call(app, "nav.forward", json!({ "viewId": id })).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://second.test/"),
+                "forward must load the entry back came from"
+            );
+
+            app.state::<crate::redirect_guard::PendingNavs>()
+                .0
+                .lock()
+                .unwrap()
+                .clear();
+            nav_call(app, "nav.forward", json!({})).unwrap();
+            assert!(
+                armed_navs(app).is_empty(),
+                "forward at the end of history loads nothing: {:?}",
+                armed_navs(app)
+            );
+        });
+    }
+
+    #[test]
+    fn home_loads_the_configured_home_page_and_refuses_an_unsafe_one() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            content_webview(app, id, "https://start.test/");
+
+            nav_call(app, "nav.home", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("about:blank"),
+                "with no setting the home page is about:blank"
+            );
+
+            crate::settings::write(app, &json!({ "homeUrl": "https://home.test/" })).unwrap();
+            nav_call(app, "nav.home", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://home.test/")
+            );
+
+            app.state::<crate::redirect_guard::PendingNavs>()
+                .0
+                .lock()
+                .unwrap()
+                .clear();
+            crate::settings::write(app, &json!({ "homeUrl": "file:///etc/passwd" })).unwrap();
+            let err = nav_call(app, "nav.home", json!({})).expect_err("unsafe home refused");
+            assert!(err.contains("file"), "the refusal names the scheme: {err}");
+            assert!(
+                armed_navs(app).is_empty(),
+                "nothing may be armed: {:?}",
+                armed_navs(app)
+            );
+        });
+    }
+
+    #[test]
+    fn home_without_a_webview_does_nothing() {
+        with_tmp_app(|app| {
+            assert_eq!(nav_call(app, "nav.home", json!({})), Ok(Value::Null));
+            assert!(armed_navs(app).is_empty());
+        });
+    }
+
+    #[test]
+    fn get_state_reports_the_url_the_live_webview_is_on() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            content_webview(app, id, "https://live.test/page");
+            let s = nav_call(app, "nav.getState", json!({})).unwrap();
+            assert_eq!(s["url"].as_str(), Some("https://live.test/page"), "got {s}");
+            assert_eq!(s["viewId"].as_u64(), Some(id as u64));
+            assert_eq!(s["isLoading"], json!(false));
+            assert_eq!(s["crashed"], json!(false));
+        });
+    }
+
+    #[test]
+    fn reload_or_stop_drives_the_webview_it_is_given() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            let w = content_webview(app, id, "https://busy.test/");
+
+            note_tab_loading(id, false);
+            reload_or_stop(app, id, Some(&w));
+            assert!(armed_navs(app).is_empty(), "a reload arms nothing");
+
+            note_tab_loading(id, true);
+            reload_or_stop(app, id, Some(&w));
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("about:blank")
+            );
+            assert!(!tab_is_loading(id));
+            forget_tab_loading(id);
+        });
+    }
+
+    #[test]
+    fn dispatch_still_answers_after_a_panic_poisoned_the_tab_registry() {
+        with_tmp_app(|app| {
+            let id = active(app);
+            give_history(app, id);
+            content_webview(app, id, "https://second.test/");
+            let tabs = app.state::<crate::tabs::Tabs>();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = tabs.reg.lock().unwrap();
+                panic!("poison on purpose");
+            }));
+            assert!(r.is_err());
+            assert!(app.state::<crate::tabs::Tabs>().reg.is_poisoned());
+
+            assert_eq!(
+                super::super::active_content_label(app),
+                format!("content:{id}")
+            );
+            let s = nav_call(app, "nav.getState", json!({})).unwrap();
+            assert_eq!(s["viewId"].as_u64(), Some(id as u64));
+            assert_eq!(s["canGoBack"], json!(true));
+            nav_call(app, "nav.back", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://first.test/")
+            );
+            nav_call(app, "nav.forward", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("https://second.test/")
+            );
+            note_tab_loading(id, true);
+            nav_call(app, "nav.reloadOrStop", json!({})).unwrap();
+            assert_eq!(
+                armed_navs(app).get(&id).map(String::as_str),
+                Some("about:blank")
+            );
+            forget_tab_loading(id);
+        });
+    }
+
+    #[test]
+    fn only_loopback_hosts_count_as_local_and_a_hostless_url_does_not() {
+        let local = |s: &str| super::super::is_local_host(&Url::parse(s).unwrap());
+        assert!(local("http://localhost/"));
+        assert!(local("http://LOCALHOST:8080/"));
+        assert!(local("http://127.0.0.1/"));
+        assert!(local("http://[::1]/"));
+        assert!(!local("http://example.com/"));
+        assert!(!local("about:blank"), "a URL with no host is never local");
+    }
+}
