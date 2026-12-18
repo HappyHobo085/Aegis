@@ -1415,3 +1415,823 @@ fn a_mesh_name_reaches_the_socket_instead_of_failing_at_dns() {
         "the mesh name must resolve through the client, not the platform: {err}"
     );
 }
+
+type Handler = dyn Fn(&str, &Value) -> (u16, String) + Send + Sync;
+
+struct ScriptServer {
+    base: String,
+    seen: std::sync::Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl ScriptServer {
+    fn start(handler: impl Fn(&str, &Value) -> (u16, String) + Send + Sync + 'static) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let handler: std::sync::Arc<Box<Handler>> = std::sync::Arc::new(Box::new(handler));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let base = format!("http://{}", listener.local_addr().expect("local addr"));
+        let seen: std::sync::Arc<Mutex<Vec<(String, Value)>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut reader = BufReader::new(match conn.try_clone() {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                });
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                let mut content_length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header == "\r\n" || header == "\n"
+                    {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut raw = vec![0u8; content_length];
+                if content_length > 0 && reader.read_exact(&mut raw).is_err() {
+                    continue;
+                }
+                let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                let line = request_line.trim().to_string();
+                log.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((line.clone(), body.clone()));
+                let (status, text) = handler(&line, &body);
+                let mut out = conn;
+                let _ = write!(
+                    out,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: \
+                         {}\r\nconnection: close\r\n\r\n{}",
+                    text.len(),
+                    text
+                );
+                let _ = out.flush();
+            }
+        });
+        ScriptServer { base, seen }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(l, _)| l.clone())
+            .collect()
+    }
+
+    fn posts(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(l, _)| l.starts_with("POST"))
+            .map(|(_, b)| b.clone())
+            .collect()
+    }
+}
+
+fn signer_for<'a>(base: &'a str, seed: &'a [u8; 32]) -> RequestSigner<'a> {
+    RequestSigner {
+        base,
+        account_id: "acct-1",
+        device_seed: seed,
+    }
+}
+
+fn wait_until_not_syncing<R: Runtime>(app: &AppHandle<R>) {
+    for _ in 0..200 {
+        let syncing = app
+            .state::<SyncState>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status
+            == Status::Syncing;
+        if !syncing {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the sync pass never finished");
+}
+
+#[test]
+fn a_pass_is_refused_while_sync_is_disabled_or_locked_or_has_no_server() {
+    use crate::test_support::with_tmp_app;
+    with_tmp_app(|app| {
+        assert_eq!(sync_once(app, 0), Err("sync is not enabled".into()));
+        {
+            let st = app.state::<SyncState>();
+            st.0.lock().unwrap_or_else(|e| e.into_inner()).enabled = true;
+        }
+        assert_eq!(sync_once(app, 0), Err("sync is locked".into()));
+        unlocked_against(app, "", "me");
+        let err = sync_once(app, 0).expect_err("no server configured");
+        assert!(err.contains("no sync server configured"), "{err}");
+        unlocked_against(app, "http://sync.example.invalid", "me");
+        let err = sync_once(app, 0).expect_err("plain http to a remote host");
+        assert!(err.contains("https://"), "{err}");
+    });
+}
+
+#[test]
+fn a_full_pass_uploads_every_namespace_and_reports_success() {
+    use crate::test_support::with_tmp_app;
+    let server = EchoServer::start();
+    with_tmp_app(|app| {
+        crate::jsonstore::save(app, "favorites", &[local_rec("u1", 1000)]).expect("seed");
+        unlocked_against(app, &server.base, "me");
+        let gen = {
+            let st = app.state::<SyncState>();
+            let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.generation
+        };
+        sync_once(app, gen).expect("a pass against a healthy server succeeds");
+        let held = server.held.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(held.get("favorites").map(Vec::len), Some(1));
+        assert!(
+            held.contains_key("customFilters"),
+            "the custom filter record is always published"
+        );
+        assert!(
+            held.contains_key("settings"),
+            "the settings projection is published"
+        );
+    });
+}
+
+#[test]
+fn a_pass_against_a_failing_server_reports_the_first_error() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (500, "boom".into()));
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        let err = sync_once(app, 0).expect_err("every namespace failed");
+        assert!(err.contains("HTTP 500"), "{err}");
+        assert!(
+            server.lines().iter().any(|l| l.contains("ns=favorites")),
+            "the favorites namespace was attempted before the error was reported"
+        );
+    });
+}
+
+#[test]
+fn a_nudge_records_a_successful_pass_in_the_state() {
+    use crate::test_support::with_tmp_app;
+    let server = EchoServer::start();
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        {
+            let st = app.state::<SyncState>();
+            let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.last_error = "stale".into();
+            g.pending_approval = true;
+            g.consecutive_rate_limits = 3;
+        }
+        let state = dispatch(app, "sync.syncNow", &Value::Null)
+            .expect("sync arm")
+            .expect("syncNow");
+        assert_eq!(state["status"], json!("syncing"));
+        wait_until_not_syncing(app);
+        let st = state_json(app);
+        assert_eq!(st["status"], json!("idle"));
+        assert_eq!(st["lastError"], json!(""));
+        assert_eq!(st["pendingApproval"], json!(false));
+        assert!(st["lastSyncMs"].as_i64().unwrap_or(0) > 0, "{st}");
+        let g = app.state::<SyncState>();
+        let g = g.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(g.consecutive_rate_limits, 0);
+        assert_eq!(g.rate_limit_until_ms, 0);
+    });
+}
+
+#[test]
+fn a_rate_limited_nudge_backs_the_periodic_pass_off() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if line.contains("ns=customFilters") {
+            (429, "slow down".into())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        nudge(app);
+        wait_until_not_syncing(app);
+        let st = app.state::<SyncState>();
+        let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(g.status == Status::Error);
+        assert!(is_rate_limit_error(&g.last_error), "{}", g.last_error);
+        assert_eq!(g.consecutive_rate_limits, 1);
+        assert!(g.rate_limit_until_ms > crate::jsonstore::now_ms());
+    });
+}
+
+#[test]
+fn a_nudge_does_nothing_while_disabled_or_already_syncing() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (200, "{}".into()));
+    with_tmp_app(|app| {
+        nudge(app);
+        assert!(app.state::<SyncState>().0.lock().unwrap().status == Status::Disabled);
+        unlocked_against(app, &server.base, "me");
+        app.state::<SyncState>().0.lock().unwrap().status = Status::Syncing;
+        nudge(app);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            server.lines().is_empty(),
+            "a pass already in flight must not be doubled"
+        );
+    });
+}
+
+#[test]
+fn a_nudge_that_lost_its_generation_leaves_the_state_alone() {
+    use crate::test_support::with_tmp_app;
+    use tauri::Listener;
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = release.clone();
+    let server = ScriptServer::start(move |_, _| {
+        for _ in 0..400 {
+            if gate.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        (500, "late".into())
+    });
+    with_tmp_app(|app| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _id = app.listen("sync:state", move |_| {
+            let _ = tx.send(());
+        });
+        unlocked_against(app, &server.base, "me");
+        nudge(app);
+        for _ in 0..400 {
+            if !server.lines().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !server.lines().is_empty(),
+            "the pass must be in flight before the generation moves"
+        );
+        {
+            let st = app.state::<SyncState>();
+            let mut g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.generation += 1;
+            g.status = Status::Idle;
+        }
+        release.store(true, std::sync::atomic::Ordering::SeqCst);
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the stale pass must still announce that it finished");
+        let st = app.state::<SyncState>();
+        let g = st.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(g.status == Status::Idle, "a stale pass must not write back");
+        assert!(g.last_error.is_empty(), "{}", g.last_error);
+        assert_eq!(g.last_sync_ms, 0);
+    });
+}
+
+#[test]
+fn a_pass_emits_changed_events_only_for_namespaces_that_changed() {
+    use crate::test_support::with_tmp_app;
+    use tauri::Listener;
+    with_tmp_app(|app| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _id = app.listen("sync:changed", move |e| {
+            let _ = tx.send(serde_json::from_str::<Value>(e.payload()).expect("json"));
+        });
+        emit_changed(app, "favorites", &[]);
+        assert!(rx.try_recv().is_err(), "an empty change list is silent");
+        emit_changed(app, "favorites", &["u1".to_string()]);
+        let ev = rx.recv_timeout(Duration::from_secs(2)).expect("event");
+        assert_eq!(ev["namespace"], json!("favorites"));
+        assert_eq!(ev["changedUuids"], json!(["u1"]));
+    });
+}
+
+fn sealed(ns: &str, key: &[u8; 32], uuid: &str, wall: i64) -> Value {
+    seal_wire(key, ns, &local_rec(uuid, wall)).expect("seal")
+}
+
+#[test]
+fn a_paged_pull_merges_every_page_and_pushes_an_empty_namespace_once() {
+    use crate::test_support::with_tmp_app;
+    let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
+    let page1 = sealed("favorites", &dk, "u1", 1000);
+    let page2 = sealed("favorites", &dk, "u2", 2000);
+    let server = ScriptServer::start(move |line, _| {
+        if line.starts_with("GET") && line.contains("cursor=c1") {
+            (
+                200,
+                json!({ "records": [page2.clone()], "next": null }).to_string(),
+            )
+        } else if line.starts_with("GET") {
+            (
+                200,
+                json!({ "records": [page1.clone()], "next": "c1" }).to_string(),
+            )
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        set_enabled_for_test(app, true, 1);
+        let merged: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let changed = sync_ns(
+            app,
+            &server.base,
+            "favorites",
+            &dk,
+            "acct-1",
+            &[7u8; 32],
+            1,
+            Vec::new,
+            |remote| {
+                let mut m = merged.lock().unwrap();
+                for r in remote {
+                    m.push(r["uuid"].as_str().unwrap_or("").to_string());
+                }
+                Ok(vec!["x".into()])
+            },
+        )
+        .expect("pass");
+        assert_eq!(changed, vec!["x".to_string()]);
+        assert_eq!(*merged.lock().unwrap(), vec!["u1", "u2"]);
+        let gets = server
+            .lines()
+            .iter()
+            .filter(|l| l.starts_with("GET"))
+            .count();
+        assert_eq!(gets, 2, "the cursor is followed exactly once");
+        let posts = server.posts();
+        assert_eq!(
+            posts.len(),
+            1,
+            "the empty namespace is probed with one post"
+        );
+        assert_eq!(posts[0]["ns"], json!("favorites"));
+        assert_eq!(posts[0]["records"], json!([]));
+    });
+}
+
+#[test]
+fn a_pass_whose_generation_moved_on_merges_but_never_pushes() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (200, json!({ "records": [] }).to_string()));
+    with_tmp_app(|app| {
+        set_enabled_for_test(app, true, 5);
+        let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
+        let merged = Mutex::new(false);
+        sync_ns(
+            app,
+            &server.base,
+            "favorites",
+            &dk,
+            "acct-1",
+            &[7u8; 32],
+            4,
+            || panic!("a cancelled pass must not even read the local store"),
+            |_| {
+                *merged.lock().unwrap() = true;
+                Ok(vec![])
+            },
+        )
+        .expect("a cancelled pass still returns what it merged");
+        assert!(*merged.lock().unwrap());
+        assert!(server.posts().is_empty());
+    });
+}
+
+#[test]
+fn a_failed_push_names_the_namespace_and_the_batch() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if line.starts_with("GET") {
+            (200, json!({ "records": [] }).to_string())
+        } else {
+            (500, "disk full".into())
+        }
+    });
+    with_tmp_app(|app| {
+        set_enabled_for_test(app, true, 1);
+        let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
+        let err = sync_ns(
+            app,
+            &server.base,
+            "favorites",
+            &dk,
+            "acct-1",
+            &[7u8; 32],
+            1,
+            || vec![local_rec("u1", 1000)],
+            |_| Ok(vec![]),
+        )
+        .expect_err("the push is refused");
+        assert!(err.starts_with("favorites: push batch 1/1 failed"), "{err}");
+        assert!(
+            err.contains("HTTP 500") && err.contains("disk full"),
+            "{err}"
+        );
+    });
+}
+
+#[test]
+fn records_the_data_key_cannot_open_abort_the_pass_before_merge() {
+    use crate::test_support::with_tmp_app;
+    let other = crypto::data_key(&RootSecret([9u8; 32]), "favorites");
+    let foreign = sealed("favorites", &other, "u1", 1000);
+    let server = ScriptServer::start(move |line, _| {
+        if line.starts_with("GET") {
+            (200, json!({ "records": [foreign.clone()] }).to_string())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        set_enabled_for_test(app, true, 1);
+        let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
+        let err = sync_ns(
+            app,
+            &server.base,
+            "favorites",
+            &dk,
+            "acct-1",
+            &[7u8; 32],
+            1,
+            || panic!("nothing may be read or pushed after a key mismatch"),
+            |_| panic!("nothing may be merged after a key mismatch"),
+        )
+        .expect_err("key mismatch");
+        assert!(err.contains("failed to decrypt"), "{err}");
+        assert!(server.posts().is_empty());
+    });
+}
+
+#[test]
+fn the_pull_stops_at_the_page_bound_when_the_server_never_ends_the_cursor() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if line.starts_with("GET") {
+            (200, json!({ "records": [], "next": "again" }).to_string())
+        } else {
+            (200, "{}".into())
+        }
+    });
+    with_tmp_app(|app| {
+        set_enabled_for_test(app, true, 1);
+        let dk = crypto::data_key(&RootSecret([3u8; 32]), "favorites");
+        sync_ns(
+            app,
+            &server.base,
+            "favorites",
+            &dk,
+            "acct-1",
+            &[7u8; 32],
+            1,
+            Vec::new,
+            |_| Ok(vec![]),
+        )
+        .expect("an endless cursor is bounded, not fatal");
+        let gets = server
+            .lines()
+            .iter()
+            .filter(|l| l.starts_with("GET"))
+            .count();
+        assert_eq!(gets, MAX_PULL_PAGES);
+    });
+}
+
+#[test]
+fn a_syncable_namespace_pass_reaps_its_expired_tombstones() {
+    use crate::test_support::with_tmp_app;
+    let server = EchoServer::start();
+    with_tmp_app(|app| {
+        let mut dead = local_rec("old", 1);
+        dead["deleted"] = json!(true);
+        crate::jsonstore::save(app, "favorites", &[dead, local_rec("live", 5000)]).expect("seed");
+        favorites_pass(app, &server.base);
+        let kept: Vec<String> = crate::jsonstore::load(app, "favorites")
+            .iter()
+            .filter_map(|r| r["uuid"].as_str().map(String::from))
+            .collect();
+        assert!(kept.contains(&"live".to_string()), "{kept:?}");
+        assert!(
+            !kept.contains(&"old".to_string()),
+            "an ancient tombstone is garbage-collected after the pass: {kept:?}"
+        );
+    });
+}
+
+#[test]
+fn the_http_helper_maps_statuses_bodies_and_bad_input_to_distinct_errors() {
+    let seed = [7u8; 32];
+    let server = ScriptServer::start(|line, _| {
+        if line.contains("/ok") {
+            (200, json!({ "a": 1 }).to_string())
+        } else if line.contains("/empty") {
+            (200, String::new())
+        } else if line.contains("/garbage") {
+            (200, "not json".into())
+        } else if line.contains("/limited") {
+            (429, "later".into())
+        } else {
+            (404, "nope".into())
+        }
+    });
+    let signer = signer_for(&server.base, &seed);
+    let url = |p: &str| format!("{}{p}", server.base);
+    assert_eq!(
+        http("GET", url("/ok"), &signer, None, 5),
+        Ok(json!({ "a": 1 }))
+    );
+    assert_eq!(
+        http("GET", url("/empty"), &signer, None, 5),
+        Ok(Value::Null)
+    );
+    assert!(http("GET", url("/garbage"), &signer, None, 5).is_err());
+    let limited = http("GET", url("/limited"), &signer, None, 5).expect_err("429");
+    assert!(
+        is_rate_limit_error(&limited) && limited.contains("later"),
+        "{limited}"
+    );
+    let missing = http("GET", url("/gone"), &signer, None, 5).expect_err("404");
+    assert!(
+        missing.starts_with("HTTP 404") && missing.contains("nope"),
+        "{missing}"
+    );
+    assert_eq!(
+        http("PUT", url("/ok"), &signer, None, 5),
+        Err("bad method".into())
+    );
+    let prefixed = format!("{}/api", server.base);
+    let prefixed_signer = signer_for(&prefixed, &seed);
+    let outside = http("GET", url("/ok"), &prefixed_signer, None, 5)
+        .expect_err("a URL outside the base path");
+    assert!(
+        outside.contains("not under the sync server URL"),
+        "{outside}"
+    );
+    assert!(http("GET", "::not a url".into(), &signer, None, 5)
+        .expect_err("unparseable")
+        .contains("bad sync URL"));
+}
+
+#[test]
+fn a_posted_body_reaches_the_server_with_a_signature_header() {
+    let seed = [7u8; 32];
+    let server = CaptureServer::start(vec![("/v1/x", json!({ "ok": true }))]);
+    let signer = signer_for(&server.base, &seed);
+    let reply = http(
+        "POST",
+        format!("{}/v1/x", server.base),
+        &signer,
+        Some(json!({ "k": "v" })),
+        5,
+    )
+    .expect("posted");
+    assert_eq!(reply, json!({ "ok": true }));
+    let got = server.requests_to("/v1/x");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].2, json!({ "k": "v" }));
+    assert_eq!(
+        got[0].1.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert!(got[0]
+        .1
+        .get("authorization")
+        .is_some_and(|a| a.starts_with("AegisSig acct-1.")));
+}
+
+#[test]
+fn the_connection_test_reports_reachability_status_and_bad_urls() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|line, _| {
+        if line.contains("/healthz") {
+            (200, "ok".into())
+        } else {
+            (500, "".into())
+        }
+    });
+    let broken = ScriptServer::start(|_, _| (503, "".into()));
+    with_tmp_app(|app| {
+        let ok = dispatch(app, "sync.testConnection", &json!({ "url": server.base }))
+            .expect("sync arm")
+            .expect("reported");
+        assert_eq!(ok["ok"], json!(true));
+        assert!(ok["latencyMs"].is_u64());
+        let down = test_connection(app, &broken.base);
+        assert_eq!(down["ok"], json!(false));
+        assert!(
+            down["error"].as_str().unwrap_or("").contains("503"),
+            "{down}"
+        );
+        let blank = test_connection(app, "   ");
+        assert_eq!(blank["ok"], json!(false));
+        assert!(blank["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not configured"));
+        let remote = test_connection(app, "http://sync.example.invalid");
+        assert!(remote["error"].as_str().unwrap_or("").contains("https://"));
+    });
+}
+
+#[test]
+fn the_dispatcher_ignores_channels_it_does_not_own_and_validates_inputs() {
+    use crate::test_support::with_tmp_app;
+    with_tmp_app(|app| {
+        assert!(dispatch(app, "tabs.list", &Value::Null).is_none());
+        assert_eq!(
+            dispatch(app, "sync.unlock", &json!({ "passphrase": "  " })),
+            Some(Err("passphrase required".into()))
+        );
+        assert!(dispatch(
+            app,
+            "sync.enableFromPhrase",
+            &json!({ "phrase": "nonsense" })
+        )
+        .expect("sync arm")
+        .is_err());
+        assert_eq!(
+            dispatch(app, "sync.getRecoveryPhrase", &json!({})),
+            Some(Err("confirmation required".into()))
+        );
+        assert_eq!(
+            dispatch(app, "sync.getRecoveryPhrase", &json!({ "confirm": true })),
+            Some(Err("sync is locked".into()))
+        );
+        assert_eq!(
+            dispatch(app, "sync.removeDevice", &json!({ "deviceId": "x" })),
+            Some(Err("sync is locked".into()))
+        );
+        assert_eq!(
+            dispatch(app, "sync.approveDevice", &json!({})),
+            Some(Err("deviceId required".into()))
+        );
+        assert_eq!(
+            dispatch(app, "sync.approveDevice", &json!({ "deviceId": "x" })),
+            Some(Err("sync is locked".into()))
+        );
+        assert_eq!(
+            dispatch(app, "sync.listDevices", &Value::Null),
+            Some(Ok(json!([])))
+        );
+    });
+}
+
+#[test]
+fn the_recovery_phrase_round_trips_to_the_unlocked_root() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (200, "{}".into()));
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        let out = dispatch(app, "sync.getRecoveryPhrase", &json!({ "confirm": true }))
+            .expect("sync arm")
+            .expect("phrase");
+        let phrase = out["recoveryPhrase"]
+            .as_str()
+            .expect("a phrase")
+            .to_string();
+        let back = crypto::phrase_to_root(&phrase).expect("the phrase parses back");
+        assert_eq!(back.0, [3u8; 32]);
+    });
+}
+
+#[test]
+fn disabling_sync_wipes_the_secrets_and_survives_a_restart() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (200, "{}".into()));
+    with_tmp_app(|app| {
+        unlocked_against(app, &server.base, "me");
+        let st = dispatch(app, "sync.disable", &json!({}))
+            .expect("sync arm")
+            .expect("disabled");
+        assert_eq!(st["enabled"], json!(false));
+        assert_eq!(st["status"], json!("disabled"));
+        assert_eq!(st["deviceId"], json!(""));
+        assert_eq!(st["accountId"], json!(""));
+        assert!(is_disabled_flag(app));
+        let g = app.state::<SyncState>();
+        let g = g.0.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(g.root.is_none() && g.device_seed.is_none());
+    });
+}
+
+#[test]
+fn listing_devices_reports_server_and_url_errors() {
+    use crate::test_support::with_tmp_app;
+    let server = ScriptServer::start(|_, _| (500, "down".into()));
+    with_tmp_app(|app| {
+        unlocked_against(app, "", "me");
+        assert_eq!(
+            dispatch(app, "sync.listDevices", &Value::Null),
+            Some(Ok(json!([]))),
+            "no server configured lists nothing"
+        );
+        unlocked_against(app, "http://sync.example.invalid", "me");
+        assert!(dispatch(app, "sync.listDevices", &Value::Null)
+            .expect("sync arm")
+            .expect_err("insecure remote")
+            .contains("https://"));
+        unlocked_against(app, &server.base, "me");
+        assert!(dispatch(app, "sync.listDevices", &Value::Null)
+            .expect("sync arm")
+            .expect_err("server error")
+            .contains("HTTP 500"));
+        let removal = dispatch(app, "sync.removeDevice", &json!({ "deviceId": "b" }))
+            .expect("sync arm")
+            .expect_err("removal refused");
+        assert!(removal.starts_with("failed to remove device"), "{removal}");
+        let approval = dispatch(app, "sync.approveDevice", &json!({ "deviceId": "b" }))
+            .expect("sync arm")
+            .expect_err("approval refused");
+        assert!(
+            approval.starts_with("failed to approve device"),
+            "{approval}"
+        );
+    });
+}
+
+#[test]
+fn removing_a_device_with_a_bad_server_url_fails_before_any_request() {
+    use crate::test_support::with_tmp_app;
+    with_tmp_app(|app| {
+        unlocked_against(app, "http://sync.example.invalid", "me");
+        let removal = dispatch(app, "sync.removeDevice", &json!({ "deviceId": "me" }))
+            .expect("sync arm")
+            .expect_err("insecure remote");
+        assert!(removal.contains("https://"), "{removal}");
+        let approval = dispatch(app, "sync.approveDevice", &json!({ "deviceId": "b" }))
+            .expect("sync arm")
+            .expect_err("insecure remote");
+        assert!(approval.contains("https://"), "{approval}");
+        assert!(
+            app.state::<SyncState>().0.lock().unwrap().enabled,
+            "a failed removal must not disable this device"
+        );
+    });
+}
+
+#[test]
+fn registration_is_skipped_without_a_usable_server_and_reports_server_errors() {
+    use crate::test_support::with_tmp_app;
+    let refusing = ScriptServer::start(|_, _| (403, "closed".into()));
+    with_tmp_app(|app| {
+        let root = RootSecret([3u8; 32]);
+        let seed = [7u8; 32];
+        unlocked_against(app, "", "me");
+        assert_eq!(
+            register_device(app, "a", "d", &seed, &root, None),
+            Ok(false)
+        );
+        unlocked_against(app, "http://sync.example.invalid", "me");
+        assert_eq!(
+            register_device(app, "a", "d", &seed, &root, None),
+            Ok(false)
+        );
+        unlocked_against(app, &refusing.base, "me");
+        let err = register_device(app, "a", "d", &seed, &root, Some("  ")).expect_err("refused");
+        assert!(err.starts_with("HTTP 403"), "{err}");
+        assert!(!sync_after_registration(&Err(err)));
+        let line = &refusing.lines()[0];
+        assert!(line.starts_with("POST /v1/devices"), "{line}");
+    });
+}
+
+#[test]
+fn a_successful_registration_clears_a_pending_approval_flag() {
+    use crate::test_support::with_tmp_app;
+    with_tmp_app(|app| {
+        note_registration(app, &Ok(true));
+        assert_eq!(state_json(app)["pendingApproval"], json!(true));
+        note_registration(app, &Ok(false));
+        assert_eq!(state_json(app)["pendingApproval"], json!(false));
+    });
+}
+
+#[test]
+fn the_registration_code_is_trimmed_and_blank_codes_are_dropped() {
+    assert_eq!(
+        registration_code(&json!({ "registrationCode": "  abc " })),
+        Some("abc".to_string())
+    );
+    assert_eq!(
+        registration_code(&json!({ "registrationCode": "   " })),
+        None
+    );
+    assert_eq!(registration_code(&json!({})), None);
+    assert_eq!(registration_code(&json!({ "registrationCode": 5 })), None);
+}
