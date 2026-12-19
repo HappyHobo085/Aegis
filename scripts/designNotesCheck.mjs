@@ -55,7 +55,8 @@ export function sectionKeys(notesText) {
 
 function headerLine(text) {
   const lines = text.split('\n');
-  return lines[0].startsWith('#!') ? (lines[1] ?? '') : lines[0];
+  const shebang = lines[0].startsWith('#!') && !lines[0].startsWith('#![');
+  return shebang ? (lines[1] ?? '') : lines[0];
 }
 
 export function checkDesignNotes({ files, read, exists }) {

@@ -1,5 +1,5 @@
-#![deny(unsafe_code)]
 // Design notes: src-tauri/DESIGN-NOTES.md § src/lib.rs
+#![deny(unsafe_code)]
 
 mod adblock;
 #[cfg(any(target_os = "linux", test))]

@@ -134,6 +134,26 @@ describe('checkDesignNotes', () => {
     ).toEqual([]);
   });
 
+  it('does not treat a Rust inner attribute as a shebang', () => {
+    const errs = run({
+      'src-tauri/DESIGN-NOTES.md': notes(['src/lib.rs']),
+      'src-tauri/src/lib.rs':
+        '#![deny(unsafe_code)]\n// Design notes: src-tauri/DESIGN-NOTES.md § src/lib.rs\n',
+    });
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain('src-tauri/src/lib.rs');
+  });
+
+  it('accepts the header on line 1 above a Rust inner attribute', () => {
+    expect(
+      run({
+        'src-tauri/DESIGN-NOTES.md': notes(['src/lib.rs']),
+        'src-tauri/src/lib.rs':
+          '// Design notes: src-tauri/DESIGN-NOTES.md § src/lib.rs\n#![deny(unsafe_code)]\n',
+      }),
+    ).toEqual([]);
+  });
+
   it('exempts src-tauri/src/*.js from the header but still requires its section', () => {
     expect(
       run({

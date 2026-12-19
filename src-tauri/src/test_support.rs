@@ -1,5 +1,5 @@
-#![cfg(test)]
 // Design notes: src-tauri/DESIGN-NOTES.md § src/test_support.rs
+#![cfg(test)]
 
 use std::cell::RefCell;
 use std::path::PathBuf;

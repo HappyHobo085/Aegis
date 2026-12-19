@@ -1,5 +1,5 @@
-#![cfg_attr(target_os = "android", allow(dead_code))]
 // Design notes: src-tauri/DESIGN-NOTES.md § src/picker.rs
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use serde_json::{json, Value};
 use std::sync::Mutex;
