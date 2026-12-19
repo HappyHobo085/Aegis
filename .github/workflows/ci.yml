@@ -310,7 +310,7 @@ jobs:
           # (unsetting only the first is not enough — dbus falls back to
           # $XDG_RUNTIME_DIR/bus). A box can serve a secret service with no
           # gnome-keyring-daemon installed at all. Getting this wrong broke run
-          # 36440444084 on `sync.rs` (-82) and `sync_keystore.rs` (-58); see
+          # 36440444084 on `sync.rs` (now `sync/`) (-82) and `sync_keystore.rs` (-58); see
           # "The Rust coverage baseline is a FLOOR" in src-tauri/AGENTS.md.
           #
           # That recipe is NECESSARY BUT NOT SUFFICIENT, and the second half of the
@@ -329,10 +329,13 @@ jobs:
           # CONSEQUENCE: the two `env -u`s above reproduce the no-D-Bus condition, NOT
           # the no-keyring one, so a baseline measured on a dev box is NOT the floor
           # this job enforces — it is ~39 lines too high and will fail here every
-          # time. The committed totals (17636 / 30641 / 2112) are THIS job's own
-          # measurement, carried into src-tauri/coverage-baseline.json by hand, with
-          # each total asserted to equal the sum of the per-file records. Take the
-          # floor from a CI run, or from a box where `add_key` genuinely fails —
+          # time. The 2026-09-29 totals (17636 / 30641 / 2112) were THIS job's own
+          # measurement, carried into src-tauri/coverage-baseline.json by hand. The
+          # current ones (15511 / 26062 / 1950, after the 1.0 source split moved the
+          # inline tests into tests.rs, which llvm-cov excludes) are the lower of two
+          # runs under systemd-run with `add_key` blocked (src-tauri/AGENTS.md); each
+          # total equals the sum of the per-file records. Take
+          # the floor from a CI run, or from a box where `add_key` genuinely fails —
           # never from a dev box.
           #
           # A second, smaller source of variance was real and is now fixed: four
