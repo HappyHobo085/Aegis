@@ -2210,7 +2210,7 @@ Tooling: `cargo-llvm-cov` + the `llvm-tools-preview` component. Neither is a
 `Cargo.toml` change, so adding them does not touch `Cargo.lock` and does not
 trigger the ~4-minute full dependency rebuild a `rust-toolchain.toml` edit would.
 
-### Measured, 2026-12-18 (Linux, `cargo llvm-cov --lib --json`, stable 1.100.0)
+### Measured, 2026-12-18 (Linux, `cargo llvm-cov --lib --json`, stable 1.98.0)
 
 **The committed floor, taken with NO keyring** (see the floor rule below — these are the
 numbers in `src-tauri/coverage-baseline.json`, and a machine with a working keyring measures
