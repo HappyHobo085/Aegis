@@ -124,6 +124,39 @@ fn a_second_export_does_not_overwrite_the_first() {
 }
 
 #[test]
+fn exports_with_the_same_mtime_are_ordered_by_sequence_then_by_name() {
+    with_tmp_app(|app| {
+        let dir = export_dir(app);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let same =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let write_at = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"{}").expect("write");
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(same)))
+                .expect("pin the mtime");
+            p
+        };
+        write_at("aegis-export-100.json");
+        let seq2 = write_at("aegis-export-100-2.json");
+        assert_eq!(
+            latest_export(app).as_deref(),
+            Some(seq2.as_path()),
+            "on an mtime tie the higher collision sequence is the newer export"
+        );
+        let later_name = write_at("aegis-export-200-2.json");
+        assert_eq!(
+            latest_export(app).as_deref(),
+            Some(later_name.as_path()),
+            "on an mtime and sequence tie the name decides"
+        );
+    });
+}
+
+#[test]
 fn the_import_fallback_reads_the_newest_export_and_nothing_when_there_is_none() {
     with_tmp_app(|app| {
         assert!(
