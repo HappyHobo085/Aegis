@@ -220,7 +220,7 @@ jobs:
       # file exists to prevent. A no-op once installed, so it costs nothing on re-runs.
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           components: rustfmt, clippy
           cache: 'false'
@@ -375,7 +375,7 @@ jobs:
       # auto-install path (rust-lang/rustup#4836).
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           components: rustfmt, clippy
           target: wasm32-wasip2
@@ -459,7 +459,7 @@ jobs:
       - name: Install the pinned toolchain
         if: ${{ !cancelled() }}
         run: rustup toolchain install
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         if: ${{ !cancelled() }}
         with:
           cache: 'false'
@@ -591,7 +591,7 @@ jobs:
       # added by the action below — the pre-install only covers the pinned host toolchain.
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           target: ${{ matrix.target }}
           cache: 'false'
@@ -704,7 +704,7 @@ jobs:
       # 'false' for the same reason it is there: the explicit actions/cache step below
       # keys on the MSRV, which this action's own cache (keyed on the default
       # toolchain, i.e. 1.98.0) would not.
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
           target: wasm32-wasip2
