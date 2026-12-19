@@ -50,10 +50,13 @@ Needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`). It builds 
 only. `--features test-caps` is TEST ONLY: it lowers the server-wide caps (`src/caps.rs`) for a
 test harness (none exists since Meshnode's was removed); never deploy it.
 
-Deploy on a Meshnode node (the 30 s timeout is required; the daemon default is 10 s):
+Deploy on a Meshnode node (the 30 s timeout is required; the daemon default is 10 s). The
+service is named `aegis-sync`; redeploying under that name replaces it in place and keeps its
+data, while any other name creates a second service. Check `meshd services` first and pass the
+live placement again (`--tags`, or `--nodes`), e.g. `--tags PC,Server,Phone`:
 
 ```bash
-meshd deploy wasm sync target/wasm32-wasip2/release/aegis_sync.wasm \
+meshd deploy wasm aegis-sync target/wasm32-wasip2/release/aegis_sync.wasm \
   --memory-mb 64 --timeout-ms 30000 --max-body 8388608
 ```
 

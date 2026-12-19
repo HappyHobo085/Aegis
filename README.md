@@ -298,7 +298,7 @@ The active server is a Meshnode WASM service:
 ```bash
 cd sync-server/wasm
 cargo build --locked --release --target wasm32-wasip2
-meshd deploy wasm sync target/wasm32-wasip2/release/aegis_sync.wasm \
+meshd deploy wasm aegis-sync target/wasm32-wasip2/release/aegis_sync.wasm \
   --memory-mb 64 --timeout-ms 30000 --max-body 8388608
 ```
 
