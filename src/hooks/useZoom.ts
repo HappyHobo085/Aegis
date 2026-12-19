@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useZoom.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { ViewId } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

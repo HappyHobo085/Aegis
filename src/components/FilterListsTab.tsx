@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/FilterListsTab.tsx
 import { useState } from 'react';
 import type { Subscription, ListUpdateResult, ListSourceResult } from '../../shared/types';
 import { normalizeSavedUrl } from '../lib/addressParse';

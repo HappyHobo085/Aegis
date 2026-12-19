@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useMobileTabSync.ts
 import { useEffect, useRef } from 'react';
 import type { TabMeta, ViewId } from '../../shared/types';
 import { activateTab, closeTab, discardTab } from '../lib/ipcClient';

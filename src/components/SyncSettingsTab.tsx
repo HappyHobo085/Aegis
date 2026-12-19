@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SyncSettingsTab.tsx
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Settings, SyncDevice, SyncState, VaultState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

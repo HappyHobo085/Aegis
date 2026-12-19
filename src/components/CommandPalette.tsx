@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/CommandPalette.tsx
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { useDialog } from '../hooks/useDialog';

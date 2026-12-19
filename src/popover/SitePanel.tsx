@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/SitePanel.tsx
 import { Trash2 } from 'lucide-react';
 import { parseSitePayload } from './sitePayload';
 import { reportAction } from './PopoverPanel';

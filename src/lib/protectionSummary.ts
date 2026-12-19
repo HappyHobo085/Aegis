@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/protectionSummary.ts
 import type {
   FingerprintState,
   ProxyState,

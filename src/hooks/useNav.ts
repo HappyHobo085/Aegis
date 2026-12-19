@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useNav.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NavState, ViewId } from '../../shared/types';
 import { PRIMARY_VIEW_ID } from '../../shared/types';

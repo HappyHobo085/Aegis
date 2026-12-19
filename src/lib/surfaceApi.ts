@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/surfaceApi.ts
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { IPC } from '../../shared/types';

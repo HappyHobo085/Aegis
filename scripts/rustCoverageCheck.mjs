@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § rustCoverageCheck.mjs
 import { METRICS, pctOf } from './coverageCheck.mjs';
 
 export const METRIC_SOURCES = {

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SafetyInterstitial.tsx
 import { useRef } from 'react';
 import type { SafetyInterstitialPayload } from '../../shared/types';
 import { useChromeSurface } from '../hooks/useChromeSurfaces';

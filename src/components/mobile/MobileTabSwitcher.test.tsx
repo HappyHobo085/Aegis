@@ -93,4 +93,58 @@ describe('MobileTabSwitcher', () => {
     expect(rows[0]).toHaveClass('mobile-tabs__row--private');
     expect(rows[1]).not.toHaveClass('mobile-tabs__row--private');
   });
+
+  it('filters rows by title or url as the user types, and says so when nothing matches', () => {
+    setup();
+    const search = screen.getByPlaceholderText('Search tabs');
+    fireEvent.change(search, { target: { value: '  NEWS ' } });
+    expect(screen.queryByText('Example')).not.toBeInTheDocument();
+    expect(screen.getByText('news.test')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'example.com' } });
+    expect(screen.getByText('Example')).toBeInTheDocument();
+    expect(screen.queryByText('news.test')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(screen.getByText('No open tabs match.')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.queryByText('No open tabs match.')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  it('marks the active row, private rows and sleeping tabs, and closes a tab on its X', () => {
+    const p = setup({
+      activeId: 3,
+      tabs: [
+        ...tabs,
+        {
+          id: 3,
+          pinned: false,
+          live: true,
+          title: 'Secret',
+          url: 'https://secret.test/',
+          private: true,
+          workspaceId: 'default',
+        },
+      ],
+    });
+    const rows = screen.getAllByRole('listitem');
+    expect(rows[2]).toHaveClass('mobile-tabs__row--active', 'mobile-tabs__row--private');
+    expect(rows[2]).toHaveTextContent('Private');
+    expect(rows[0]).not.toHaveClass('mobile-tabs__row--active');
+    expect(rows[0]).toHaveTextContent('Regular');
+    expect(rows[1]).toHaveTextContent('asleep');
+    expect(rows[0]).not.toHaveTextContent('asleep');
+    fireEvent.click(screen.getByRole('button', { name: 'Close Secret' }));
+    expect(p.onCloseTab).toHaveBeenCalledWith(3);
+  });
+
+  it('labels untitled tabs with an unparsable or empty url sensibly', () => {
+    setup({
+      tabs: [
+        { ...tabs[1], id: 4, url: 'not a url' },
+        { ...tabs[1], id: 5, url: '' },
+      ],
+    });
+    expect(screen.getByRole('button', { name: 'Switch to not a url' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Switch to New tab' })).toBeInTheDocument();
+  });
 });

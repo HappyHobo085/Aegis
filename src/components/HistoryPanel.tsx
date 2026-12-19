@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/HistoryPanel.tsx
 import { useEffect, useId, useRef } from 'react';
 import { Clock, Trash2, X } from 'lucide-react';
 import type { HistoryEntry } from '../../shared/types';

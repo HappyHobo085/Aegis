@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/AddressBar.tsx
 import { EyeOff, Lock, Search, ShieldAlert, Trash2 } from 'lucide-react';
 import {
   type KeyboardEvent,

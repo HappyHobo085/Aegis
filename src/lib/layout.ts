@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/layout.ts
 export const TOOLBAR_H = 56;
 export const FAVBAR_H = 36;
 export const TABSTRIP_H = 40;

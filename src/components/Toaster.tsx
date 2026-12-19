@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/Toaster.tsx
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {

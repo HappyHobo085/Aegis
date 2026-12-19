@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/link_gestures.rs
 pub fn script() -> &'static str {
     include_str!("link_gestures.js")
 }

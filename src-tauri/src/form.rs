@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/form.rs
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::OnceLock;

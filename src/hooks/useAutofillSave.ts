@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useAutofillSave.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormWillSubmit } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

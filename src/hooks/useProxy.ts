@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useProxy.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { ProxyConfig, ProxyState } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

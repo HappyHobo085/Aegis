@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useChromeHeights.ts
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { TOOLBAR_H, FAVBAR_H, TABSTRIP_H, WORKSPACE_BAR_H, FIND_BAR_H } from '../lib/layout';

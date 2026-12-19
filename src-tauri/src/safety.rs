@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/safety.rs
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 

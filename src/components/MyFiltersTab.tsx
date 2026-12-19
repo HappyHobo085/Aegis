@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/MyFiltersTab.tsx
 import { useEffect, useRef, useState } from 'react';
 import { toast } from '../lib/toast';
 import { saveErrorText } from '../lib/saveError';

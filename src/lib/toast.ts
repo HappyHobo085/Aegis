@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/toast.ts
 type ToastKind = 'success' | 'error' | 'info';
 
 export interface ToastAction {

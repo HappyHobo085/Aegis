@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/farble.rs
 use hkdf::Hkdf;
 use serde_json::{json, Value};
 use sha2::Sha256;

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/commandPaletteData.ts
 import { aegis } from './ipcClient';
 import { TAB_ORDER } from '../components/SettingsModal';
 import type { SettingsTab } from '../components/SettingsModal';

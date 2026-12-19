@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useHistory.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HistoryEntry } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

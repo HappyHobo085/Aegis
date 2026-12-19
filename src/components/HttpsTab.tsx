@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/HttpsTab.tsx
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../shared/types';
 

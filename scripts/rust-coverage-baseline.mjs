@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § rust-coverage-baseline.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/sitePayload.ts
 const MAX_PERMISSIONS = 32;
 
 export interface SitePanelPermission {

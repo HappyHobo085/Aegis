@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useSubscriptions.ts
 import { useCallback, useEffect, useState } from 'react';
 import type { Subscription, ListUpdateResult } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

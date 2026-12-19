@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/DownloadsPanel.tsx
 import { FileText, Folder, Inbox, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { DownloadEntry } from '../../shared/types';

@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/zoom_mac.rs
 use objc2::rc::Retained;
 use objc2_web_kit::WKWebView;
 

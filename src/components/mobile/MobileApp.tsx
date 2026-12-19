@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileApp.tsx
 import { useEffect, useState } from 'react';
 import {
   aegis,

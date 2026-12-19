@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/sync_identity.rs
 use std::path::PathBuf;
 use std::sync::OnceLock;
 

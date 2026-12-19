@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/TabStrip.tsx
 import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
 import { Plus, X, Globe, EyeOff } from 'lucide-react';
 import type { TabMeta, ViewId } from '../../shared/types';

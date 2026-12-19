@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/ShieldPanel.tsx
 import { protectionRows } from '../components/AdblockShield';
 import type { ProtectionSummary } from '../lib/protectionSummary';
 import { reportAction } from './PopoverPanel';

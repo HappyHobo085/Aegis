@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/OmniboxPanel.tsx
 import { OmniboxDropdown } from '../components/OmniboxDropdown';
 import { parseOmniboxPayload } from './omniboxPayload';
 import { reportHover, reportIndex } from './PopoverPanel';

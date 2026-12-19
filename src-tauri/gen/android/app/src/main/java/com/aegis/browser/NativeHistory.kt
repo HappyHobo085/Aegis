@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § gen/android/app/src/main/java/com/aegis/browser/NativeHistory.kt
 package com.aegis.browser
 
 object NativeHistory {

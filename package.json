@@ -40,7 +40,8 @@
     "format:check": "prettier --check .",
     "analyze": "ANALYZE=true npm run build:renderer",
     "sizecheck": "node scripts/check-bundle-size.mjs",
-    "check:android-version": "node scripts/check-android-versioncode.mjs"
+    "check:android-version": "node scripts/check-android-versioncode.mjs",
+    "check:design-notes": "node scripts/check-design-notes.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",

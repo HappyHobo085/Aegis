@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/aegis_container.rs
 use crate::aegis_layout::{Insets, Rect, Role};
 use gtk::glib;
 use gtk::prelude::*;

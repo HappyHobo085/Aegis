@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/omnibox.ts
 import type { Favorite, HistoryEntry, SavedItem } from '../../shared/types';
 import { addressParse, isUrlLikeInput } from './addressParse';
 import { fuzzyMatch } from './fuzzySearch';

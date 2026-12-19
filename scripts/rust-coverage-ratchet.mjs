@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § rust-coverage-ratchet.mjs
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § popover/omniboxPayload.ts
 import type { OmniboxSuggestion } from '../lib/omnibox';
 
 const MAX_ROWS = 64;

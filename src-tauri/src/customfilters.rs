@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/customfilters.rs
 use std::path::PathBuf;
 
 use serde_json::{json, Value};

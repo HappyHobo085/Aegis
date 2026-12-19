@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/vault_inject.rs
 use std::sync::LazyLock;
 
 pub static AUTOFILL_SCRIPT: LazyLock<String> =

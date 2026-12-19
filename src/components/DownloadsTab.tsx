@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/DownloadsTab.tsx
 import { useState } from 'react';
 import type { Settings } from '../../shared/types';
 import { toast } from '../lib/toast';

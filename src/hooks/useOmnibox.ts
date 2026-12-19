@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useOmnibox.ts
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Favorite, HistoryEntry, PopoverPick, SavedItem } from '../../shared/types';
 import { aegis } from '../lib/ipcClient';

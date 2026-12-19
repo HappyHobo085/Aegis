@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/recentActions.ts
 const STORAGE_KEY = 'aegis-recent-actions';
 const MAX_RECENT = 5;
 

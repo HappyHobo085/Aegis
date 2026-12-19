@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/TagFilter.tsx
 export interface TagFilterProps {
   tagUnion: string[];
   activeTags: string[];

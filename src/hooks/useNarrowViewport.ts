@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useNarrowViewport.ts
 import { useEffect, useState } from 'react';
 
 export const NARROW_BREAKPOINT_PX = 680;

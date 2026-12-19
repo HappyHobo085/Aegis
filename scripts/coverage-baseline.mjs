@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § coverage-baseline.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

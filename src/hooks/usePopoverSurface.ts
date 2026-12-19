@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/usePopoverSurface.ts
 import { useEffect } from 'react';
 import { aegis } from '../lib/ipcClient';
 import type { MeasuredRect } from './useMeasuredRect';

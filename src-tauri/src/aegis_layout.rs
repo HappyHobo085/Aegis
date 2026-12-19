@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/aegis_layout.rs
 pub const PARK_X: i32 = -10000;
 pub const PARK_Y: i32 = -10000;
 

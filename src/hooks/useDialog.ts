@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useDialog.ts
 import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 

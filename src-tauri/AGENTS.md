@@ -173,7 +173,7 @@ dotted event name.
   `if (!raw.startsWith("http")) return false`, and in `WebViewClient` returning
   `false` means "let the WebView proceed" — so a page-initiated main-frame
   navigation to `data:`/`file:`/`content:`/`blob:` was ALLOWED, while the typed and
-  programmatic paths (`Bridge.navigate` → `blockReason` → `showMalwareWarning`)
+  programmatic paths (`ChromeBridge.navigate` → `blockReason` → `showMalwareWarning`)
   refused the very same URL. It now consults `isLoadableUrl(raw)` and, on refusal,
   logs and shows the block page that path already used. `isLoadableUrl` also used to
   accept ANY `about:`; it now allows only `uri.path == "blank"`, matching
@@ -184,7 +184,7 @@ dotted event name.
   a future Kotlin edit, and it fails the Rust suite on drift. A textual check can be
   satisfied by a comment, so both asserts read a COMMENT-STRIPPED copy of the body.
   **Handing a URL to another app is a third, DELIBERATELY narrower policy — and it is
-  not the same decision.** `Bridge.openExternal` is a `@JavascriptInterface` method on the
+  not the same decision.** `ChromeBridge.openExternal` is a `@JavascriptInterface` method on the
   CHROME webview, so anything that can run script in the chrome document can call it, and it
   fires `ACTION_VIEW` on whatever string it is handed: an `intent:` URL is a fully specified
   action+component the caller chooses, and `file:`/`content:` are filesystem and
@@ -649,7 +649,7 @@ true`. **No boot fetch** (deliberate): the baked-in `adblock_lists` copies alrea
       `refresh_all`. `fetch_in_background` is spawned AFTER the lock is released; the cache
       unlink and `reinstall_adblock` in `remove` are outside it.
     - `settings.rs` via `with_settings_store_lock` (name `"settings"`, deliberately NOT a
-      `SYNCABLE` name — the settings namespace is merged by its own closure in `sync.rs`, not
+      `SYNCABLE` name — the settings namespace is merged by its own closure in `sync/pass.rs`, not
       by `sync_stores::merge_into`): `apply_local` (the `settings.set` region), `merge_remote`,
       `apply_imported`, and `sync_records` — the last looks like a reader but
       `ensure_sync_projection` PERSISTS `settings-sync.json` on first use. Unlocked inner
@@ -1031,7 +1031,7 @@ ordinal+1)` → `window.__aegisFindState(…)` in the chrome (mirroring `pushNav
     the `caseSensitive` flag is accepted but ignored by the platform API. No Rust
     involvement for Android find.
 - **Page zoom** (`zoom.rs` + `zoom_{win,mac}.rs` + `linux_layout::set_zoom_level_label`
-  - Android `MainActivity.setZoom`):
+  - Android `ChromeBridge.setZoom`):
   * `zoom.rs` — dispatcher (`zoom.*` IPC channels: `zoom.get` / `zoom.set` — there is
     deliberately **no** `zoom.reset` channel; see the drift guard below),
     in-memory per-tab `ZoomStore` (`Mutex<HashMap<u32, f64>>`), `clamp(f)` (pure, unit-tested),
@@ -1081,8 +1081,8 @@ ordinal+1)` → `window.__aegisFindState(…)` in the chrome (mirroring `pushNav
     which is the pinch scale). Reached via `PlatformWebview::inner()`. **CI-compile-only**:
     objc2 cannot be built from Linux; runtime needs a macOS desktop (sub-project I).
   * **Android** — no Rust involvement: the chrome calls `window.AegisAndroid.setZoom(id,
-percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
-    `zoom.get` reads it back through `MainActivity.getZoom(id)` (`tabZoom[id] ?: 100`) rather than from a renderer-side cache: the native map is what outlives the chrome document, and `data.import` reloads that document on a successful restore, so a cached copy reported 100% for a page the WebView was still rendering zoomed. `tabZoom` is a `ConcurrentHashMap` because a `@JavascriptInterface` method runs on the JS-bridge thread, not the UI thread `setZoom` writes on.
+percent)` → `ChromeBridge.setZoom()` → `WebSettings.textZoom = percent`
+    `zoom.get` reads it back through `ChromeBridge.getZoom(id)` (`tabZoom[id] ?: 100`) rather than from a renderer-side cache: the native map is what outlives the chrome document, and `data.import` reloads that document on a successful restore, so a cached copy reported 100% for a page the WebView was still rendering zoomed. `tabZoom` is a `ConcurrentHashMap` because a `@JavascriptInterface` method runs on the JS-bridge thread, not the UI thread `setZoom` writes on.
     (where `percent` is `Math.round(factor * 100)`). **Limitation:** `textZoom` is text-size
     scaling, not true page zoom (images/layout stay fixed-size); a pixel-perfect page-zoom
     alternative requires Android 9+ `WebView.setDefaultZoom` workarounds. Kotlin compile-verified
@@ -1215,7 +1215,7 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   the three calls the Kotlin side makes. Those pins neutralise the KOTLIN side, and
   the Rust-side pins (`verdict` answering `allow` for a stored deny, `persist`
   appending instead of replacing) cover the decision half.
-- **E2E sync ("F2b") + crypto** — `sync.rs` (per-namespace pull→merge→push over
+- **E2E sync ("F2b") + crypto** — `sync/` (per-namespace pull→merge→push over
   `reqwest::blocking`, `GET/POST /v1/records`, a debounced periodic background pass),
   `sync_auth.rs` (per-device **Ed25519** signed access tokens — the server authorizes
   iff the signature verifies and the device pubkey is registered; **v2, request-bound**: the
@@ -1656,14 +1656,14 @@ percent)` → `MainActivity.setZoom()` → `WebSettings.textZoom = percent`
   from the shield count. (WebKit also negative-caches a blocked URL, a separate reason a
   page of _static_ ad URLs under-counts on reload — moot for real, per-request-unique ad
   URLs.)
-- **Password vault** — `vault.rs`: Phase A encrypted-at-rest credential manager (NO
+- **Password vault** — `vault/`: Phase A encrypted-at-rest credential manager (NO
   autofill, NO page→core bridge — locked decision). Pure Rust core with **zero
   platform-gated code** (`#[cfg(target_os=…)]` appears only in the `#[cfg(test)]`
   block) → identical on Linux / Windows / macOS / Android. Key design points:
   - **Crypto:** master password → Argon2id (OWASP params, per-vault 32-byte random
     salt) → 32-byte DEK (`Zeroizing<[u8;32]>`). Records sealed individually with
     XChaCha20-Poly1305 via `crypto::seal`/`crypto::open`. AAD binds `ns|uuid|updatedAt`
-    so record splicing fails authentication. Same crypto as `sync.rs` — no new cipher.
+    so record splicing fails authentication. Same crypto as `sync/` — no new cipher.
   - **File layout on disk:** `vault.json` holds `{v, kdf, salt, verifier{nonce,ct},
 records[{uuid, updatedAt, nonce, ct}]}`. The only cleartext fields are the
     non-secret KDF salt and per-record routing (uuid, updatedAt). Written via
@@ -1687,7 +1687,7 @@ records[{uuid, updatedAt, nonce, ct}]}`. The only cleartext fields are the
     `is_sync_enabled` and `state_json` are not.
   - **The vault DOES sync**, but only under four conditions that must all hold — see
     the `sync_vault.rs` entry in `DESIGN-NOTES.md` (the canonical design note) and the
-    `vault.rs` entry. The old bridge was removed because it merged remote records by `updatedAt`
+    `src/vault/*` entries. The old bridge was removed because it merged remote records by `updatedAt`
     _without decrypting them_, which let a peer overwrite a real credential with
     permanently unreadable ciphertext. What replaced it fixes both halves of that: - **Portability.** The cross-device failure was never "the Argon2id salt is secret" —
     a salt is public by design and is stored in plaintext in `vault.json`. It was that
@@ -2210,7 +2210,7 @@ Tooling: `cargo-llvm-cov` + the `llvm-tools-preview` component. Neither is a
 `Cargo.toml` change, so adding them does not touch `Cargo.lock` and does not
 trigger the ~4-minute full dependency rebuild a `rust-toolchain.toml` edit would.
 
-### Measured, 2026-09-29 (Linux, `cargo llvm-cov --lib --json`, stable 1.98.0)
+### Measured, 2026-12-18 (Linux, `cargo llvm-cov --lib --json`, stable 1.98.0)
 
 **The committed floor, taken with NO keyring** (see the floor rule below — these are the
 numbers in `src-tauri/coverage-baseline.json`, and a machine with a working keyring measures
@@ -2218,18 +2218,24 @@ strictly higher):
 
 | Metric               | Measured (floor)     | Gap  |
 | -------------------- | -------------------- | ---- |
-| lines                | 17636/20685 = 85.26% | 3049 |
-| statements (regions) | 30641/36039 = 85.02% | 5398 |
-| functions            | 2112/2638 = 80.06%   | 526  |
+| lines                | 15511/17937 = 86.47% | 2426 |
+| statements (regions) | 26062/30456 = 85.57% | 4394 |
+| functions            | 1950/2378 = 82.00%   | 428  |
 
-The report holds **45** files, all of which compile on Linux. **7 further modules are
+The gate holds **56** files, all of which compile on Linux. **7 further modules are
 `cfg`-gated out of a Linux build** and are listed in the baseline as inert here rather than
 excluded from the report (`adblock_win`, `find_win`, `nav_policy_win`, `nav_url_win`,
 `nav_url_mac`, `zoom_win`, `zoom_mac`). One report entry — `linux_layout.rs` — compiles
-but is excluded as unexecutable in a headless session, so **44 files are in the gate**.
-Before the exclusion list the same run reads 82.97% lines / 82.67% regions / 77.96%
-functions — the difference is entirely `linux_layout.rs` (88/678 lines). With a keyring
-those figures are ~1pp higher, which is exactly why the floor is the committed number.
+but is excluded as unexecutable in a headless session (180/750 lines).
+
+**Test files are not in the denominator.** cargo-llvm-cov leaves out `tests.rs` and
+`*_tests.rs` by default. The 1.0 source split (plan A) moved every inline `mod tests` into a
+sibling `tests.rs`, which took ~2,758 almost fully covered test lines out of the report:
+the previous floor (17636/20685 = 85.26% lines, 85.02% regions, 80.06% functions, 44 files)
+fell below itself with no production change. It was raised back with real tests (the sync
+pass/transport/dispatch/device paths, `tabs`/`nav` helpers), not with
+`COVERAGE_ALLOW_BASELINE_LOWER`. Compare totals across that split by ratio only; the
+absolute counts are not comparable.
 
 **That floor is the MINIMUM of several runs, not one run — and the minimum is load-bearing.**
 Stripping D-Bus makes the *keychain* tests skip deterministically (`sync_keystore.rs` reads
@@ -2259,13 +2265,30 @@ timing spread, and it is why CI run 36635754260 read `total lines 85.26% (17636/
 three local runs on the identical tree all read 85.45%.
 
 **So the two unset `env -u`s reproduce the no-D-Bus condition, not the no-keyring one, and a
-locally measured baseline is therefore NOT the floor CI enforces.** The committed numbers
-here are CI's own, taken from run 36635754260 and carried into `src-tauri/coverage-baseline.json`
+locally measured baseline is therefore NOT the floor CI enforces.** Until 2026-12-17 the committed numbers
+were CI's own, taken from run 36635754260 and carried into `src-tauri/coverage-baseline.json`
 by hand, with each total asserted to equal the sum of the per-file records so the file stays
 internally consistent. That is the one place in this repo where a committed threshold is a
 measurement this machine could not take, and the reason is recorded here rather than left to
 be rediscovered. **Regenerate the floor from a CI run, or from a box where `add_key` genuinely
 fails — never from a dev box, and never from one run.**
+
+**A dev box can be made into that box.** Since 2026-12-17 (the source split moved tests into
+sibling `tests.rs` files, which cargo-llvm-cov does not report) the baseline has been measured
+locally with `add_key` denied by seccomp inside a transient user unit, on top of the two `env -u`s:
+
+```bash
+systemd-run --user --quiet --wait --pipe -p WorkingDirectory="$PWD" \
+  -p SystemCallFilter='~add_key' -p SystemCallErrorNumber=EPERM \
+  env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR PATH="$HOME/.cargo/bin:/usr/bin:/bin" \
+  HOME="$HOME" CARGO_LLVM_COV_TARGET_DIR="$HOME/.cache/aegis-llvmcov" \
+  cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --json > llvmcov.json
+node scripts/rust-coverage-baseline.mjs llvmcov.json
+```
+
+`CARGO_LLVM_COV_TARGET_DIR` is there because the repo's vfat volume fails build scripts with
+"Text file busy". Even so, `sync.rs` (now `sync/`) alternated 735 / 767 covered lines between
+runs, so take the lower run and ratchet a second report against it before committing.
 
 **`statements` is llvm `regions`, not an istanbul statement.** A region is a code
 span, not an expression. The label is a deliberate fiction that exists so the
@@ -2320,30 +2343,19 @@ are not in the report rather than being excluded from it.
 
 ### What the number does and does not measure
 
-The gap is not spread evenly, and it is much narrower than it was. Real, measurable
-debt now concentrates in one module and one dispatcher: `adblock_webkit.rs` 21.32%
-(declarative WebKit content filters, no headless driver reaches them), `lib.rs` 36.83%
-(what is left of the `ipc()` dispatcher and `setup`), `find_linux.rs` 37.62% (AT-SPI over a
-session bus), `tabs.rs` 55.48%, `sync.rs` 59.61%, `sync_keystore.rs` 63.87% (the floor's
-no-keyring figure — 228 of 357), `nav.rs` 66.57%, `permissions.rs` 76.30%,
-`redirect_guard.rs` 79.14%, `update.rs` 81.43%, `subs.rs` 82.51%. The covered end is
-`vault_inject.rs` 100%, `sync_auth.rs` 98.92%, `sync_envelope.rs` 98.82%, `tab_registry.rs`
-98.14%, `data.rs` 98.06%, `customfilters.rs` 97.70%, `crypto.rs` 97.27%, `find.rs` 97.02%,
-`jsonstore.rs` 97.13%, `zoom.rs` 93.56%, `form.rs` 91.98%, `view.rs` 87.39%. `sync.rs` is
-quoted at its FLOOR value (797 of 1337), so a run that measures higher reads better than the
-table, never worse.
-
-The table is the floor, so a file can also sit below it, and one does. Measured on the
-current tree: `nav.rs` 700/1043, `tabs.rs` 513/904, `zoom.rs` 229/244 and
-`redirect_guard.rs` 624/663 are all above their floor entries, while `lib.rs` measures
-**194 of 543** against the floor's 200 — and CI's runner measured that same 194, so it
-is not a dev-box artefact. It is a stale entry: `a810267`, the commit that set this
-floor, hand-edited exactly the three totals and `sync.rs`'s three covered counts and left
-`lib.rs` alone, and `0bf98f8` — the only `lib.rs` change since, `+15/−5` of doc comments
-and one string literal — cannot move a covered count, because the module's counted line
-total is 543 in both. Per-file entries do not gate: the ratchet compares totals and
-prints these deltas as diagnostics. So nothing depends on that number being right, and
-the generated baseline is left alone rather than hand-edited.
+The gap is not spread evenly. Real, measurable debt concentrates in the modules that
+need a live webview, display or session bus: `lib.rs` 28.15% (what is left of the `ipc()`
+dispatcher and `setup`), `tabs.rs` 33.12% and `nav.rs` 51.72% (their `dispatch`, `spawn`
+and navigation-decision paths take a Wry `AppHandle`, which a headless unit test cannot
+build), `adblock_webkit.rs` 38.10% (declarative WebKit content filters), `find_linux.rs`
+38.38% (AT-SPI over a session bus), `aegis_container.rs` 47.40%, then `permissions.rs`
+81.11%, `sync_keystore.rs` 81.26% (the no-keyring floor), `update.rs` 81.43% and `subs.rs`
+82.93%. The covered end is `vault_inject.rs` and `link_gestures.rs` 100%, `sync_auth.rs`
+99.24%, `aegis_layout.rs` 99.02%, `customfilters.rs` 98.78%, `sync_stores.rs` 98.73%,
+`sync_envelope.rs` 98.56%, `adblock_inject.rs` 98.25%, `places.rs` 98.02%. The split
+`sync/` reads `transport.rs` 94.69%, `device.rs` 89.71%, `pass.rs` 88.92%, `dispatch.rs`
+88.33% and `mod.rs` 82.91%. All figures are lines, from the committed floor, so a run that
+measures higher reads better than this list, never worse.
 
 `adblock_engine.rs` reads 91.84% (349 of 380) and is the one place where a **lower ratio is
 the better news**: the engine's test suite gained the answered-verdict plumbing and its own
@@ -3817,7 +3829,7 @@ contract and absent from the code, or present in the code and wrong in the label
     `*.mesh.localhost` to loopback itself and delegates every other host to the system resolver.
     That is correct by construction because `mesh-gateway` refuses a non-loopback
     `gateway.listen` and routes a service purely by its Host name, so the address of any mesh
-    URL is always this machine. Wired into BOTH blocking client builders in `sync.rs` (the
+    URL is always this machine. Wired into BOTH blocking client builders in `sync/transport.rs` (the
     request path and the healthz probe) and pinned by
     `both_sync_clients_resolve_the_mesh_name_themselves` (a `rust_production_source` pin, since
     a built `Client` cannot be introspected), with the mapping kept pure as

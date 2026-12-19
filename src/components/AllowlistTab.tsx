@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/AllowlistTab.tsx
 import { confirm } from '../lib/toast';
 
 export interface AllowlistTabProps {

@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/tauriInvoke.ts
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 

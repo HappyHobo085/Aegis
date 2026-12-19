@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/fuzzySearch.ts
 export interface FuzzyResult {
   score: number;
   matches: number[];

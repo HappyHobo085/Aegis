@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SecurityDashboard.tsx
 import type { AdblockState } from '../../shared/types';
 import type { ProtectionSummary } from '../lib/protectionSummary';
 

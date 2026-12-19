@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/adblock_refresh.rs
 use tauri::{AppHandle, Manager, Runtime};
 
 pub fn refresh<R: Runtime>(app: &AppHandle<R>) {

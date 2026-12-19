@@ -158,7 +158,7 @@ password: string; notes: string }` — decrypted record; returned only by direct
 
      **`UNSUBSCRIBED_EVENTS` currently holds THREE entries, and none is an excuse
      — they are open questions about the contract, recorded rather than guessed.**
-     `vault.changed` (`vault.rs` `emit_changed`, six call sites) exists so "sync and
+     `vault.changed` (`vault/mod.rs` `emit_changed`, six call sites) exists so "sync and
      other listeners know the vault data mutated", but `vault.state` is already
      subscribed and carries the same mutation. `form.state` (`form.rs`
      `emit_form_state`) is emitted, and the catalog also has a separate

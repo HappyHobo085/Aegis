@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/view.rs
 use serde_json::Value;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime};

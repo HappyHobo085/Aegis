@@ -63,33 +63,34 @@ each supported platform, built from a codebase an agent can edit without missing
 
 ## Decisions (made by the owner in conversation)
 
-| # | Decision |
-| - | -------- |
-| D1 | "v2" = finish v1 and release 1.0. |
-| D2 | macOS dropped from 1.0; AGENTS.md parity rule gets an explicit macOS exception. |
-| D3 | Vault Phase B is in 1.0. |
-| D4 | Fill trigger: the page sends a one-way "login form present" signal; the chrome prompts; the fill happens only after a user click in the chrome. The page never receives credentials. |
-| D5 | Matching: PSL registrable domain (eTLD+1). |
-| D6 | Iframes: top frame and **same-origin** iframes are filled. Same-site cross-origin iframes get an "open the login in its own tab" hint instead. |
-| D7 | Desktop signal path: one argument-free Tauri command behind a remote capability scoped to content webviews (the popover-surface pattern). Android: one `@JavascriptInterface` method on a new per-content-WebView object (never on the chrome's `AegisAndroid`). |
-| D8 | Release bar: every real-hardware check passes on every supported platform before tagging. |
-| D9 | Distribution: GitHub Releases only; updater unchanged; Windows unsigned; Android sideload APK. |
-| D10 | `sync-server/legacy-docker` stays, marked "does not work with 1.0". |
-| D12 | Autofill is https-only (page and record scheme). Exception: plain http on loopback and private-network IP literals, exact-host match only. |
-| D13 | Signing: one fixed Android release signing key and one minisign updater key, generated once by the owner and stored as repo secrets. The release workflow hard-fails on a `v1.*` tag if any is missing; no debug-key or unsigned-updater fallback for releases. |
-| D14 | Saving a login on form submit is in 1.0 (save new + update changed password). |
-| D11 | Agent-friendly sources: split files over ~1,000 lines into focused modules; each file gets a one-line header pointing to its DESIGN-NOTES section; a CI check fails if a source file lacks a notes section. Comments stay out of code otherwise. |
+| #   | Decision                                                                                                                                                                                                                                                         |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | "v2" = finish v1 and release 1.0.                                                                                                                                                                                                                                |
+| D2  | macOS dropped from 1.0; AGENTS.md parity rule gets an explicit macOS exception.                                                                                                                                                                                  |
+| D3  | Vault Phase B is in 1.0.                                                                                                                                                                                                                                         |
+| D4  | Fill trigger: the page sends a one-way "login form present" signal; the chrome prompts; the fill happens only after a user click in the chrome. The page never receives credentials.                                                                             |
+| D5  | Matching: PSL registrable domain (eTLD+1).                                                                                                                                                                                                                       |
+| D6  | Iframes: top frame and **same-origin** iframes are filled. Same-site cross-origin iframes get an "open the login in its own tab" hint instead.                                                                                                                   |
+| D7  | Desktop signal path: one argument-free Tauri command behind a remote capability scoped to content webviews (the popover-surface pattern). Android: one `@JavascriptInterface` method on a new per-content-WebView object (never on the chrome's `AegisAndroid`). |
+| D8  | Release bar: every real-hardware check passes on every supported platform before tagging.                                                                                                                                                                        |
+| D9  | Distribution: GitHub Releases only; updater unchanged; Windows unsigned; Android sideload APK.                                                                                                                                                                   |
+| D10 | `sync-server/legacy-docker` stays, marked "does not work with 1.0".                                                                                                                                                                                              |
+| D12 | Autofill is https-only (page and record scheme). Exception: plain http on loopback and private-network IP literals, exact-host match only.                                                                                                                       |
+| D13 | Signing: one fixed Android release signing key and one minisign updater key, generated once by the owner and stored as repo secrets. The release workflow hard-fails on a `v1.*` tag if any is missing; no debug-key or unsigned-updater fallback for releases.  |
+| D14 | Saving a login on form submit is in 1.0 (save new + update changed password).                                                                                                                                                                                    |
+| D11 | Agent-friendly sources: split files over ~1,000 lines into focused modules; each file gets a one-line header pointing to its DESIGN-NOTES section; a CI check fails if a source file lacks a notes section. Comments stay out of code otherwise.                 |
 
 ## Approaches considered
 
 **Vault signal path (D7).**
-- *Scoped remote capability + one command* — chosen. Reuses the `surface.json`/`popover.rs`
+
+- _Scoped remote capability + one command_ — chosen. Reuses the `surface.json`/`popover.rs`
   pattern (capability by webview label, handler re-checks `webview.label()`). The handler takes
   no page data; it reads the tab URL natively. Worst case a lying page triggers a useless prompt.
-- *Sentinel navigation URL* (`aegis-vault://present` caught by `on_navigation`) — rejected: no
+- _Sentinel navigation URL_ (`aegis-vault://present` caught by `on_navigation`) — rejected: no
   ACL change, but hacky and per-platform iframe-navigation behaviour is unverified.
-- *Chrome-only trigger, no page signal* — rejected by the owner in favour of a prompt.
-- *Page-driven inline dropdown* (what today's `vault_inject.js` sketches) — rejected: the page
+- _Chrome-only trigger, no page signal_ — rejected by the owner in favour of a prompt.
+- _Page-driven inline dropdown_ (what today's `vault_inject.js` sketches) — rejected: the page
   would receive the credential list.
 
 **Iframe fill (D6).** Full same-site iframe fill needs per-frame credential delivery into frames
@@ -121,6 +122,7 @@ inline `#[cfg(test)]` modules):** `sync.rs` 2762, `vault.rs` 2652, `nav.rs` 1815
 excluded (unsupported, D10).
 
 Rules:
+
 - **Step 1 for every Rust file:** move the inline `mod tests { … }` body to a sibling
   `tests.rs` (`#[cfg(test)] mod tests;`, file module `foo/mod.rs` or `foo.rs` + `foo/tests.rs`).
   Re-measure; only files still over ~1,000 lines of production code get split further.
@@ -146,6 +148,7 @@ Rules:
 ### 3. Workstream B — vault Phase B
 
 **Flow**
+
 1. `vault_inject.js` (rewritten, both platforms) detects password inputs in the top frame and
    same-origin iframes (debounced, re-run on DOM mutation). When present, it calls the signal:
    desktop `window.__TAURI_INTERNALS__.invoke('vault_form_present')`; Android a **new,
@@ -170,6 +173,7 @@ Rules:
    case is open item B1. The fill script itself never reports back to the core.
 
 **Save flow (D14)**
+
 1. On a login submit (form `submit` event, plus a click/Enter on a submit-like control next to
    a filled password field, for script-driven logins), `vault_inject.js` calls
    `vault_form_submitted {username, password}`: the **only** page-to-core call that carries
@@ -184,7 +188,7 @@ Rules:
    same host and username but a different password; identical record = no prompt.
 4. Chrome shows Save / Update / Not now. A locked vault shows "Unlock to save" and keeps the
    pending entry until the timeout. The answer is a new IPC channel `vault.savePending
-   {tabId, accept}`; on accept the core writes the record (site stored as `https://<host>`, or
+{tabId, accept}`; on accept the core writes the record (site stored as `https://<host>`, or
    the exact `http://` URL under D12) through the existing `vault.add`/`vault.update` code.
 5. Private tabs: **no save prompt**; the submit is ignored in core (my call: a private session
    should leave nothing behind, and a saved credential is a trace).

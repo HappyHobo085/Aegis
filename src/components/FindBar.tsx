@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/FindBar.tsx
 import { useRef, useEffect } from 'react';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
 import type { FindState } from '../../shared/types';

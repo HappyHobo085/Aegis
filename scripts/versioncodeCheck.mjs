@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § versioncodeCheck.mjs
 export function versionOf(jsonText) {
   let parsed;
   try {

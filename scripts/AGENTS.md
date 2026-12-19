@@ -19,7 +19,7 @@ GitHub Actions workflows in `.github/workflows/`:
     config; `eslint . --max-warnings=0`, so `'warn'` gates exactly like `'error'`
     and there is no warning tier — this line used to say warnings were "the
     migration backlog", which the script has never allowed) →
-    `npm run format:check` (Prettier) → `npm run test:coverage` (vitest node +
+    `npm run check:design-notes` → `npm run format:check` (Prettier) → `npm run test:coverage` (vitest node +
     jsdom, **with** the v8 report) → `npm run coverage:ratchet` →
     `npm run build:renderer` → `npm run sizecheck` →
     `node scripts/check-npm-audit.mjs` → `node scripts/check-android-versioncode.mjs`.
@@ -154,6 +154,11 @@ that path is `src-tauri/.cargo/audit.toml`.
   `sandbox(...)` call in `cliGates.test.mjs` too: without it the CLI cannot resolve the
   module from the temp dir it was copied into, and every case fails on an import error
   instead of on the behaviour it is testing.
+- **`check-design-notes.mjs`** (`npm run check:design-notes`, `web` job after lint) —
+  every production source file's first line names its `DESIGN-NOTES.md` section
+  (`// Design notes: <notes> § <key>`), every such file has that section, and no
+  section names a file that is gone. Rules live in the pure `designNotesCheck.mjs`
+  (tested by `designNotesCheck.test.mjs`).
 - **`check-bundle-size.mjs`**, **`check-android-versioncode.mjs`** — the other two
   CI gates (gzipped `dist/assets` vs `BUDGETS`; Android `versionCode` monotonicity
   vs `AEGIS_BASE_REF`). They are top-level CLIs like `check-npm-audit.mjs`, with

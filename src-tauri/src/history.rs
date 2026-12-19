@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/history.rs
 use std::sync::Mutex;
 
 use serde_json::{json, Value};

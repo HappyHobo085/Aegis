@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useHorizontalWheel.ts
 import { useCallback, useRef } from 'react';
 
 export function useHorizontalWheel<T extends HTMLElement>() {

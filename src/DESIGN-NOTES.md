@@ -106,6 +106,19 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - Focus rules: a prop `url` change is adopted only while the field is unfocused. Blur reverts unsubmitted text to the live URL. Escape closes the list but keeps the text, and the next keystroke reopens it. Mouse-picking a row relies on `preventDefault` on mousedown to keep focus, because the blur would otherwise revert the field first.
 - The "Search" status label is hidden on a blank page so the placeholder is not announced twice. The "Enter" hint shows only while focused.
 
+### `components/AllowlistTab.tsx`
+
+- Lists the ad-block allowlisted hosts with a per-host Remove button and a "Clear all" button. It is presentational: the host list and both mutators arrive as props.
+- "Clear all" is disabled when the list is empty and goes through the async `confirm(..., { destructive: true })` from `lib/toast` before calling `clearAllowlist`.
+
+### `components/AppearanceTab.tsx`
+
+- Settings tab for `themeMode` (`system` / `dark` / `light`, a radio group) and the accent colour (`primaryColor`, a native colour input). Each change calls `update` with a single-key partial immediately; there is no save button.
+
+### `components/BookmarkButton.tsx`
+
+- Toolbar toggle driven entirely by props: `saved` sets `aria-pressed`, the label ("Save bookmark" / "Remove bookmark") and the filled icon, and `canSave` disables it. It calls `onSave` or `onUnsave` and holds no state.
+
 ### `components/CommandPalette.tsx`
 
 - `CommandAction` and the `actions` prop are deprecated. Results now come from `commandPaletteData`.
@@ -160,6 +173,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - `replace` import requires a destructive `confirm` and `merge` does not. Declining does nothing. `merge` is the default.
 - The file picker FILLS the paste box instead of importing at once, so the restore can be read first, since `replace` is destructive. The picker's input value is cleared on every pick, so choosing the SAME file twice still fires `change`. The picker input is `tabindex=-1` (out of the tab order) and opened by the button via `input.click()`. A read failure toasts the filename and leaves the box alone.
 
+### `components/DownloadsIndicator.tsx`
+
+- Toolbar button that opens the downloads surface via `onOpen`. When `activeCount > 0` it shows a badge and appends "(N active)" to the accessible label; the badge itself is `aria-hidden`.
+
 ### `components/DownloadsModal.tsx`
 
 - Scrim click closes the modal. Clicks inside the card call `stopPropagation` so they do not bubble to the scrim.
@@ -169,6 +186,11 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - Long lists fold to `COLLAPSED_ROWS` with a "Show all" toggle, as Chrome does, so a 60-item list does not bury the failures. `expanded` resets when the filter changes so a new view starts folded.
 - The size line is Chrome-style: "1.2 MB of 4.5 MB" while `progressing`, and just "4.5 MB" once the bytes have landed. A progress bar alone does not say how big the file is.
 
+### `components/DownloadsTab.tsx`
+
+- Settings tab for `downloadDir`. The input is local state and is persisted only on submit (Enter or "Save download folder"), trimmed, followed by a success toast.
+- "Use default" clears the field and writes `downloadDir: ''` at once. An empty setting shows a hint that downloads go to the system Downloads folder.
+
 ### `components/ErrorBoundary.tsx`
 
 - BUG(F28): `handleReset` used to be `this.setState({ error: null })`. That only re-renders the SAME children with the same props, so the identical error re-threw immediately and the user was stuck on the same message. The button says "Reload interface", so it now calls `location.reload()`. `location.reload()` is wrapped in a method because `window.location.reload` cannot be stubbed in jsdom (non-configurable), so tests need the indirection.
@@ -176,6 +198,15 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 **Tests (`components/ErrorBoundary.test.tsx`):**
 
 - BUG(F28): "Reload interface" used to call `setState({error: null})`, which re-renders the same children and re-throws the same error. Only a real `location.reload()` can clear a crashed chrome, and the test pins that. `location.reload` is non-writable on the real `window.location`, so the test swaps in a stub object for the whole location.
+
+### `components/ErrorOverlay.tsx`
+
+- Full-page overlay for a failed or crashed navigation (`NavFailed` / `NavCrashed`). It renders nothing when both are null. Crash wins over failure; a `kind === 'cert'` failure gets the "not secure" copy, any other failure the generic "could not be loaded" copy.
+- Registers itself as the `errorOverlay` chrome surface through `useChromeSurface` while visible, and does so before the early return so the hook order stays stable. "Copy details" writes heading, body and detail to the clipboard and toasts an error if `navigator.clipboard` is missing or rejects.
+
+### `components/FavoritesBar.tsx`
+
+- Bookmarks bar of chips (`title` is the URL, label is the name) plus a "+" button that opens the favourites manager through `onOpenManager`. The `nav` uses `useHorizontalWheel` so the mouse wheel scrolls the row sideways.
 
 ### `components/FavoritesManager.tsx`
 
@@ -259,6 +290,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 ### `components/NavControls.test.tsx`
 
 - Back and Forward must be DISABLED when there is nowhere to go ("a live button that silently does nothing is a bug report"). Reload and Stop are one never-disabled toggle control (4 buttons total, order Back, Forward, Reload, Home), and the loading indicator is a decorative, non-focusable `role="status"` span.
+
+### `components/NavControls.tsx`
+
+- Back, Forward, Reload/Stop and Home buttons. Back and Forward are disabled from `NavState.canGoBack` / `canGoForward`; the third button flips between Reload and Stop on `isLoading`, and a loading `role="status"` marker shows while loading. Behaviour comes in as callbacks.
 
 ### `components/OmniboxDropdown.tsx`
 
@@ -345,6 +380,11 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - `statusOf` collapses the signals into Strong, Standard or Relaxed. A wrong boundary would tell the user they are better protected than they are. The four baselines (HTTPS-only, WebRTC not `default`, fingerprinting not `off`, ad blocking on) are each load-bearing, so dropping any one gives Relaxed. Private tab and proxy are BONUSES: they upgrade Standard to Strong but neither alone can reach it. `strict` fingerprinting still counts as hardened.
 - The baseline is fully hardened and each test weakens exactly ONE signal. The WebRTC exemption fixture defaults to empty so existing cases keep asserting the non-exempt row.
 
+### `components/SecurityDashboard.tsx`
+
+- Summary card of the protections in force: ad blocking (with `blockedHere`), HTTPS upgrades, WebRTC, fingerprinting level, private tab and proxy. Offers "Harden this session" and "Proxy settings" through callbacks.
+- The overall grade comes from `statusOf`: `Strong` needs `httpsOnly`, a non-`default` WebRTC policy, a fingerprint level other than `off` and ad blocking enabled, plus private mode or an active proxy. The same four without that extra is `Standard`; anything less is `Relaxed`.
+
 ### `components/SecurityTab.tsx`
 
 - `SecurityTabProps` is declared here instead of aliasing `SecurityDashboardProps`. The modal bundle and both shells (`App.tsx`, `MobileApp.tsx`) call the ad-block state `adblockState`, while the dashboard calls it `adblock`. The rename happens at this boundary so neither shell had to change for the split.
@@ -411,6 +451,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 
 - The `href` must be the exact `#targetId`, since a wrong one jumps nowhere and looks like the keyboard path works. It is a real anchor, so it is keyboard-activatable, and the `skip-link` class is what the CSS hides until focus.
 
+### `components/SkipLink.tsx`
+
+- Keyboard skip link: an anchor to `#targetId`, default text "Skip to content". The target element must carry that id.
+
 ### `components/SyncSettingsTab.tsx`
 
 - `isLoopbackHost` and `isInsecureRemoteUrl` mirror the Rust check in `sync::validated_base` and exist only to choose warning copy, never to gate a request. The core is the single enforcement point. They use the `URL` parser rather than string splitting, so `http://localhost.evil.com` is classified as remote.
@@ -451,10 +495,23 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - A drop inserts the dragged tab immediately BEFORE the target ([1,2,3,4] -> [2,1,3,4]) and a self-drop is a no-op. Pinned tabs ignore Delete, middle-click (`auxclick`, button 1 only) closes, and right-click toggles pin. This `@testing-library` build has no `fireEvent.auxClick`, so a raw bubbling `auxclick` MouseEvent is dispatched.
 - Arrow keys move focus (roving tabindex), Enter/Space activate, and a discarded tab gets `tab--asleep`.
 
+### `components/TabsTab.tsx`
+
+- Settings tab for `tabIdleTimeout` (minutes, 0 = never discard). The input value is floored and clamped to a non-negative integer, and non-numeric input becomes 0, before `update` is called.
+
+### `components/TagFilter.tsx`
+
+- Row of toggle chips for filtering by tag. It renders nothing when `tagUnion` is empty. Clicking a chip adds or removes the tag in `activeTags` through `setActiveTags`, with `aria-pressed` reflecting the state; the group label defaults to "Filter by tag".
+
 ### `components/TagInput.tsx`
 
 - The suggestions are in-DOM buttons because native `<datalist>` popups do not render in the transparent chrome WebContentsView (same pattern as `TagFilter`).
 - `onBlur={() => commit()}` commits a typed-but-not-Entered tag when focus leaves, so it is not lost if the user clicks Save instead of pressing Enter. `addTag` already no-ops on empty, whitespace or duplicate input.
+
+### `components/Toaster.tsx`
+
+- Renders the toast queue held in `lib/toast`: it subscribes with `subscribeToasts` on mount. Hovering a toast calls `pauseToast` and leaving calls `resumeToast`.
+- The container is a polite `role="status"` live region. An action button runs its `onClick` and then dismisses the toast.
 
 ### `components/Toolbar.tsx`
 
@@ -567,16 +624,34 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - On mobile the content WebView is a native view stacked ON TOP of the chrome WebView. A full-window surface is only visible and tappable once `view.setChromeOverlay(viewId, true)` lowers it. The mobile shell once mounted no `ChromeSurfaceProvider`, and `useChromeSurface` is a no-op registry outside one, so first-run onboarding rendered invisibly and its only button was untappable. The tests drive the real `Onboarding` through the real provider and also check that nothing registers once onboarding is done (`ONBOARDING_STORAGE_KEY`).
 - The mobile find bar once sat UNDER the fixed `.mobile-topbar`. That is a CSS-only defect jsdom cannot observe. What is pinned is that BACK is intercepted for the find bar's sake (the sheet is already closed by then), that closing the bar releases BACK, and that the native back handler closes the find bar on its own (opening via the menu always changes `sheet` too, so only the direct hook isolates the `find.open` branch).
 
+### `components/mobile/MobileBottomBar.tsx`
+
+- Android bottom navigation: Saved, History, Tabs (with the open-tab count badge), Fullscreen and Menu. All five are callbacks; the Tabs button's accessible label includes the count and the badge is `aria-hidden`.
+
 ### `components/mobile/MobileFavourites.tsx`
 
 **Tests (`components/mobile/MobileFavourites.test.tsx`):**
 
 - The Favourites container is a `<nav aria-label>` landmark. It was once a `<div aria-label>`, which screen readers ignore, so the label never reached anyone. It mirrors the desktop `FavoritesBar`.
 
+### `components/mobile/MobileMenuSheet.tsx`
+
+- Overflow menu inside `MobileSheet`: Back, Forward, Home, bookmark toggle, Find in page, zoom controls, Downloads and Settings. Back, Forward and bookmark are disabled from `canGoBack`, `canGoForward` and `canBookmark`.
+- Zoom is shown as the preformatted `zoomPercent` string with out, in and reset buttons; this component does no zoom maths (see `lib/zoom.ts`).
+
 ### `components/mobile/MobileSheet.tsx`
 
 - `useDialog` gives the sheet focus-trap, Esc and focus-restore. The sheets previously declared `role="dialog"` but managed no focus.
 - The back button is now a Close (X) with `aria-label="Close"`. "Back" was ambiguous next to the Menu sheet's browser-Back item.
+
+### `components/mobile/MobileTabSwitcher.tsx`
+
+- Tab list inside `MobileSheet` with a search box, "New tab" and "New private tab". The filter matches the lowercase of the tab label plus URL. The label falls back from title to hostname to URL to "New tab".
+- Each row is marked active, private (`t.private`, with an EyeOff icon) and "asleep" when `!t.live`, which is how discarded idle tabs show up.
+
+### `components/mobile/MobileTopBar.tsx`
+
+- Android top bar: wraps `AddressBar`, a Reload/Stop button and a toggle that hides or shows the bottom bar (`aria-pressed` follows `bottomBarHidden`). It forwards `isPrivate`, `siteInfo`, `omnibox` and the shield (as `inlineRight`) to the address bar.
 
 ### `hooks/subscribeBeforeFetch.test.tsx`
 
@@ -680,6 +755,11 @@ Per-file design knowledge moved out of source comments: invariants, threading an
   - An interrupted download toasts an error. A cancelled download is info, not an error.
 - Each download is tracked independently by id. A download removed from the list is forgotten, so re-adding it looks new. The same filename under a different id is a new download.
 - The test asserts against the REAL toast store (`subscribeToasts`), not a spy, so it covers message text, kind, duration and action wiring as the `Toaster` receives them.
+
+### `hooks/useDownloadToasts.ts`
+
+- Turns changes in the downloads list into toasts: "Downloading" (3 s) for a new `progressing` entry, "Downloaded" (7 s, with an Open action calling `actions.openFile`) on `completed`, an error on `interrupted`, and an info toast on `cancelled`.
+- The first effect run only records the current states and shows no toast (`mountedRef`), so downloads that already existed at mount do not announce themselves. Later toasts fire only on a state transition, tracked per id in `seenRef`.
 
 ### `hooks/useDownloads.ts`
 
@@ -846,6 +926,11 @@ Per-file design knowledge moved out of source comments: invariants, threading an
   - A payload content change re-sends, because the surface has no incremental patching and renders only from what it last received.
   - A fresh `actions` array identity with the same content does NOT re-send. Every component writes `actions={['a']}` inline, so identity churn would cause one `popover.set` per render per popover. A content change in the allowlist does re-send.
 
+### `hooks/useProxy.ts`
+
+- State hook for the content-webview proxy: subscribes with `aegis.proxy.onState` and seeds from `aegis.proxy.getState`, ignoring the seed if the hook has unmounted. Subscription comes first (see the subscribe-before-fetch convention).
+- `setConfig` and `clear` store the returned `ProxyState` directly; `test` passes through to `aegis.proxy.testConnection` and does not touch state. `EMPTY_STATE` (mode `off`, port 8080) is shown until the seed arrives.
+
 ### `hooks/useSafety.ts`
 
 - BUG(F2): subscribe before the seed fetch, or an interstitial raised while `safety.getState` is in flight is lost and no malware page is shown.
@@ -905,7 +990,7 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - BUG(F8): `getRecoveryPhrase` used to hardcode `{ confirm: true }`, turning the core's "gated on explicit confirm" contract into a bypass. `getRecoveryPhrase(false)` now rejects with `/confirmation/i` and never calls the core.
 - In-flight guard (F9): a slow `unlock` resolving after a newer `disable` must not win the state. Each action takes a ticket, and the newest action still wins when it is the one in flight.
 - A registration code is forwarded only when present (`{ registrationCode }`). `enableNew` with neither argument sends `undefined`, and `testConnection` is a pure pass-through that does not touch state.
-- A quarantined vault record (a forged or wrong-keyed record from a peer) is surfaced via the `onVaultQuarantined` event. `sync.rs` deliberately does NOT fail the pass, because a rejected forgery is a security outcome, not a sync error. So the event is the only channel by which the user learns someone tried to write to the vault. `shared/ipcCatalog.drift.test.ts` direction 3 found that nothing subscribed to it.
+- A quarantined vault record (a forged or wrong-keyed record from a peer) is surfaced via the `onVaultQuarantined` event. `sync/` deliberately does NOT fail the pass, because a rejected forgery is a security outcome, not a sync error. So the event is the only channel by which the user learns someone tried to write to the vault. `shared/ipcCatalog.drift.test.ts` direction 3 found that nothing subscribed to it.
 - A later report with `count: 0` clears the quarantine, so yesterday's attack does not stay on screen. The core emits only when the list is non-empty, so the hook also clears on a `sync.state` transition.
 - Tests wait for the OBSERVABLE first (`waitFor` on `quarantined`). The mock fires synchronously, but the hook's setState lands a microtask later.
 
@@ -943,7 +1028,7 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 
 **Tests (`hooks/useVault.test.ts`):**
 
-- The `unlock(wrong)` test uses the REAL message from `vault.rs` (`wrong master password`), covering both the decrypt failure and the verifier mismatch. `toThrow` matches on a substring, so a shorter mock string would pass against a product that said something else. The match is anchored (`/^wrong master password$/`) so it pins what a user actually sees.
+- The `unlock(wrong)` test uses the REAL message from `vault/` (`wrong master password`), covering both the decrypt failure and the verifier mismatch. `toThrow` matches on a substring, so a shorter mock string would pass against a product that said something else. The match is anchored (`/^wrong master password$/`) so it pins what a user actually sees.
 
 ### `hooks/useWebrtcExempt.ts`
 
@@ -1115,7 +1200,7 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - `view.setChromeOverlay` on Android calls `a.setContentHidden(active)`, because the content view is a native WebView that Rust `view.rs` cannot reach.
 - `permissions.resolve` on Android goes ONLY over the bridge (`a.resolvePermission`). Android owns the pending request natively, and also issuing the channel would be a second no-op resolve (the non-Linux arm cannot reach the request) that looks as if it worked.
 - `update.restartToInstall` on Android opens the releases page, because it cannot self-install via the Tauri updater. Desktop restarts into the installed update.
-- The Phase B `vault.autofill` and `autofillSuggestions` channels have Rust handlers (`vault.rs`) but no UI surface calls them. The chrome-side autofill chain (`AutofillBadge`, `useVaultDomainSuggestions`, `useVaultAutofill`) was deleted as dead, unmounted code. The channels stay declared because the Rust `vault.rs` unit tests cover seal/unlock and suggestion paths directly, and deleting them would break that coverage.
+- The Phase B `vault.autofill` and `autofillSuggestions` channels have Rust handlers (`vault/dispatch.rs`) but no UI surface calls them. The chrome-side autofill chain (`AutofillBadge`, `useVaultDomainSuggestions`, `useVaultAutofill`) was deleted as dead, unmounted code. The channels stay declared because the Rust `vault.rs` unit tests cover seal/unlock and suggestion paths directly, and deleting them would break that coverage.
 - There is no IPC channel for reading the allowlist. It is modified only through toggle/remove/clear, so allowlist reads have no `DEDUP_WINDOWS` entry. `adblockGetState` is not a substitute.
 
 **Tests (`lib/ipcClient.test.ts`):**
@@ -1178,9 +1263,17 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 - A null host (`about:blank`, unparseable URL) must never report "allowed". `""` is a real allowlist value, so the check is an explicit `!== null`, not truthiness.
 - Scope is exact-or-subdomain, matching `adblock::host_covered`. An exact `.includes()` made the badge report "Fingerprint protection: standard" on a subdomain the core had exempted. `nota.com` must not be covered by `a.com`.
 
+### `lib/recentActions.ts`
+
+- Recently used command-palette ids, kept in `localStorage` under `aegis-recent-actions`, most recent first, capped at 5, de-duplicated on add. Reads discard non-string entries and any parse or storage failure yields an empty list; write failures are swallowed.
+
 ### `lib/saveError.ts`
 
 - A Rust `Err(String)` is written for a human, so it is shown verbatim. The generic sentence is for a rejection with no usable text, so the user never sees a silent no-op. An empty or whitespace-only string gets the generic sentence, because an empty error toast says the save failed with no reason.
+
+### `lib/schemes.ts`
+
+- `isAllowedNavigationUrl` is the renderer-side navigation allowlist: `about:blank` or a URL whose protocol is in `ALLOWED_NAV_SCHEMES` (`https:` and `http:` in `shared/types.ts`). An unparseable string is rejected.
 
 ### `lib/settingsBus.ts`
 
@@ -1250,6 +1343,10 @@ Per-file design knowledge moved out of source comments: invariants, threading an
 
 - It executes the shipped `webrtc_shim.public-only.js` and `webrtc_shim.disable.js` against a fake `RTCPeerConnection`. It checks that private host candidates (including IPv4-mapped `::ffff:192.168.x.x`) are dropped, that public srflx and relay candidates are kept, and that `getStats`, `createOffer` and `localDescription` are scrubbed. `onicecandidate` assignment REPLACES the previous handler, and `= null` detaches.
 - Audit 4.6: the filters must also live on the PROTOTYPE, or a page could call the original prototype methods with `.call(pc)` and read the private address. The shim must NOT patch `EventTarget.prototype`. Doing so broke anti-tamper `[native code]` checks and made comix.to reload ~5 times a second on Android and Chromium. The one remaining bypass, `EventTarget.prototype.addEventListener.call(pc,'icecandidate',…)`, is the accepted cost.
+
+### `lib/zoom.ts`
+
+- Zoom constants and helpers: range 0.5 to 3.0, default 1.0. `clampZoom` maps non-finite input to the default. `stepZoom` snaps the current value to the nearest of 12 fixed steps and moves one step, stopping at the ends. `formatZoom` renders a rounded percentage.
 
 ### `main.tsx`
 

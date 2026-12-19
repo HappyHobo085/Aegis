@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useDownloadToasts.ts
 import { useEffect, useRef } from 'react';
 import type { DownloadEntry } from '../../shared/types';
 import { toast } from '../lib/toast';

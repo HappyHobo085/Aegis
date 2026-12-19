@@ -156,4 +156,42 @@ describe('Toolbar', () => {
     await userEvent.click(more);
     expect(screen.getByRole('button', { name: /open settings/i })).toBeInTheDocument();
   });
+
+  describe('overflow menu dismissal', () => {
+    const renderNarrow = () =>
+      render(
+        <div>
+          <button type="button">outside</button>
+          <Toolbar
+            state={state}
+            {...handlers()}
+            isNarrow
+            gear={<button type="button">Open settings</button>}
+          />
+        </div>,
+      );
+
+    it('toggles closed when the trigger is clicked again', async () => {
+      renderNarrow();
+      const more = screen.getByRole('button', { name: /more tools/i });
+      await userEvent.click(more);
+      expect(more).toHaveAttribute('aria-expanded', 'true');
+      await userEvent.click(more);
+      expect(more).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    });
+
+    it('closes when the user presses outside the menu but not when pressing inside it', async () => {
+      renderNarrow();
+      await userEvent.click(screen.getByRole('button', { name: /more tools/i }));
+      await userEvent.pointer({
+        keys: '[MouseLeft>]',
+        target: screen.getByRole('button', { name: /open settings/i }),
+      });
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      await userEvent.pointer({ keys: '[/MouseLeft]' });
+      await userEvent.click(screen.getByRole('button', { name: 'outside' }));
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    });
+  });
 });

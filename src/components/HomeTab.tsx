@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/HomeTab.tsx
 import { useEffect, useRef, useState } from 'react';
 import type { Settings } from '../../shared/types';
 import { toast } from '../lib/toast';

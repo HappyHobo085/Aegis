@@ -6,7 +6,7 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 # Aegis exposes a native bridge to the chrome webview's JS as `window.AegisAndroid`
-# (MainActivity$Bridge, via addJavascriptInterface). R8/minify in the release build
+# (ChromeBridge, via addJavascriptInterface). R8/minify in the release build
 # would otherwise rename those @JavascriptInterface methods, breaking every
 # window.AegisAndroid call (nav, content-visibility, fullscreen, back). Keep them.
 -keepclassmembers class * {

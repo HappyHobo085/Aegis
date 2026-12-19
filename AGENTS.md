@@ -79,7 +79,7 @@ test that clicks/types the real UI, and/or a unit test in the owning Rust module
 ### Test coverage — a ratchet, not a 100% claim
 
 `@vitest/coverage-v8` measures **every** non-excluded source file (`src/**`, `shared/**`,
-`scripts/**` — 133 files) on every run, and the measured numbers are committed in
+`scripts/**` — 135 files) on every run, and the measured numbers are committed in
 `coverage-baseline.json`. CI enforces them as a **ratchet that may only go up**
 (`scripts/coverage-ratchet.mjs`). It fails if any metric drops below the baseline, if the
 baseline was _lowered_ in the same commit, or if a file the baseline names is missing from
@@ -116,17 +116,18 @@ committed `coverage-baseline.json` (**recompute these, do not carry them forward
 
 | Metric     | Measured               | Gap |
 | ---------- | ---------------------- | --- |
-| lines      | 5043/5624 = **89.66%** | 581 |
-| statements | 6667/7608 = **87.63%** | 941 |
-| functions  | 1347/1527 = **88.21%** | 180 |
-| branches   | 4209/5148 = **81.75%** | 939 |
+| lines      | 5118/5689 = **89.96%** | 571 |
+| statements | 6779/7688 = **88.17%** | 909 |
+| functions  | 1368/1541 = **88.77%** | 173 |
+| branches   | 4294/5196 = **82.64%** | 902 |
 
-52 of the 133 measured files are at 100% statements. The 951 uncovered statements of the previous baseline (before the comment-removal change; not yet recomputed) decomposed
+53 of the 135 measured files are at 100% statements. The 909 uncovered statements decompose
 as:
 
-- **331 statements in 10 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
+- **342 statements in 11 `scripts/` files that v8 structurally cannot see** — `check-bundle-size`
   (40), `check-npm-audit` (45), `check-android-versioncode` (49), `coverage-baseline` (17),
-  `coverage-ratchet` (49), `rust-coverage-baseline` (43), `rust-coverage-ratchet` (79), plus
+  `coverage-ratchet` (49), `rust-coverage-baseline` (41), `rust-coverage-ratchet` (79),
+  `check-design-notes` (13), plus
   three whose logic module is almost fully covered (`auditCheck`, `coverageCheck`,
   `rustCoverageCheck` — together 9).
   v8 only instruments the test worker's own V8 runtime, so a **spawned subprocess earns zero
@@ -137,21 +138,20 @@ as:
   imports it. Treat "0% in a report" as
   _"not measurable here"_, never as _"untested"_, for anything a test spawns. See
   `scripts/AGENTS.md`.
-- **601 lines never measured at all**, by `coverage.exclude`: `src/main.tsx` (49, the
-  `createRoot` entry point), `src/testFixtures/aegisMock.ts` (551, a mock), and
+- **541 lines never measured at all**, by `coverage.exclude`: `src/main.tsx` (37, the
+  `createRoot` entry point), `src/testFixtures/aegisMock.ts` (503, a mock), and
   `src/vite-env.d.ts` (1). All three are entry-point-or-mock by design. They are absent from
   the report entirely, so they are not part of any ratio above.
-- **620 statements of real, measurable test debt** spread across 71 of the 133 files (the
-  `scripts/` files above are counted separately), concentrated in a handful: `App.tsx` 118
-  of 351, `mobile/MobileApp.tsx` 73, `ipcClient.ts` 28, `mobile/MobileMenuSheet.tsx` 25,
-  `SecurityDashboard.tsx` 21, `mobile/MobileSheet.tsx` 19, `Toolbar.tsx` 18,
-  `mobile/MobileTabSwitcher.tsx` 16, `popover/SitePanel.tsx` 16, `TabStrip.tsx` 13,
+- **567 statements of real, measurable test debt** spread across 71 of the 135 files (the
+  `scripts/` files above are counted separately), concentrated in a handful: `App.tsx` 117
+  of 354, `mobile/MobileApp.tsx` 66, `mobile/MobileMenuSheet.tsx` 25, `ipcClient.ts` 23,
+  `SecurityDashboard.tsx` 21, `Toolbar.tsx` 16, `popover/SitePanel.tsx` 16,
   `popover/ZoomPanel.tsx` 13, `SyncSettingsTab.tsx` 12.
-  By directory: `src/` 620 (components 215, mobile 147, popover 55, hooks 34, lib 41, top
-  level 128), `shared/` **0**.
+  By directory: `src/` 567 (components 204, mobile 111, popover 55, hooks 34, lib 36, top
+  level 127), `shared/` **0**.
   The file count is _files with at least one uncovered statement_, recomputed from
-  `coverage-baseline.json` rather than carried forward (last recomputed 2026-11-22, after the
-  Meshnode-suggestion removal). Recompute; do not edit these numbers by hand.
+  `coverage-baseline.json` rather than carried forward (last recomputed 2026-12-18, after the
+  plan-A coverage tests landed). Recompute; do not edit these numbers by hand.
 
 **A percentage can move in the opposite direction from the codebase, so never read the ratio
 alone.** Removing split view deleted three fully-covered source files: the percentage went
@@ -174,12 +174,19 @@ the 4 files the settings work added**, so the settings change accounts for 36% o
 appeared to create. Itemise it with `Object.keys(pre.files)` vs `Object.keys(post.files)`
 rather than attributing the whole delta.
 
-**Branches (81.75%, 939 uncovered) is the weakest metric and where the next effort belongs.**
+**Branches (82.64%, 902 uncovered) is the weakest metric and where the next effort belongs.**
 The Rust side has its own measured numbers and its own structural ceiling — see the
 coverage section of `src-tauri/AGENTS.md`.
 
 ## Conventions that matter everywhere
 
+- **Every source file points at its design notes.** The first line of every production
+  source file (line 2 after a shebang) is `// Design notes: <notes file> § <key>`, and that
+  `DESIGN-NOTES.md` has a `` ### `<key>` `` section for it. Read that section before editing
+  the file. `npm run check:design-notes` (CI, `web` job) enforces both, and fails on a
+  section whose file is gone. Tests, `*.d.ts` and the page-injected `src-tauri/src/*.js` carry
+  no header. Keep files under about 1,000 lines of production code: split by responsibility
+  and keep the public path stable with re-exports.
 - **One IPC chokepoint.** All renderer→core calls go through `src/lib/ipcClient.ts`
   → `invoke('ipc', {channel, payload})` → the single `ipc()` command in
   `src-tauri/src/lib.rs`, which dispatches by `channel`. Channel names live in
@@ -227,7 +234,7 @@ for the honest per-platform framing.) Android browses + ad-blocks + is secure
 GUI-runtime-verified. iOS is unstarted (needs macOS + Xcode).
 
 **Privacy & sync subsystems (DONE).** Beyond browse/ad-block/security, the following
-are shipped across platforms: **E2E sync** (`sync.rs` pull→merge→push, `sync_auth.rs`
+are shipped across platforms: **E2E sync** (`sync/` pull→merge→push, `sync_auth.rs`
 Ed25519 device tokens, `sync_stores.rs` HLC-LWW merge; self-hosted `sync-server/`),
 **WebRTC IP-leak defense** (`webrtc_shim.rs` + the `webrtcPolicy` setting, with native
 Linux/Windows backstops), the **atomic store-write** path (`jsonstore::write_atomic`),
@@ -286,7 +293,7 @@ in true global scope via indirect eval to catch this). Per-spawn: level/allowlis
 to newly created/reloaded tabs only. Honest limits: a same-world JS shim is detectable
 (default-off for this reason); per-frame-origin seeding (not Brave's per-top-eTLD+1).
 `vitest src/lib/farbleShim.test.ts` is authoritative for shim runtime behavior and passes
-(31 tests; the tree has 2113 tests in 134 files in total, verified on vitest
+(31 tests; the tree has 2152 tests in 135 files in total, verified on vitest
 4.1.11 — run `npm test` for the full count). Live farble-a-real-page verify + Android device verify + Win/macOS GUI verify
 are **PENDING** user. **Content-webview Proxy** (`proxy.rs`; sub-project M): routes
 browsed pages through a user-configured HTTP or SOCKS5 proxy. **This is a Proxy, not a
@@ -335,7 +342,7 @@ cover the config validation instead. Per-platform parity matrix:
 
 **Remaining roadmap features:** password-vault autofill (Phase B — the plumbing is live but
 inert: `vault_inject.js` is injected and the core answers `vault.*`, but the page has no
-bridge to ask while `withGlobalTauri` is off; see `vault.rs` in `src-tauri/DESIGN-NOTES.md`), anti-fingerprinting
+bridge to ask while `withGlobalTauri` is off; see the `src/vault/*` sections in `src-tauri/DESIGN-NOTES.md`), anti-fingerprinting
 runtime verifies, and content-webview proxy macOS tier. The roadmap that tracked these was
 deleted in commit 58d2c4b; `CHANGELOG.md` and the status sections of the per-folder
 `AGENTS.md` files are the current record of what is and is not done.

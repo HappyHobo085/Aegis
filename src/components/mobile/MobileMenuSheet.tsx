@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileMenuSheet.tsx
 import {
   ArrowLeft,
   ArrowRight,

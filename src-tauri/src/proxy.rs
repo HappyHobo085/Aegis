@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/proxy.rs
 use serde_json::Value;
 use std::net::ToSocketAddrs;
 use std::sync::Mutex;

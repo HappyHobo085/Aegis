@@ -37,19 +37,19 @@
   ],
   "total": {
     "lines": {
-      "total": 20685,
-      "covered": 17636,
-      "pct": 85.26
+      "total": 17937,
+      "covered": 15511,
+      "pct": 86.47
     },
     "statements": {
-      "total": 36039,
-      "covered": 30641,
-      "pct": 85.02
+      "total": 30456,
+      "covered": 26062,
+      "pct": 85.57
     },
     "functions": {
-      "total": 2638,
-      "covered": 2112,
-      "pct": 80.06
+      "total": 2378,
+      "covered": 1950,
+      "pct": 82
     },
     "branches": {
       "total": 0,
@@ -59,19 +59,19 @@
   "files": {
     "src-tauri/src/adblock.rs": {
       "lines": {
-        "total": 456,
-        "covered": 432,
-        "pct": 94.74
+        "total": 565,
+        "covered": 539,
+        "pct": 95.4
       },
       "statements": {
-        "total": 696,
-        "covered": 649,
-        "pct": 93.25
+        "total": 891,
+        "covered": 839,
+        "pct": 94.16
       },
       "functions": {
-        "total": 61,
-        "covered": 47,
-        "pct": 77.05
+        "total": 76,
+        "covered": 61,
+        "pct": 80.26
       },
       "branches": {
         "total": 0,
@@ -86,8 +86,8 @@
       },
       "statements": {
         "total": 265,
-        "covered": 254,
-        "pct": 95.85
+        "covered": 253,
+        "pct": 95.47
       },
       "functions": {
         "total": 21,
@@ -101,19 +101,19 @@
     },
     "src-tauri/src/adblock_engine.rs": {
       "lines": {
-        "total": 380,
-        "covered": 349,
-        "pct": 91.84
+        "total": 593,
+        "covered": 548,
+        "pct": 92.41
       },
       "statements": {
-        "total": 522,
-        "covered": 482,
-        "pct": 92.34
+        "total": 874,
+        "covered": 813,
+        "pct": 93.02
       },
       "functions": {
-        "total": 38,
-        "covered": 34,
-        "pct": 89.47
+        "total": 68,
+        "covered": 56,
+        "pct": 82.35
       },
       "branches": {
         "total": 0,
@@ -122,19 +122,19 @@
     },
     "src-tauri/src/adblock_inject.rs": {
       "lines": {
-        "total": 182,
-        "covered": 178,
-        "pct": 97.8
+        "total": 228,
+        "covered": 224,
+        "pct": 98.25
       },
       "statements": {
-        "total": 309,
-        "covered": 299,
-        "pct": 96.76
+        "total": 389,
+        "covered": 379,
+        "pct": 97.43
       },
       "functions": {
-        "total": 25,
-        "covered": 23,
-        "pct": 92
+        "total": 28,
+        "covered": 26,
+        "pct": 92.86
       },
       "branches": {
         "total": 0,
@@ -185,19 +185,61 @@
     },
     "src-tauri/src/adblock_webkit.rs": {
       "lines": {
-        "total": 197,
-        "covered": 42,
-        "pct": 21.32
+        "total": 252,
+        "covered": 96,
+        "pct": 38.1
       },
       "statements": {
-        "total": 268,
-        "covered": 58,
-        "pct": 21.64
+        "total": 382,
+        "covered": 170,
+        "pct": 44.5
+      },
+      "functions": {
+        "total": 29,
+        "covered": 14,
+        "pct": 48.28
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/aegis_container.rs": {
+      "lines": {
+        "total": 154,
+        "covered": 73,
+        "pct": 47.4
+      },
+      "statements": {
+        "total": 243,
+        "covered": 106,
+        "pct": 43.62
       },
       "functions": {
         "total": 24,
-        "covered": 9,
-        "pct": 37.5
+        "covered": 7,
+        "pct": 29.17
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/aegis_layout.rs": {
+      "lines": {
+        "total": 102,
+        "covered": 101,
+        "pct": 99.02
+      },
+      "statements": {
+        "total": 168,
+        "covered": 167,
+        "pct": 99.4
+      },
+      "functions": {
+        "total": 15,
+        "covered": 15,
+        "pct": 100
       },
       "branches": {
         "total": 0,
@@ -206,19 +248,19 @@
     },
     "src-tauri/src/crypto.rs": {
       "lines": {
-        "total": 220,
-        "covered": 214,
-        "pct": 97.27
+        "total": 251,
+        "covered": 241,
+        "pct": 96.02
       },
       "statements": {
-        "total": 427,
-        "covered": 413,
-        "pct": 96.72
+        "total": 493,
+        "covered": 469,
+        "pct": 95.13
       },
       "functions": {
-        "total": 35,
-        "covered": 31,
-        "pct": 88.57
+        "total": 42,
+        "covered": 35,
+        "pct": 83.33
       },
       "branches": {
         "total": 0,
@@ -227,19 +269,19 @@
     },
     "src-tauri/src/customfilters.rs": {
       "lines": {
-        "total": 479,
-        "covered": 468,
-        "pct": 97.7
+        "total": 493,
+        "covered": 487,
+        "pct": 98.78
       },
       "statements": {
-        "total": 896,
-        "covered": 884,
-        "pct": 98.66
+        "total": 933,
+        "covered": 919,
+        "pct": 98.5
       },
       "functions": {
-        "total": 82,
-        "covered": 81,
-        "pct": 98.78
+        "total": 86,
+        "covered": 84,
+        "pct": 97.67
       },
       "branches": {
         "total": 0,
@@ -248,19 +290,19 @@
     },
     "src-tauri/src/data.rs": {
       "lines": {
-        "total": 671,
-        "covered": 658,
-        "pct": 98.06
+        "total": 223,
+        "covered": 207,
+        "pct": 92.83
       },
       "statements": {
-        "total": 1216,
-        "covered": 1182,
-        "pct": 97.2
+        "total": 407,
+        "covered": 359,
+        "pct": 88.21
       },
       "functions": {
-        "total": 58,
-        "covered": 56,
-        "pct": 96.55
+        "total": 25,
+        "covered": 22,
+        "pct": 88
       },
       "branches": {
         "total": 0,
@@ -269,19 +311,19 @@
     },
     "src-tauri/src/downloads.rs": {
       "lines": {
-        "total": 687,
-        "covered": 641,
-        "pct": 93.3
+        "total": 406,
+        "covered": 353,
+        "pct": 86.95
       },
       "statements": {
-        "total": 1124,
-        "covered": 1053,
-        "pct": 93.68
+        "total": 630,
+        "covered": 548,
+        "pct": 86.98
       },
       "functions": {
-        "total": 103,
-        "covered": 92,
-        "pct": 89.32
+        "total": 60,
+        "covered": 49,
+        "pct": 81.67
       },
       "branches": {
         "total": 0,
@@ -290,19 +332,19 @@
     },
     "src-tauri/src/farble.rs": {
       "lines": {
-        "total": 475,
-        "covered": 449,
-        "pct": 94.53
+        "total": 536,
+        "covered": 509,
+        "pct": 94.96
       },
       "statements": {
-        "total": 690,
-        "covered": 647,
-        "pct": 93.77
+        "total": 800,
+        "covered": 760,
+        "pct": 95
       },
       "functions": {
-        "total": 60,
-        "covered": 56,
-        "pct": 93.33
+        "total": 67,
+        "covered": 63,
+        "pct": 94.03
       },
       "branches": {
         "total": 0,
@@ -311,9 +353,9 @@
     },
     "src-tauri/src/find.rs": {
       "lines": {
-        "total": 302,
-        "covered": 293,
-        "pct": 97.02
+        "total": 300,
+        "covered": 291,
+        "pct": 97
       },
       "statements": {
         "total": 465,
@@ -332,9 +374,9 @@
     },
     "src-tauri/src/find_linux.rs": {
       "lines": {
-        "total": 101,
+        "total": 99,
         "covered": 38,
-        "pct": 37.62
+        "pct": 38.38
       },
       "statements": {
         "total": 177,
@@ -353,9 +395,9 @@
     },
     "src-tauri/src/form.rs": {
       "lines": {
-        "total": 237,
-        "covered": 218,
-        "pct": 91.98
+        "total": 234,
+        "covered": 215,
+        "pct": 91.88
       },
       "statements": {
         "total": 322,
@@ -374,9 +416,9 @@
     },
     "src-tauri/src/history.rs": {
       "lines": {
-        "total": 564,
-        "covered": 532,
-        "pct": 94.33
+        "total": 562,
+        "covered": 530,
+        "pct": 94.31
       },
       "statements": {
         "total": 996,
@@ -395,19 +437,19 @@
     },
     "src-tauri/src/jsonstore.rs": {
       "lines": {
-        "total": 663,
-        "covered": 644,
-        "pct": 97.13
+        "total": 681,
+        "covered": 662,
+        "pct": 97.21
       },
       "statements": {
-        "total": 1285,
-        "covered": 1241,
-        "pct": 96.58
+        "total": 1312,
+        "covered": 1267,
+        "pct": 96.57
       },
       "functions": {
-        "total": 105,
-        "covered": 104,
-        "pct": 99.05
+        "total": 110,
+        "covered": 109,
+        "pct": 99.09
       },
       "branches": {
         "total": 0,
@@ -416,19 +458,40 @@
     },
     "src-tauri/src/lib.rs": {
       "lines": {
-        "total": 543,
-        "covered": 200,
-        "pct": 36.83
+        "total": 437,
+        "covered": 123,
+        "pct": 28.15
       },
       "statements": {
-        "total": 895,
-        "covered": 343,
-        "pct": 38.32
+        "total": 725,
+        "covered": 188,
+        "pct": 25.93
       },
       "functions": {
-        "total": 49,
-        "covered": 26,
-        "pct": 53.06
+        "total": 35,
+        "covered": 17,
+        "pct": 48.57
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/link_gestures.rs": {
+      "lines": {
+        "total": 59,
+        "covered": 59,
+        "pct": 100
+      },
+      "statements": {
+        "total": 86,
+        "covered": 86,
+        "pct": 100
+      },
+      "functions": {
+        "total": 10,
+        "covered": 10,
+        "pct": 100
       },
       "branches": {
         "total": 0,
@@ -437,19 +500,19 @@
     },
     "src-tauri/src/nav.rs": {
       "lines": {
-        "total": 1008,
-        "covered": 671,
-        "pct": 66.57
+        "total": 524,
+        "covered": 271,
+        "pct": 51.72
       },
       "statements": {
-        "total": 1700,
-        "covered": 1098,
-        "pct": 64.59
+        "total": 889,
+        "covered": 433,
+        "pct": 48.71
       },
       "functions": {
-        "total": 136,
-        "covered": 77,
-        "pct": 56.62
+        "total": 84,
+        "covered": 58,
+        "pct": 69.05
       },
       "branches": {
         "total": 0,
@@ -458,19 +521,19 @@
     },
     "src-tauri/src/permissions.rs": {
       "lines": {
-        "total": 384,
-        "covered": 293,
-        "pct": 76.3
+        "total": 503,
+        "covered": 408,
+        "pct": 81.11
       },
       "statements": {
-        "total": 650,
-        "covered": 501,
-        "pct": 77.08
+        "total": 868,
+        "covered": 715,
+        "pct": 82.37
       },
       "functions": {
-        "total": 43,
-        "covered": 35,
-        "pct": 81.4
+        "total": 57,
+        "covered": 49,
+        "pct": 85.96
       },
       "branches": {
         "total": 0,
@@ -479,19 +542,19 @@
     },
     "src-tauri/src/picker.rs": {
       "lines": {
-        "total": 396,
-        "covered": 375,
-        "pct": 94.7
+        "total": 166,
+        "covered": 144,
+        "pct": 86.75
       },
       "statements": {
-        "total": 703,
-        "covered": 668,
-        "pct": 95.02
+        "total": 299,
+        "covered": 261,
+        "pct": 87.29
       },
       "functions": {
-        "total": 63,
-        "covered": 55,
-        "pct": 87.3
+        "total": 26,
+        "covered": 19,
+        "pct": 73.08
       },
       "branches": {
         "total": 0,
@@ -500,19 +563,40 @@
     },
     "src-tauri/src/places.rs": {
       "lines": {
-        "total": 522,
-        "covered": 504,
-        "pct": 96.55
+        "total": 707,
+        "covered": 693,
+        "pct": 98.02
       },
       "statements": {
-        "total": 1017,
-        "covered": 982,
-        "pct": 96.56
+        "total": 1336,
+        "covered": 1315,
+        "pct": 98.43
       },
       "functions": {
-        "total": 56,
-        "covered": 54,
-        "pct": 96.43
+        "total": 67,
+        "covered": 64,
+        "pct": 95.52
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/popover.rs": {
+      "lines": {
+        "total": 235,
+        "covered": 196,
+        "pct": 83.4
+      },
+      "statements": {
+        "total": 348,
+        "covered": 278,
+        "pct": 79.89
+      },
+      "functions": {
+        "total": 29,
+        "covered": 22,
+        "pct": 75.86
       },
       "branches": {
         "total": 0,
@@ -521,19 +605,19 @@
     },
     "src-tauri/src/proxy.rs": {
       "lines": {
-        "total": 507,
-        "covered": 447,
-        "pct": 88.17
+        "total": 596,
+        "covered": 583,
+        "pct": 97.82
       },
       "statements": {
-        "total": 785,
-        "covered": 673,
-        "pct": 85.73
+        "total": 930,
+        "covered": 909,
+        "pct": 97.74
       },
       "functions": {
-        "total": 64,
-        "covered": 57,
-        "pct": 89.06
+        "total": 74,
+        "covered": 71,
+        "pct": 95.95
       },
       "branches": {
         "total": 0,
@@ -542,19 +626,19 @@
     },
     "src-tauri/src/redirect_guard.rs": {
       "lines": {
-        "total": 441,
-        "covered": 349,
-        "pct": 79.14
+        "total": 310,
+        "covered": 272,
+        "pct": 87.74
       },
       "statements": {
-        "total": 689,
-        "covered": 516,
-        "pct": 74.89
+        "total": 518,
+        "covered": 449,
+        "pct": 86.68
       },
       "functions": {
-        "total": 65,
-        "covered": 45,
-        "pct": 69.23
+        "total": 48,
+        "covered": 44,
+        "pct": 91.67
       },
       "branches": {
         "total": 0,
@@ -563,19 +647,19 @@
     },
     "src-tauri/src/safety.rs": {
       "lines": {
-        "total": 270,
-        "covered": 253,
-        "pct": 93.7
+        "total": 286,
+        "covered": 269,
+        "pct": 94.06
       },
       "statements": {
-        "total": 423,
-        "covered": 393,
-        "pct": 92.91
+        "total": 472,
+        "covered": 442,
+        "pct": 93.64
       },
       "functions": {
-        "total": 32,
-        "covered": 24,
-        "pct": 75
+        "total": 35,
+        "covered": 27,
+        "pct": 77.14
       },
       "branches": {
         "total": 0,
@@ -584,19 +668,19 @@
     },
     "src-tauri/src/settings.rs": {
       "lines": {
-        "total": 1079,
-        "covered": 994,
-        "pct": 92.12
+        "total": 679,
+        "covered": 606,
+        "pct": 89.25
       },
       "statements": {
-        "total": 1790,
-        "covered": 1653,
-        "pct": 92.35
+        "total": 1090,
+        "covered": 978,
+        "pct": 89.72
       },
       "functions": {
-        "total": 138,
-        "covered": 124,
-        "pct": 89.86
+        "total": 87,
+        "covered": 77,
+        "pct": 88.51
       },
       "branches": {
         "total": 0,
@@ -605,40 +689,124 @@
     },
     "src-tauri/src/subs.rs": {
       "lines": {
-        "total": 732,
-        "covered": 604,
-        "pct": 82.51
+        "total": 785,
+        "covered": 651,
+        "pct": 82.93
       },
       "statements": {
-        "total": 1252,
-        "covered": 983,
-        "pct": 78.51
+        "total": 1347,
+        "covered": 1065,
+        "pct": 79.06
       },
       "functions": {
-        "total": 90,
-        "covered": 67,
-        "pct": 74.44
+        "total": 99,
+        "covered": 74,
+        "pct": 74.75
       },
       "branches": {
         "total": 0,
         "covered": 0
       }
     },
-    "src-tauri/src/sync.rs": {
+    "src-tauri/src/sync/device.rs": {
       "lines": {
-        "total": 1337,
-        "covered": 797,
-        "pct": 59.61
+        "total": 136,
+        "covered": 122,
+        "pct": 89.71
       },
       "statements": {
-        "total": 2310,
-        "covered": 1365,
-        "pct": 59.09
+        "total": 208,
+        "covered": 181,
+        "pct": 87.02
       },
       "functions": {
-        "total": 131,
-        "covered": 74,
-        "pct": 56.49
+        "total": 12,
+        "covered": 8,
+        "pct": 66.67
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/dispatch.rs": {
+      "lines": {
+        "total": 240,
+        "covered": 212,
+        "pct": 88.33
+      },
+      "statements": {
+        "total": 397,
+        "covered": 332,
+        "pct": 83.63
+      },
+      "functions": {
+        "total": 13,
+        "covered": 5,
+        "pct": 38.46
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/mod.rs": {
+      "lines": {
+        "total": 234,
+        "covered": 194,
+        "pct": 82.91
+      },
+      "statements": {
+        "total": 383,
+        "covered": 309,
+        "pct": 80.68
+      },
+      "functions": {
+        "total": 33,
+        "covered": 22,
+        "pct": 66.67
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/pass.rs": {
+      "lines": {
+        "total": 325,
+        "covered": 289,
+        "pct": 88.92
+      },
+      "statements": {
+        "total": 565,
+        "covered": 501,
+        "pct": 88.67
+      },
+      "functions": {
+        "total": 30,
+        "covered": 24,
+        "pct": 80
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/sync/transport.rs": {
+      "lines": {
+        "total": 226,
+        "covered": 214,
+        "pct": 94.69
+      },
+      "statements": {
+        "total": 364,
+        "covered": 335,
+        "pct": 92.03
+      },
+      "functions": {
+        "total": 30,
+        "covered": 23,
+        "pct": 76.67
       },
       "branches": {
         "total": 0,
@@ -647,19 +815,19 @@
     },
     "src-tauri/src/sync_auth.rs": {
       "lines": {
-        "total": 93,
-        "covered": 92,
-        "pct": 98.92
+        "total": 131,
+        "covered": 130,
+        "pct": 99.24
       },
       "statements": {
-        "total": 178,
-        "covered": 170,
-        "pct": 95.51
+        "total": 225,
+        "covered": 217,
+        "pct": 96.44
       },
       "functions": {
-        "total": 13,
-        "covered": 12,
-        "pct": 92.31
+        "total": 15,
+        "covered": 14,
+        "pct": 93.33
       },
       "branches": {
         "total": 0,
@@ -668,19 +836,19 @@
     },
     "src-tauri/src/sync_envelope.rs": {
       "lines": {
-        "total": 254,
-        "covered": 251,
-        "pct": 98.82
+        "total": 277,
+        "covered": 273,
+        "pct": 98.56
       },
       "statements": {
-        "total": 395,
-        "covered": 389,
-        "pct": 98.48
+        "total": 446,
+        "covered": 438,
+        "pct": 98.21
       },
       "functions": {
-        "total": 36,
-        "covered": 33,
-        "pct": 91.67
+        "total": 40,
+        "covered": 36,
+        "pct": 90
       },
       "branches": {
         "total": 0,
@@ -689,14 +857,14 @@
     },
     "src-tauri/src/sync_identity.rs": {
       "lines": {
-        "total": 31,
+        "total": 34,
         "covered": 25,
-        "pct": 80.65
+        "pct": 73.53
       },
       "statements": {
-        "total": 48,
-        "covered": 34,
-        "pct": 70.83
+        "total": 51,
+        "covered": 35,
+        "pct": 68.63
       },
       "functions": {
         "total": 7,
@@ -710,19 +878,19 @@
     },
     "src-tauri/src/sync_keystore.rs": {
       "lines": {
-        "total": 357,
-        "covered": 228,
-        "pct": 63.87
+        "total": 571,
+        "covered": 464,
+        "pct": 81.26
       },
       "statements": {
-        "total": 677,
-        "covered": 416,
-        "pct": 61.45
+        "total": 1108,
+        "covered": 877,
+        "pct": 79.15
       },
       "functions": {
-        "total": 66,
-        "covered": 37,
-        "pct": 56.06
+        "total": 110,
+        "covered": 82,
+        "pct": 74.55
       },
       "branches": {
         "total": 0,
@@ -731,19 +899,19 @@
     },
     "src-tauri/src/sync_stores.rs": {
       "lines": {
-        "total": 560,
-        "covered": 536,
-        "pct": 95.71
+        "total": 710,
+        "covered": 701,
+        "pct": 98.73
       },
       "statements": {
-        "total": 1178,
-        "covered": 1138,
-        "pct": 96.6
+        "total": 1479,
+        "covered": 1456,
+        "pct": 98.44
       },
       "functions": {
-        "total": 62,
-        "covered": 59,
-        "pct": 95.16
+        "total": 84,
+        "covered": 83,
+        "pct": 98.81
       },
       "branches": {
         "total": 0,
@@ -752,19 +920,19 @@
     },
     "src-tauri/src/sync_vault.rs": {
       "lines": {
-        "total": 860,
-        "covered": 816,
-        "pct": 94.88
+        "total": 240,
+        "covered": 209,
+        "pct": 87.08
       },
       "statements": {
-        "total": 1703,
-        "covered": 1620,
-        "pct": 95.13
+        "total": 423,
+        "covered": 355,
+        "pct": 83.92
       },
       "functions": {
-        "total": 93,
-        "covered": 80,
-        "pct": 86.02
+        "total": 30,
+        "covered": 23,
+        "pct": 76.67
       },
       "branches": {
         "total": 0,
@@ -773,19 +941,19 @@
     },
     "src-tauri/src/tab_registry.rs": {
       "lines": {
-        "total": 1290,
-        "covered": 1266,
-        "pct": 98.14
+        "total": 520,
+        "covered": 500,
+        "pct": 96.15
       },
       "statements": {
-        "total": 2218,
-        "covered": 2181,
-        "pct": 98.33
+        "total": 712,
+        "covered": 680,
+        "pct": 95.51
       },
       "functions": {
-        "total": 158,
-        "covered": 154,
-        "pct": 97.47
+        "total": 69,
+        "covered": 66,
+        "pct": 95.65
       },
       "branches": {
         "total": 0,
@@ -794,19 +962,19 @@
     },
     "src-tauri/src/tabs.rs": {
       "lines": {
-        "total": 858,
-        "covered": 476,
-        "pct": 55.48
+        "total": 474,
+        "covered": 157,
+        "pct": 33.12
       },
       "statements": {
-        "total": 1478,
-        "covered": 806,
-        "pct": 54.53
+        "total": 822,
+        "covered": 258,
+        "pct": 31.39
       },
       "functions": {
-        "total": 131,
-        "covered": 69,
-        "pct": 52.67
+        "total": 59,
+        "covered": 31,
+        "pct": 52.54
       },
       "branches": {
         "total": 0,
@@ -815,19 +983,19 @@
     },
     "src-tauri/src/test_support.rs": {
       "lines": {
-        "total": 223,
-        "covered": 215,
-        "pct": 96.41
+        "total": 291,
+        "covered": 281,
+        "pct": 96.56
       },
       "statements": {
-        "total": 371,
-        "covered": 361,
-        "pct": 97.3
+        "total": 484,
+        "covered": 470,
+        "pct": 97.11
       },
       "functions": {
-        "total": 40,
-        "covered": 34,
-        "pct": 85
+        "total": 49,
+        "covered": 42,
+        "pct": 85.71
       },
       "branches": {
         "total": 0,
@@ -855,21 +1023,105 @@
         "covered": 0
       }
     },
-    "src-tauri/src/vault.rs": {
+    "src-tauri/src/vault/backoff.rs": {
       "lines": {
-        "total": 1849,
-        "covered": 1737,
-        "pct": 93.94
+        "total": 37,
+        "covered": 35,
+        "pct": 94.59
       },
       "statements": {
-        "total": 3767,
-        "covered": 3506,
-        "pct": 93.07
+        "total": 58,
+        "covered": 56,
+        "pct": 96.55
       },
       "functions": {
-        "total": 197,
-        "covered": 148,
-        "pct": 75.13
+        "total": 3,
+        "covered": 3,
+        "pct": 100
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/dispatch.rs": {
+      "lines": {
+        "total": 310,
+        "covered": 284,
+        "pct": 91.61
+      },
+      "statements": {
+        "total": 538,
+        "covered": 491,
+        "pct": 91.26
+      },
+      "functions": {
+        "total": 22,
+        "covered": 11,
+        "pct": 50
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/mod.rs": {
+      "lines": {
+        "total": 244,
+        "covered": 225,
+        "pct": 92.21
+      },
+      "statements": {
+        "total": 452,
+        "covered": 404,
+        "pct": 89.38
+      },
+      "functions": {
+        "total": 47,
+        "covered": 35,
+        "pct": 74.47
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/seal.rs": {
+      "lines": {
+        "total": 274,
+        "covered": 258,
+        "pct": 94.16
+      },
+      "statements": {
+        "total": 534,
+        "covered": 469,
+        "pct": 87.83
+      },
+      "functions": {
+        "total": 37,
+        "covered": 29,
+        "pct": 78.38
+      },
+      "branches": {
+        "total": 0,
+        "covered": 0
+      }
+    },
+    "src-tauri/src/vault/sync_bridge.rs": {
+      "lines": {
+        "total": 155,
+        "covered": 126,
+        "pct": 81.29
+      },
+      "statements": {
+        "total": 272,
+        "covered": 205,
+        "pct": 75.37
+      },
+      "functions": {
+        "total": 17,
+        "covered": 10,
+        "pct": 58.82
       },
       "branches": {
         "total": 0,
@@ -899,19 +1151,19 @@
     },
     "src-tauri/src/view.rs": {
       "lines": {
-        "total": 333,
-        "covered": 291,
-        "pct": 87.39
+        "total": 372,
+        "covered": 328,
+        "pct": 88.17
       },
       "statements": {
-        "total": 500,
-        "covered": 428,
-        "pct": 85.6
+        "total": 562,
+        "covered": 486,
+        "pct": 86.48
       },
       "functions": {
-        "total": 42,
-        "covered": 34,
-        "pct": 80.95
+        "total": 50,
+        "covered": 40,
+        "pct": 80
       },
       "branches": {
         "total": 0,
@@ -941,19 +1193,19 @@
     },
     "src-tauri/src/webrtc_shim.rs": {
       "lines": {
-        "total": 251,
-        "covered": 235,
-        "pct": 93.63
+        "total": 254,
+        "covered": 247,
+        "pct": 97.24
       },
       "statements": {
-        "total": 377,
-        "covered": 344,
-        "pct": 91.25
+        "total": 398,
+        "covered": 385,
+        "pct": 96.73
       },
       "functions": {
-        "total": 20,
-        "covered": 16,
-        "pct": 80
+        "total": 22,
+        "covered": 22,
+        "pct": 100
       },
       "branches": {
         "total": 0,
@@ -962,19 +1214,19 @@
     },
     "src-tauri/src/zoom.rs": {
       "lines": {
-        "total": 233,
-        "covered": 218,
-        "pct": 93.56
+        "total": 256,
+        "covered": 241,
+        "pct": 94.14
       },
       "statements": {
-        "total": 433,
-        "covered": 407,
-        "pct": 94
+        "total": 476,
+        "covered": 450,
+        "pct": 94.54
       },
       "functions": {
-        "total": 36,
-        "covered": 28,
-        "pct": 77.78
+        "total": 39,
+        "covered": 31,
+        "pct": 79.49
       },
       "branches": {
         "total": 0,

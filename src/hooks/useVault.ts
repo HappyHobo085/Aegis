@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useVault.ts
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { VaultState, VaultRecord, VaultRecordInput } from '../../shared/types';

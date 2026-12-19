@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/OmniboxDropdown.tsx
 import { useEffect, useRef } from 'react';
 import type { Ref } from 'react';
 import { Bookmark, Clock, Globe, Search, Star } from 'lucide-react';

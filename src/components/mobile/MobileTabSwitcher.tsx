@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/mobile/MobileTabSwitcher.tsx
 import { Globe, Plus, X, EyeOff } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { TabMeta, ViewId } from '../../../shared/types';

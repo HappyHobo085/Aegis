@@ -1,3 +1,4 @@
+// Design notes: scripts/DESIGN-NOTES.md § coverageCheck.mjs
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 export const METRICS = ['lines', 'statements', 'functions', 'branches'];

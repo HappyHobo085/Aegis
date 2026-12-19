@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/SkipLink.tsx
 import type React from 'react';
 
 export interface SkipLinkProps {

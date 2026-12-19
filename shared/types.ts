@@ -1,3 +1,4 @@
+// Design notes: shared/DESIGN-NOTES.md § types.ts
 export type ViewId = number;
 
 export const PRIMARY_VIEW_ID: ViewId = 1;

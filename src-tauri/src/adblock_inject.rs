@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/adblock_inject.rs
 #[cfg(not(target_os = "linux"))]
 static BUILT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 

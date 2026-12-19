@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/BookmarkButton.tsx
 import { Bookmark } from 'lucide-react';
 
 export interface BookmarkButtonProps {

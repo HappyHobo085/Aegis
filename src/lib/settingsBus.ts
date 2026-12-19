@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/settingsBus.ts
 import type { Settings } from '../../shared/types';
 
 type Listener = (settings: Settings) => void;

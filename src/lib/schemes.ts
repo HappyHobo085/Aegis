@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § lib/schemes.ts
 import { ALLOWED_NAV_SCHEMES } from '../../shared/types';
 
 export function isAllowedNavigationUrl(url: string): boolean {

@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/nav_url_mac.rs
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;

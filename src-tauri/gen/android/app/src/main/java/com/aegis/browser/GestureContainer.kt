@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § gen/android/app/src/main/java/com/aegis/browser/GestureContainer.kt
 package com.aegis.browser
 
 import android.content.Context

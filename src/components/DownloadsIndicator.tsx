@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/DownloadsIndicator.tsx
 import { Download } from 'lucide-react';
 
 export interface DownloadsIndicatorProps {

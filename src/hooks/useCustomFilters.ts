@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useCustomFilters.ts
 import { useCallback, useEffect, useState } from 'react';
 import { aegis } from '../lib/ipcClient';
 import { onSyncChange } from '../lib/syncBus';

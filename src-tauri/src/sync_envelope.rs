@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § src/sync_envelope.rs
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};

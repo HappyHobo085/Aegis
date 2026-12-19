@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § components/ConfirmDialog.tsx
 import { useEffect, useState, useId, useCallback, useRef } from 'react';
 import { registerConfirmHandler } from '../lib/toast';
 import { useDialog } from '../hooks/useDialog';

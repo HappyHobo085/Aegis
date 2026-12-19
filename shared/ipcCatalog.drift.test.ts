@@ -37,9 +37,22 @@ const UNSUBSCRIBED_EVENTS: Record<string, string> = {
 };
 
 function readRustSources(): { file: string; src: string }[] {
-  return readdirSync(RUST_DIR)
-    .filter((f) => f.endsWith('.rs'))
-    .map((f) => ({ file: f, src: readFileSync(join(RUST_DIR, f), 'utf8') }));
+  const out: { file: string; src: string }[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (entry.name.endsWith('.rs')) {
+        out.push({
+          file: p.slice(RUST_DIR.length + 1).replaceAll('\\', '/'),
+          src: readFileSync(p, 'utf8'),
+        });
+      }
+    }
+  };
+  walk(RUST_DIR);
+  return out;
 }
 
 function readRendererSources(): { file: string; src: string }[] {

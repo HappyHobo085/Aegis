@@ -1,3 +1,4 @@
+// Design notes: src-tauri/DESIGN-NOTES.md § gen/android/app/src/main/java/com/aegis/browser/AegisPublicDownloads.kt
 package com.aegis.browser
 
 import android.Manifest

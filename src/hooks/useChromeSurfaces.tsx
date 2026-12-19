@@ -1,3 +1,4 @@
+// Design notes: src/DESIGN-NOTES.md § hooks/useChromeSurfaces.tsx
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
